@@ -11,8 +11,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
     private var overlay: SelectionOverlayController?
     private var lastSuccessAt: Date?
     private var hotKeyErrors: [String] = []
+    private var guide: OnboardingWindowController?
+    private var showObserver: NSObjectProtocol?
+    /// nil = 还没查过；false = 确认被挤出屏幕。
+    private var statusItemOffScreen: Bool?
+    private let launchShowsGuide: Bool
 
     private let hotKeyIDs = (text: UInt32(1), shot: UInt32(2))
+
+    init(launchShowsGuide: Bool) {
+        self.launchShowsGuide = launchShowsGuide
+        super.init()
+    }
 
     // MARK: 启动
 
@@ -22,23 +32,106 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         setupStatusItem()
         _ = HotKeyCenter.shared.installEventHandler()
         registerHotKeys()
+        observeShowRequests()
+
+        if launchShowsGuide {
+            showGuide(reason: .requested)
+        } else if !Settings.didOnboard {
+            showGuide(reason: .firstRun)
+        }
+
+        // 菜单栏满了以后 macOS 会把状态项摆到屏幕外。启动 3 秒后查一次，
+        // 查不到就把引导窗口叫出来并把红色提示点亮，别让主人自己找图标。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            self?.checkStatusItemVisibility()
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         HotKeyCenter.shared.unregisterAll()
+        if let showObserver {
+            DistributedNotificationCenter.default().removeObserver(showObserver)
+        }
+    }
+
+    /// 同一个 Bundle ID 只应有一个实例；`open -a` / 二次启动走这里。
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showGuide(reason: .requested)
+        return true
+    }
+
+    private func observeShowRequests() {
+        showObserver = DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name(A2OrcaNotification.show),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.showGuide(reason: .requested)
+        }
     }
 
     private func setupStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = item.button {
-            button.image = StatusIcon.make()
+            // 菜单栏越满，图标越容易被挤出去：按 16pt 画，别留多余留白。
+            button.image = StatusIcon.make(size: 16)
             button.imagePosition = .imageOnly
+            button.imageScaling = .scaleProportionallyDown
             button.toolTip = "A2Orca：选中文字或框选截图，一键派活"
         }
         let menu = NSMenu()
         menu.delegate = self
         item.menu = menu
         statusItem = item
+    }
+
+    /// 状态项是否确定被挤到屏幕外。查不到状态项窗口时算「不可见」。
+    private func statusItemIsOffScreen() -> Bool? {
+        guard let window = statusItem?.button?.window else { return false }
+        let screens = NSScreen.screens.map { $0.frame }
+        return !StatusItemVisibility.isVisible(itemFrame: window.frame, screenFrames: screens)
+    }
+
+    private func checkStatusItemVisibility() {
+        let offScreen = statusItemIsOffScreen()
+        statusItemOffScreen = offScreen
+        let frame = statusItem?.button?.window.map { NSStringFromRect($0.frame) } ?? "nil"
+        let screenText = NSScreen.screens.map { NSStringFromRect($0.frame) }.joined(separator: " ")
+        NSLog(
+            "A2Orca status item frame=%@ offScreen=%@ screens=[%@]",
+            frame,
+            offScreen == true ? "yes" : "no",
+            screenText
+        )
+        guard offScreen == true else { return }
+        showGuide(reason: .statusItemOffScreen)
+    }
+
+    private func showGuide(reason: OnboardingReason) {
+        if guide == nil {
+            let controller = OnboardingWindowController()
+            controller.onTryDispatch = { [weak self] in
+                self?.triggerText()
+            }
+            controller.onOpenSettings = { [weak self] in
+                self?.openSettings()
+            }
+            controller.onQuit = {
+                NSApp.terminate(nil)
+            }
+            controller.isStatusItemOffScreen = { [weak self] in
+                guard let self else { return false }
+                if let known = self.statusItemOffScreen { return known }
+                return self.statusItemIsOffScreen() ?? false
+            }
+            controller.onRefresh = { [weak self] in
+                guard let self, self.statusItemOffScreen == nil else { return }
+                self.statusItemOffScreen = self.statusItemIsOffScreen()
+            }
+            guide = controller
+        }
+        Settings.didOnboard = true
+        guide?.show(reason: reason)
     }
 
     func menuWillOpen(_ menu: NSMenu) {
@@ -259,7 +352,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
 
     // MARK: 窗口
 
-    @objc private func openSettings() {
+    @objc func openSettings() {
         let bots = BotCatalog.load()
         if settingsController == nil {
             settingsController = SettingsWindowController(bots: bots) { [weak self] in
@@ -283,39 +376,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
     }
 }
 
-/// 菜单栏图标：一个圆角框 + 一支斜箭头，模板图随深浅色自动反色。
-enum StatusIcon {
-    static func make() -> NSImage {
-        let size = NSSize(width: 18, height: 18)
-        let image = NSImage(size: size, flipped: false) { _ in
-            NSColor.black.setStroke()
-            let frame = NSBezierPath(
-                roundedRect: NSRect(x: 2, y: 5.5, width: 14, height: 10.5),
-                xRadius: 3,
-                yRadius: 3
-            )
-            frame.lineWidth = 1.4
-            frame.stroke()
-
-            let arrow = NSBezierPath()
-            arrow.move(to: NSPoint(x: 6.2, y: 12.2))
-            arrow.line(to: NSPoint(x: 12.4, y: 7.0))
-            arrow.lineWidth = 1.4
-            arrow.stroke()
-
-            let head = NSBezierPath()
-            head.move(to: NSPoint(x: 9.2, y: 7.0))
-            head.line(to: NSPoint(x: 12.4, y: 7.0))
-            head.line(to: NSPoint(x: 12.4, y: 10.0))
-            head.lineWidth = 1.4
-            head.stroke()
-            return true
-        }
-        image.isTemplate = true
-        return image
-    }
-}
-
 // MARK: 入口
 
 let arguments = CommandLine.arguments
@@ -330,7 +390,28 @@ if arguments.contains("--version") {
     exit(0)
 }
 
+// --show：已经在跑就把窗口叫出来（跨进程通知），不然就带着窗口启动。
+// 这样 `A2Orca --show` 和 `open -a A2Orca` 都能把界面找回来，不依赖菜单栏图标。
+let showRequested = arguments.contains("--show")
+if showRequested {
+    // 用运行时的 bundle id：测试用的临时包（改了 bundle id）也能自己找到自己。
+    let ownBundleID = Bundle.main.bundleIdentifier ?? AppInfo.bundleIdentifier
+    let others = NSRunningApplication
+        .runningApplications(withBundleIdentifier: ownBundleID)
+        .filter { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
+    if let running = others.first {
+        DistributedNotificationCenter.default().postNotificationName(
+            Notification.Name(A2OrcaNotification.show),
+            object: nil,
+            userInfo: nil,
+            deliverImmediately: true
+        )
+        print("已通知运行中的 A2Orca（pid \(running.processIdentifier)）把窗口叫出来")
+        exit(0)
+    }
+}
+
 let application = NSApplication.shared
-let delegate = AppDelegate()
+let delegate = AppDelegate(launchShowsGuide: showRequested)
 application.delegate = delegate
 application.run()

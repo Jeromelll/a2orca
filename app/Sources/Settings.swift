@@ -17,6 +17,12 @@ enum Settings {
         set { defaults.set(newValue, forKey: "hotkey.shot") }
     }
 
+    /// 首启引导窗口是否已经出现过。出现过就不再自动弹（图标被挤出去时仍会弹）。
+    static var didOnboard: Bool {
+        get { defaults.bool(forKey: "didOnboard") }
+        set { defaults.set(newValue, forKey: "didOnboard") }
+    }
+
     /// 面板「发给」的默认选项。nil 表示还没设过，按桥的 config.json 走。
     static var defaultBot: String? {
         get {

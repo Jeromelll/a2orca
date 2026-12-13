@@ -409,6 +409,16 @@ if [ -x "$APP_BIN" ]; then
   else
     ok "--self-check 退出 0（$(grep -c '✓' "$TMP/self-check.log") 项通过）"
   fi
+  # 权限两项从 CLI 跑会继承调用方的授权，不能当成 app 本体的结果
+  expect_contains "self-check 把权限两项标注为「仅供参考」" \
+    "$(cat "$TMP/self-check.log")" "仅供参考"
+  expect_contains "self-check 汇总写明权限未计入通过率" \
+    "$(cat "$TMP/self-check.log")" "未计入"
+  if grep -q '状态项是否在屏幕上' "$TMP/self-check.log"; then
+    ok "self-check 覆盖状态项可见性判断"
+  else
+    bad "self-check 没有状态项可见性检查"
+  fi
 else
   bad "没有生成 $APP_BIN"
 fi

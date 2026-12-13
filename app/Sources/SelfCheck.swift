@@ -151,8 +151,53 @@ enum SelfCheck {
         )
         print("")
 
-        // 4. bot 列表
-        print("[4] bot 列表")
+        // 4. 状态项可见性（菜单栏满了会把图标挤到屏幕外）
+        print("[4] 状态项是否在屏幕上")
+        let screen = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+        check(
+            "正常位置（菜单栏里）判为可见",
+            StatusItemVisibility.isVisible(
+                itemFrame: CGRect(x: 1610, y: 1096, width: 24, height: 22),
+                screenFrames: [screen]
+            ),
+            ""
+        )
+        check(
+            "被挤到屏幕右外侧判为不可见",
+            !StatusItemVisibility.isVisible(
+                itemFrame: CGRect(x: 1740, y: 1096, width: 24, height: 22),
+                screenFrames: [screen]
+            ),
+            ""
+        )
+        check(
+            "本机实测的「被挤出去」frame（0,-6,24,22，只有 16 点压到屏幕）判为不可见",
+            !StatusItemVisibility.isVisible(
+                itemFrame: CGRect(x: 0, y: -6, width: 24, height: 22),
+                screenFrames: [screen]
+            ),
+            ""
+        )
+        check(
+            "只剩 1 点贴在屏幕顶边（AX 报的 -1,1116）判为不可见",
+            !StatusItemVisibility.isVisible(
+                itemFrame: CGRect(x: -1, y: 1116, width: 24, height: 22),
+                screenFrames: [screen]
+            ),
+            ""
+        )
+        check(
+            "拿不到屏幕信息时判为不可见",
+            !StatusItemVisibility.isVisible(
+                itemFrame: CGRect(x: 0, y: 0, width: 24, height: 22),
+                screenFrames: []
+            ),
+            ""
+        )
+        print("")
+
+        // 5. bot 列表
+        print("[5] bot 列表")
         let bots = BotCatalog.load()
         check(
             "读 \(BotCatalog.botsDirectory().path) 得到 bot 名",
@@ -164,13 +209,15 @@ enum SelfCheck {
         }
         print("")
 
-        // 5. 权限状态（不阻塞、不弹窗）
-        print("[5] 权限状态（只打印，不申请、不弹窗）")
-        print("  辅助功能（AXIsProcessTrusted）：\(Permissions.accessibilityTrusted ? "已授权" : "未授权")")
-        print("  屏幕录制（CGPreflightScreenCaptureAccess）：\(Permissions.screenCaptureGranted ? "已授权" : "未授权")")
+        // 6. 权限：只打印，且不计入通过率
+        print("[6] 权限状态（仅供参考，不计入通过率）")
+        print("  AXIsProcessTrusted() = \(Permissions.accessibilityTrusted)")
+        print("  CGPreflightScreenCaptureAccess() = \(Permissions.screenCaptureGranted)")
+        print("  仅供参考：从终端 / CLI 跑时这两个值可能继承调用方的授权（例如终端本身已授权），")
+        print("            不代表 app 本体被授权。以 App 的引导窗口或「权限…」窗口里的实时状态为准。")
         print("")
 
-        print("汇总：\(total - failed)/\(total) 项通过")
+        print("汇总：\(total - failed)/\(total) 项通过（权限两项仅供参考，未计入）")
         if failed > 0 { print("有 \(failed) 项失败") }
         return failed == 0
     }

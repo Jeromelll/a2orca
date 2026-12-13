@@ -89,6 +89,12 @@ cat <<'TXT'
   框选截图派活    ⌥⇧⌘S
   改键：菜单栏图标 →「设置…」（改完立即生效）
 
+装完会自动弹一个引导窗口。菜单栏太满时系统会把图标摆到屏幕外（这台机器就是），
+所以图标不是唯一入口：
+  - 引导窗口里有权限状态、「试着派活」、「设置…」、「退出」
+  - 随时叫回来：/Applications/A2Orca.app/Contents/MacOS/A2Orca --show
+                或 open -a A2Orca
+
 Launchpad 里应该只有一个 A2Orca（就是 /Applications 这份）。
 仓库里不会再有 .app：构建副本在 app/.build/（点开头，不参与索引），装完就删。
 TXT
