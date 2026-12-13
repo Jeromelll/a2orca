@@ -1,0 +1,117 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+
+const {
+  composeBody,
+  buildSubject,
+  truncate,
+  MAX_SELECTION,
+  DEFAULT_INSTRUCTION,
+} = require("../bridge/lib/compose");
+
+test("正文：完整字段按固定顺序排列", () => {
+  const body = composeBody({
+    title: "Example",
+    url: "https://x.test/a",
+    sourceApp: "Chrome",
+    text: "line1\nline2",
+    files: ["/a/b.txt"],
+    instruction: "看看",
+  });
+  assert.equal(
+    body,
+    [
+      "来源：Example",
+      "URL：https://x.test/a",
+      "来源 App：Chrome",
+      "",
+      "选中内容：",
+      "> line1",
+      "> line2",
+      "",
+      "文件：",
+      "- /a/b.txt",
+      "",
+      "指令：看看",
+    ].join("\n")
+  );
+});
+
+test("正文：没有 url / 来源 App 就不写这两行", () => {
+  const body = composeBody({ title: "T", text: "x" });
+  assert.equal(
+    body,
+    ["来源：T", "", "选中内容：", "> x", "", `指令：${DEFAULT_INSTRUCTION}`].join("\n")
+  );
+});
+
+test("正文：来源 App 与来源同名时不重复写一行", () => {
+  const body = composeBody({ sourceApp: "Finder", files: ["/x"] });
+  assert.equal(
+    body,
+    ["来源：Finder", "", "文件：", "- /x", "", `指令：${DEFAULT_INSTRUCTION}`].join("\n")
+  );
+});
+
+test("正文：没有文字就不写选中内容块（只送文件）", () => {
+  const body = composeBody({ files: ["/x", "/y"] });
+  assert.equal(
+    body,
+    ["来源：剪贴板/服务", "", "文件：", "- /x", "- /y", "", `指令：${DEFAULT_INSTRUCTION}`].join("\n")
+  );
+});
+
+test("正文：没有文字也没有文件时仍给出来源与指令", () => {
+  const body = composeBody({});
+  assert.equal(body, ["来源：剪贴板/服务", "", `指令：${DEFAULT_INSTRUCTION}`].join("\n"));
+});
+
+test("正文：显式 instruction 覆盖配置默认话术", () => {
+  const body = composeBody({ text: "x", instruction: "短一点", defaultInstruction: "配置默认" });
+  assert.ok(body.endsWith("指令：短一点"));
+});
+
+test("正文：instruction 为空时回落到配置默认话术", () => {
+  const body = composeBody({ text: "x", instruction: "   ", defaultInstruction: "配置默认" });
+  assert.ok(body.endsWith("指令：配置默认"));
+});
+
+test("正文：CRLF 归一，首尾空白裁掉，保留空行", () => {
+  const body = composeBody({ text: "  a\r\n\r\nb  \n" });
+  assert.ok(body.includes("> a\n> \n> b"));
+});
+
+test("正文：超过 12000 字截断并标注", () => {
+  const long = "字".repeat(MAX_SELECTION + 50);
+  const body = composeBody({ text: long });
+  assert.ok(body.includes(`共 ${MAX_SELECTION + 50} 字`));
+  const quoted = body.split("选中内容：\n")[1].split("\n")[0];
+  assert.equal(quoted, "> " + "字".repeat(MAX_SELECTION));
+});
+
+test("truncate：短文本原样返回", () => {
+  assert.deepEqual(truncate("abc", 10), { text: "abc", truncated: false, originalLength: 3 });
+});
+
+test("subject：有标题用标题前 60 字", () => {
+  const s = buildSubject({ title: "标".repeat(80) });
+  assert.equal(s, "[入口] " + "标".repeat(60));
+});
+
+test("subject：没标题用字数", () => {
+  assert.equal(buildSubject({ text: "一二三" }), "[入口] 选中内容 3 字");
+});
+
+test("subject：只送文件用文件个数", () => {
+  assert.equal(buildSubject({ files: ["/a", "/b"] }), "[入口] 2 个文件");
+});
+
+test("subject：前缀可换（新建会话）", () => {
+  assert.equal(buildSubject({ title: "T", prefix: "[新会话]" }), "[新会话] T");
+});
+
+test("subject：标题里的换行与多余空白压成单个空格", () => {
+  assert.equal(buildSubject({ title: "  a\n b  " }), "[入口] a b");
+});

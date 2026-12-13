@@ -1,0 +1,14 @@
+{
+  "name": "a2orca",
+  "version": "0.2.0",
+  "private": true,
+  "description": "选中文字或文件，一键送进 Orca Bot（Chrome 扩展 + 原生桥 + Automator 服务）",
+  "type": "commonjs",
+  "scripts": {
+    "test": "node --test",
+    "verify": "./verify.sh"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

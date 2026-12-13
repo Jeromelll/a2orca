@@ -1,0 +1,144 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+
+const core = require("../extension/core.js");
+const bridge = require("../bridge/lib/compose.js");
+
+test("core：正文与桥的正文格式完全一致（防止两套拼装漂移）", () => {
+  const cases = [
+    { title: "Example", url: "https://x.test/a", sourceApp: "Chrome", text: "a\nb", instruction: "做事" },
+    { text: "只有文字" },
+    { files: ["/tmp/a.txt", "/tmp/b"] },
+    { title: "T", text: "", files: ["/x"], sourceApp: "Finder" },
+    { text: "长".repeat(20000) },
+  ];
+  for (const c of cases) {
+    assert.equal(core.composeBody(c), bridge.composeBody(c), JSON.stringify(c).slice(0, 80));
+  }
+});
+
+test("core：subject 与桥一致", () => {
+  assert.equal(core.buildSubject({ title: "标题" }), bridge.buildSubject({ title: "标题" }));
+  assert.equal(core.buildSubject({ text: "一二" }), bridge.buildSubject({ text: "一二" }));
+  assert.equal(core.buildSubject({ title: "T", prefix: "[新会话]" }), bridge.buildSubject({ title: "T", prefix: "[新会话]" }));
+});
+
+test("core：Enter 发入口会话，⌘/Ctrl+Enter 新建会话", () => {
+  const base = { key: "Enter", shiftKey: false, metaKey: false, ctrlKey: false };
+  assert.equal(core.enterIntent({ ...base, isMac: true }), "entry");
+  assert.equal(core.enterIntent({ ...base, isMac: true, metaKey: true }), "new");
+  assert.equal(core.enterIntent({ ...base, isMac: false, ctrlKey: true }), "new");
+  assert.equal(core.enterIntent({ ...base, isMac: true, ctrlKey: true }), null);
+  assert.equal(core.enterIntent({ ...base, isMac: false, metaKey: true }), null);
+  assert.equal(core.enterIntent({ ...base, isMac: true, shiftKey: true }), null);
+  assert.equal(core.enterIntent({ ...base, isMac: true, key: "a" }), null);
+});
+
+test("core：buildSendRequest 带 bot / 模式 / 正文 / 原始字段", () => {
+  const req = core.buildSendRequest({
+    bot: "投研｜周会",
+    mode: "new",
+    text: "hi",
+    title: "T",
+    url: "https://e.test",
+    sourceApp: "Chrome",
+    instruction: "看看",
+  });
+  assert.equal(req.type, "ask");
+  assert.equal(req.bot, "投研｜周会");
+  assert.equal(req.mode, "new");
+  assert.equal(req.subject, "[新会话] T");
+  assert.equal(req.text, "hi");
+  assert.equal(req.url, "https://e.test");
+  assert.ok(req.body.startsWith("来源：T\nURL：https://e.test\n来源 App：Chrome"));
+  assert.ok(!("--chat" in req));
+});
+
+test("core：状态机 —— 提交中禁用按钮", () => {
+  const s0 = { ...core.initialState(), open: true };
+  const { state } = core.step(s0, { type: "submit", draft: "hi" });
+  assert.equal(state.disabled, true);
+  assert.equal(state.statusKind, "busy");
+  assert.equal(state.draft, "hi");
+});
+
+test("core：状态机 —— 成功后收起、清空草稿、弹提示", () => {
+  const s0 = { ...core.initialState(), open: true };
+  const submitted = core.step(s0, { type: "submit", draft: "hi" }).state;
+  const { state, effects } = core.step(submitted, { type: "result", result: { ok: true } });
+  assert.equal(state.open, false);
+  assert.equal(state.draft, "");
+  assert.equal(state.disabled, false);
+  assert.deepEqual(effects, [{ type: "toast", text: "已发送", kind: "ok" }]);
+});
+
+test("core：状态机 —— 已入队时收起并提示稍后重试", () => {
+  const s0 = { ...core.initialState(), open: true };
+  const submitted = core.step(s0, { type: "submit", draft: "hi" }).state;
+  const { state, effects } = core.step(submitted, {
+    type: "result",
+    result: { ok: false, queued: true, error: "orca 超时" },
+  });
+  assert.equal(state.open, false);
+  assert.deepEqual(effects, [{ type: "toast", text: "已入队，稍后自动重试", kind: "warn" }]);
+});
+
+test("core：状态机 —— 失败保留草稿、面板不关、按钮恢复", () => {
+  const s0 = { ...core.initialState(), open: true };
+  const submitted = core.step(s0, { type: "submit", draft: "还没发出去的话" }).state;
+  const { state, effects } = core.step(submitted, {
+    type: "result",
+    result: { ok: false, queued: false, error: "找不到 orca" },
+  });
+  assert.equal(state.open, true);
+  assert.equal(state.draft, "还没发出去的话");
+  assert.equal(state.disabled, false);
+  assert.equal(state.status, "找不到 orca");
+  assert.equal(state.statusKind, "err");
+  assert.deepEqual(effects, []);
+});
+
+test("core：parseSendResult 兜住本地桥缺失 / 无返回 / 入队", () => {
+  assert.deepEqual(core.parseSendResult(undefined, "Could not establish connection"), {
+    ok: false,
+    queued: false,
+    error: "Could not establish connection（本地桥没装好？）",
+  });
+  assert.equal(core.parseSendResult(undefined, "").error, "本地桥没有返回");
+  assert.deepEqual(core.parseSendResult({ ok: true }), { ok: true, queued: false, error: "" });
+  assert.deepEqual(core.parseSendResult({ ok: false, queued: true, error: "x" }), {
+    ok: false,
+    queued: true,
+    error: "x",
+  });
+  assert.equal(core.parseSendResult({}).error, "没送出去");
+});
+
+test("core：parseBotsResult 给出名字列表或错误", () => {
+  assert.deepEqual(core.parseBotsResult({ ok: true, bots: ["主", "Eggbot"] }), {
+    ok: true,
+    bots: ["主", "Eggbot"],
+    error: "",
+  });
+  assert.deepEqual(core.parseBotsResult({ ok: false, error: "x" }), { ok: false, bots: [], error: "x" });
+  assert.equal(core.parseBotsResult({ ok: true }).error, "桥没有返回 bot 列表");
+  assert.match(core.parseBotsResult(undefined, "port closed").error, /port closed/);
+});
+
+test("core：bumpDraft 只裁尾随空白，不清空用户内容", () => {
+  assert.equal(core.normalizeDraft("  a \n\n"), "  a");
+  assert.equal(core.normalizeDraft(null), "");
+});
+
+test("源码：core.js / content.js 里没有硬编码的 --chat new 默认路径", () => {
+  const dir = path.join(__dirname, "..", "extension");
+  for (const f of ["core.js", "content.js"]) {
+    const src = fs.readFileSync(path.join(dir, f), "utf8");
+    assert.ok(!/--chat/.test(src), `${f} 里出现了 --chat`);
+    assert.ok(!/chat\s+new/.test(src), `${f} 里出现了 chat new`);
+  }
+});
