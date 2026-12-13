@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      body {
+        font: 13px/1.6 -apple-system, "PingFang SC", system-ui, sans-serif;
+        margin: 0;
+        padding: 14px 16px 16px;
+        width: 300px;
+        color: #111;
+      }
+      h1 { font-size: 13px; margin: 0 0 10px; font-weight: 600; }
+      label { display: block; font-size: 12px; color: #6b6b70; margin-bottom: 4px; }
+      input {
+        width: 100%; box-sizing: border-box; padding: 6px 8px; font: inherit;
+        border: 1px solid rgba(0, 0, 0, 0.15); border-radius: 7px; outline: none;
+      }
+      input:focus { border-color: #111; }
+      .row { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+      button {
+        font: inherit; font-size: 12px; padding: 5px 12px; border-radius: 7px;
+        border: 1px solid #111; background: #111; color: #fff; cursor: pointer;
+      }
+      .hint { font-size: 11.5px; color: #86868b; margin-top: 10px; }
+      code { font-size: 11px; background: #f2f2f4; padding: 1px 4px; border-radius: 4px; }
+    </style>
+  </head>
+  <body>
+    <h1>Orca 划词</h1>
+    <label for="bot">发给哪个 bot</label>
+    <input id="bot" placeholder="主" />
+    <div class="row">
+      <button id="save">保存</button>
+      <span id="msg" class="hint" style="margin: 0"></span>
+    </div>
+    <p class="hint">
+      扩展 ID：<code id="eid"></code><br />
+      这个 ID 必须和本地桥清单里的 allowed_origins 一致。
+    </p>
+    <script src="options.js"></script>
+  </body>
+</html>

@@ -1,0 +1,33 @@
+{
+  "manifest_version": 3,
+  "name": "Orca 划词",
+  "version": "0.1.2",
+  "description": "选中网页内容，直接派给 Orca 处理。",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAhUbMmFwgcIxKoheBJtuTADcn4270KfJTFdjEwSohiR1ALObSNChVr4bnZd/hdt57Fv7kP9G+H6Fshkx/1/jMvmdDEL3HjO2Nf7inqlHhjTCShUJOIcCZnsj6cntOjLv16g/xIAMuldsynLPZmI4HqTrM6fQzqT73k0jv2zA5txyjVKK02Bj9jXfmjkn/DdWL/dxGad5kfLC9Jq30Js8wtAIKdt1os3JvdUIvlMvn/ATSHjFbNilGvqA8COEmY4gtkxQ1n5V9oMT6b5AR6DSQU8MbzweTyEHsdl200CTp+RWFjay9W6+HMRCBoPK7aNs03QxUGBOVtQ7bq0foFSm2hQIDAQAB",
+  "permissions": [
+    "nativeMessaging",
+    "storage"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ],
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": false
+  }
+}
