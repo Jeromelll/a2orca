@@ -98,6 +98,11 @@ expect_eq "送文件服务按参数读（inputMethod=1）" "$(extract "$SEND/Con
 expect_eq "提问服务类型" "$(extract "$ASK/Contents/document.wflow" workflowMetaData.workflowTypeIdentifier)" "com.apple.Automator.servicesMenu"
 expect_contains "提问脚本调用 a2orca send" "$(extract "$ASK/Contents/document.wflow" actions.0.action.ActionParameters.COMMAND_STRING)" "a2orca"
 expect_contains "提问脚本用 send 子命令" "$(extract "$ASK/Contents/document.wflow" actions.0.action.ActionParameters.COMMAND_STRING)" "send"
+ASK_CMD="$(extract "$ASK/Contents/document.wflow" actions.0.action.ActionParameters.COMMAND_STRING)"
+printf '%s' "$ASK_CMD" > "$TMP/ask-command.txt"
+expect_contains "提问脚本用 lsappinfo 取前台 App" "$ASK_CMD" "lsappinfo"
+expect_contains "提问脚本用 --source-app 传调用方" "$ASK_CMD" "--source-app"
+expect_absent "提问脚本不申请新权限" 'tccutil|System Events|screencapture|requestAccess|AXIsProcessTrusted' "$TMP/ask-command.txt"
 expect_contains "送文件脚本逐个 --file" "$(extract "$SEND/Contents/document.wflow" actions.0.action.ActionParameters.COMMAND_STRING)" '--file "$f"'
 
 step "3/4 假 orca 下：dry-run 与真实发送都落到固定入口会话"
@@ -259,6 +264,87 @@ check(`bots 下拉从 ~/.orca/bots 即时取名（${botsMs.toFixed(2)}ms）`, ()
 });
 check("bots 目录可用时不调用 orca bot list", () => {
   assert.equal(calls.filter((c) => c[0] === "bot" && c[1] === "list").length, 0);
+});
+
+// v0.1.2 的 background.js 只发 {subject, body, bot}；宿主必须当 ask 原样转发。
+const hostJs = path.join(path.dirname(path.dirname(cli)), "native", "host.js");
+const hostHome = path.join(home, "host-legacy");
+fs.mkdirSync(hostHome, { recursive: true });
+const hostEnv = {
+  ...env,
+  A2ORCA_HOME: hostHome,
+  A2ORCA_ARGV_LOG: path.join(hostHome, "argv.log"),
+};
+const legacyBody = Buffer.from(
+  JSON.stringify({ subject: "[划词] 兼容测试", body: "旧扩展形状 body", bot: "主" })
+);
+const frame = Buffer.alloc(4);
+frame.writeUInt32LE(legacyBody.length, 0);
+const hostRun = spawnSync(process.execPath, [hostJs], {
+  input: Buffer.concat([frame, legacyBody]),
+  env: hostEnv,
+  timeout: 30000,
+});
+check("旧扩展无 type 请求：宿主按 ask 处理并成功", () => {
+  assert.equal(hostRun.status, 0, String(hostRun.stderr || ""));
+  assert.ok(hostRun.stdout.length >= 4, "宿主没有按帧协议回复");
+  const len = hostRun.stdout.readUInt32LE(0);
+  const res = JSON.parse(hostRun.stdout.subarray(4, 4 + len).toString("utf8"));
+  assert.equal(res.ok, true);
+});
+function readCalls(file) {
+  try {
+    return fs
+      .readFileSync(file, "utf8")
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => JSON.parse(l));
+  } catch {
+    return [];
+  }
+}
+const hostCalls = readCalls(path.join(hostHome, "argv.log"));
+const hostSend = hostCalls.find((c) => c[0] === "orchestration" && c[1] === "send");
+check("旧扩展 argv 与旧行为一致", () => {
+  assert.ok(hostSend, "宿主没有发起投递");
+  assert.equal(argValue(hostSend, "--to"), "bot:主");
+  assert.equal(argValue(hostSend, "--chat"), "new");
+  assert.equal(argValue(hostSend, "--type"), "question");
+  assert.equal(argValue(hostSend, "--subject"), "[划词] 兼容测试");
+  assert.equal(argValue(hostSend, "--from"), "ext:orca-select");
+  assert.equal(argValue(hostSend, "--body-file"), "-");
+});
+const hostOutbox = path.join(hostHome, "outbox");
+const hostEntries = fs.existsSync(hostOutbox)
+  ? fs
+      .readdirSync(hostOutbox)
+      .filter((f) => f.endsWith(".json"))
+      .map((f) => JSON.parse(fs.readFileSync(path.join(hostOutbox, f), "utf8")))
+  : [];
+check("旧扩展正文原样转发（不套新模板）", () => {
+  assert.equal(hostEntries.length, 1);
+  assert.equal(hostEntries[0].subject, "[划词] 兼容测试");
+  assert.equal(hostEntries[0].body, "旧扩展形状 body");
+});
+
+const emptyHome = path.join(home, "empty-input");
+const emptyRun = spawnSync(cli, ["send"], {
+  encoding: "utf8",
+  env: { ...env, A2ORCA_HOME: emptyHome, A2ORCA_ARGV_LOG: path.join(emptyHome, "argv.log") },
+  input: "",
+  timeout: 30000,
+});
+check("空输入退出码 3 且提示没有可发的内容", () => {
+  assert.equal(emptyRun.status, 3, emptyRun.stderr);
+  assert.match(emptyRun.stderr, /没有可发的内容/);
+  assert.equal(emptyRun.stdout, "");
+});
+check("空输入不写 outbox、不调用 orca", () => {
+  const dir = path.join(emptyHome, "outbox");
+  const count = fs.existsSync(dir) ? fs.readdirSync(dir).length : 0;
+  assert.equal(count, 0);
+  assert.equal(fs.existsSync(path.join(emptyHome, "argv.log")), false);
 });
 
 process.exit(failed ? 1 : 0);

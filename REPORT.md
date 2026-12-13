@@ -29,7 +29,7 @@
 
 | 文件 | 改动 |
 |---|---|
-| `native/host.js` | 重构成可注入依赖的 `handleRequest`；新增 `bots` 请求；`ask` 优先用原始字段在本地拼正文（配置里的 `defaultInstruction` 才能生效），v0.1.2 只发 `subject/body` 时原样转发；发送走 `bridge/lib/send.js` 同一套逻辑 |
+| `native/host.js` | 重构成可注入依赖的 `handleRequest`；新增 `bots` 请求；`ask` 优先用原始字段在本地拼正文（配置里的 `defaultInstruction` 才能生效）；缺 `type` 的 v0.1.2 旧请求（`subject/body/bot`）按 `ask` 兼容并原样转发，不套新正文模板；发送走 `bridge/lib/send.js` 同一套逻辑 |
 | `extension/content.js` | 面板顶部加「发给」下拉（`chrome.storage.sync` 持久化）；Enter 发入口会话、⌘/Ctrl+Enter 新会话，底部标出两种键；失败保留草稿、面板不关、红字显示桥的错误；入队时提示「已入队，稍后自动重试」并收起；业务逻辑全部调用 `core.js` |
 | `extension/background.js` | 转发 `ask` / `bots` 两类请求到原生宿主；不再自己读 storage 决定 bot |
 | `extension/manifest.json` | 版本 0.2.0，`content_scripts` 先加载 `core.js`；`key` 字段原样保留（实测 392 字符，扩展 ID 仍是 `enpglegfekldjaiagkkoofkcglhmidoc`） |

@@ -4,6 +4,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 
 const { handleRequest } = require("../native/host");
+const { sendArgv } = require("../bridge/lib/send");
 
 function deps(overrides = {}) {
   const calls = [];
@@ -68,6 +69,53 @@ test("host：失败时把入队标记带回去", () => {
   const d = deps({ result: { ok: false, queued: true, error: "超时", outboxId: "o1" } });
   const r = handleRequest({ type: "ask", text: "x" }, d);
   assert.deepEqual(r, { ok: false, queued: true, error: "超时", outboxId: "o1" });
+});
+
+test("host：v0.1.2 旧请求没有 type 时按 ask 原样转发，argv 与旧行为一致", () => {
+  const d = deps();
+  const r = handleRequest({ subject: "[划词] 兼容测试", body: "旧扩展形状 body", bot: "主" }, d);
+  assert.equal(r.ok, true);
+  assert.equal(d.calls.length, 1);
+
+  const opts = d.calls[0];
+  assert.equal(opts.subject, "[划词] 兼容测试");
+  assert.equal(opts.body, "旧扩展形状 body");
+  assert.equal(opts.bot, "主");
+  assert.equal(opts.mode, "entry");
+  assert.equal(opts.from, "ext:orca-select");
+  assert.equal(opts.notify, false);
+
+  assert.deepEqual(sendArgv({ bot: opts.bot, chat: "new", subject: opts.subject, from: opts.from }), [
+    "orchestration",
+    "send",
+    "--to",
+    "bot:主",
+    "--chat",
+    "new",
+    "--type",
+    "question",
+    "--subject",
+    "[划词] 兼容测试",
+    "--body-file",
+    "-",
+    "--from",
+    "ext:orca-select",
+    "--json",
+    "--full",
+  ]);
+});
+
+test("host：旧形状即使混进 text 也不套新模板，仍用它的 subject/body", () => {
+  const d = deps();
+  handleRequest({ subject: "[划词] 原样", body: "原样正文", bot: "主", text: "混进来的选中" }, d);
+  assert.equal(d.calls[0].subject, "[划词] 原样");
+  assert.equal(d.calls[0].body, "原样正文");
+});
+
+test("host：缺 type 且没有 subject 的请求仍拒绝", () => {
+  const r = handleRequest({ body: "只有 body" }, deps());
+  assert.equal(r.ok, false);
+  assert.match(r.error, /未知请求类型/);
 });
 
 test("host：未知请求类型明确报错", () => {

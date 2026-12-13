@@ -21,10 +21,12 @@ const GUARD_LINE = [
   'if [ ! -x "$A" ]; then /usr/bin/osascript -e \'display notification "先跑 workflows/install.sh 建好 ~/.local/bin/a2orca" with title "Orca 服务没装好"\'; exit 0; fi',
 ].join("\n");
 
+const ASK_SOURCE_APP = String.raw`--source-app "$(/usr/bin/lsappinfo info -only name $(/usr/bin/lsappinfo front) 2>/dev/null | sed -n 's/.*="\(.*\)"/\1/p')"`;
+
 const ASK_SCRIPT = [
   PATH_LINE,
   GUARD_LINE,
-  'exec "$A" send',
+  `exec "$A" send ${ASK_SOURCE_APP}`,
 ].join("\n");
 
 // 文件服务用参数传入（inputMethod = 1），最多 32 个，和 Claude 的 send 一致。

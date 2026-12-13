@@ -77,7 +77,12 @@ function reply(obj) {
 
 function handleRequest(request, deps) {
   const req = request || {};
-  if (req.type === "bots") {
+  // v0.1.2 的 background.js 只发 {subject, body, bot}，没有 type。缺 type 但带 subject
+  // 的一律按旧 ask 兼容：原样用它的 subject/body 投递，不套新正文模板；其余未知 type 仍拒绝。
+  const legacyAsk = req.type == null && Object.prototype.hasOwnProperty.call(req, "subject");
+  const type = legacyAsk ? "ask" : req.type;
+
+  if (type === "bots") {
     const options = typeof deps.botOptions === "function" ? deps.botOptions() : {};
     const found = deps.getBotNames(options) || { ok: false, error: "取不到 bot 列表" };
     if (!found.ok) return { ok: false, error: found.error || "取不到 bot 列表" };
@@ -89,7 +94,7 @@ function handleRequest(request, deps) {
     };
   }
 
-  if (req.type === "ask") {
+  if (type === "ask") {
     const mode = req.mode === "new" ? "new" : "entry";
     const bot = String(req.bot || "主").trim() || "主";
     const hasRawFields =
@@ -99,7 +104,7 @@ function handleRequest(request, deps) {
 
     let subject;
     let body;
-    if (hasRawFields) {
+    if (hasRawFields && !legacyAsk) {
       const prefix = mode === "new" ? "[新会话]" : "[入口]";
       subject = deps.buildSubject({ title: req.title, text: req.text, files: req.files }, prefix);
       body = deps.composeBody({
@@ -112,7 +117,7 @@ function handleRequest(request, deps) {
         defaultInstruction: deps.defaultInstruction,
       });
     } else {
-      // v0.1.2 客户端只发拼好的 subject/body，原样转发。
+      // v0.1.2 客户端只发拼好的 subject/body（没有 type），原样转发。
       subject = String(req.subject || "").trim() || "未命名";
       body = String(req.body || "");
     }

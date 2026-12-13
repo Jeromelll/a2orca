@@ -240,6 +240,25 @@ test("send：--to 用 --bot 指定的 bot，subject 用它的名字无关", () =
   assert.equal(t.config().entryChats["Eggbot"], "chat-egg");
 });
 
+test("send：--source-app 允许空值，正文不写来源 App 行", () => {
+  const t = setup();
+  const r = t.run(["send", "--dry-run", "--text", "x", "--source-app", ""]);
+  assert.equal(r.status, 0, r.stderr);
+  const out = JSON.parse(r.stdout);
+  assert.ok(out.body.includes("来源：剪贴板/服务"));
+  assert.equal(out.body.includes("来源 App："), false);
+});
+
+test("send：空输入不发送，stderr 提示并退出 3，不写 outbox", () => {
+  const t = setup();
+  const r = t.run(["send"], {}, "");
+  assert.equal(r.status, 3);
+  assert.equal(r.stderr, "没有可发的内容\n");
+  assert.equal(r.stdout, "");
+  assert.deepEqual(t.outbox(), []);
+  assert.deepEqual(t.calls(), []);
+});
+
 test("send：失败重试一次，仍失败则 exit 2、标记 failed、弹通知", () => {
   const t = setup();
   const r = t.run(["send", "--text", "x"], { A2ORCA_STUB_FAIL: "orchestration send" });

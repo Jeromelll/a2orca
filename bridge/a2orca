@@ -58,7 +58,9 @@ function parseSendArgs(argv) {
     const key = SEND_FLAGS[arg];
     if (!key) fail(`不认识的参数：${arg}`);
     const value = argv[i + 1];
-    if (value === undefined || value === "" || (value.startsWith("--") && value !== "-")) {
+    // --source-app 允许空串（Automator 在前台 App 取不到名字时会传空），
+    // 空串在 composeBody 里等同于没传，不写「来源 App」行。
+    if (value === undefined || (value === "" && key !== "sourceApp") || (value.startsWith("--") && value !== "-")) {
       fail(`${arg} 需要一个值`);
     }
     i += 1;
@@ -121,7 +123,10 @@ function cmdSend(argv, env) {
   else text = readStdin() || "";
 
   const files = opts.files.map(absoluteFile);
-  if (!String(text).trim() && files.length === 0) return 0;
+  if (!String(text).trim() && files.length === 0) {
+    process.stderr.write("没有可发的内容\n");
+    return 3;
+  }
 
   const bot = String(opts.bot || config.targetBot || "主").trim() || "主";
   const body = composeBody({
