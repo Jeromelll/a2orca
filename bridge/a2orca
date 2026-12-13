@@ -12,7 +12,7 @@ const { composeBody, buildSubject } = require("./lib/compose");
 const { loadConfig, setTarget, paths } = require("./lib/config");
 const { resolveChat } = require("./lib/entry");
 const { listEntries, byStatus } = require("./lib/outbox");
-const { performSend, resendEntry, sendArgv } = require("./lib/send");
+const { performSend, resendEntry, sendArgv, resolveFrom } = require("./lib/send");
 const { findOrca, runOrcaJson } = require("./lib/orca");
 
 const USAGE = [
@@ -137,7 +137,7 @@ function cmdSend(argv, env) {
 
   if (opts.dryRun) {
     const resolved = resolveChat({ config, bot, mode: "entry" });
-    const argvOut = sendArgv({ bot, chat: resolved.chat, subject, from: "a2orca" });
+    const argvOut = sendArgv({ bot, chat: resolved.chat, subject, from: resolveFrom({ env }) });
     process.stdout.write(
       `${JSON.stringify({ argv: argvOut, body, subject, bot, chatMode: resolved.mode }, null, 2)}\n`
     );

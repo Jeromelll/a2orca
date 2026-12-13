@@ -149,6 +149,9 @@ const env = {
   A2ORCA_STUB_CHAT_ID: "chat-fixed-verify",
   PATH: `${binDir}:${process.env.PATH || ""}`,
 };
+// 测试进程可能就跑在 Orca 会话里；探针默认按「普通终端」跑，两种 --from 环境单独验。
+delete env.ORCA_AGENT_SESSION_ID;
+delete env.ORCA_TERMINAL_HANDLE;
 
 let failed = 0;
 function check(name, fn) {
@@ -162,6 +165,15 @@ function check(name, fn) {
 }
 function run(...args) {
   return spawnSync(cli, args, { encoding: "utf8", env, input: undefined, timeout: 30000, stdio: ["ignore", "pipe", "pipe"] });
+}
+function runWith(extraEnv, ...args) {
+  return spawnSync(cli, args, {
+    encoding: "utf8",
+    env: { ...env, ...extraEnv },
+    input: undefined,
+    timeout: 30000,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
 }
 function argValue(argv, flag) {
   const i = argv.indexOf(flag);
@@ -181,6 +193,19 @@ check("dry-run 目标是 bot:主", () => assert.equal(argValue(dryJson.argv, "--
 check("dry-run subject 带入口前缀", () => assert.equal(dryJson.subject, "[入口] verify 标题"));
 check("dry-run 正文引用选中内容", () => assert.ok(dryJson.body.includes("> verify 选中")));
 check("dry-run 不落盘", () => assert.equal(outboxEntries().length, 0));
+check("dry-run 普通终端带 --from a2orca", () => assert.equal(argValue(dryJson.argv, "--from"), "a2orca"));
+
+const drySession = runWith(
+  { ORCA_AGENT_SESSION_ID: "74802563-8c24-4339-837e-57806c2f4eb0" },
+  "send",
+  "--dry-run",
+  "--text",
+  "verify 选中"
+);
+check("dry-run Orca 会话里不带 --from", () => {
+  assert.equal(drySession.status, 0, drySession.stderr);
+  assert.equal(JSON.parse(drySession.stdout).argv.includes("--from"), false);
+});
 
 const real = run("send", "--text", "verify 选中", "--title", "verify 标题");
 check("真实 send 退出码 0", () => assert.equal(real.status, 0, real.stderr));
@@ -209,6 +234,32 @@ check("第二次投递落固定入口会话，不是 new", () => assert.equal(ar
 check("除建会话那次外不再出现 new", () => assert.ok(sends.slice(1).every((c) => argValue(c, "--chat") !== "new")));
 check("只改一次会话名", () => assert.equal(calls.filter((c) => c[0] === "chat" && c[1] === "rename").length, 1));
 check("改名用的是入口标题", () => assert.ok(calls.some((c) => c[0] === "chat" && c[1] === "rename" && argValue(c, "--name") === "[入口] 主")));
+
+const { getBotNames } = require(path.join(path.dirname(cli), "lib", "bots.js"));
+const botsDir = path.join(home, "orca-bots");
+["主", "Eggbot"].forEach((name, i) => {
+  const sub = path.join(botsDir, `bot-${i}`);
+  fs.mkdirSync(sub, { recursive: true });
+  fs.writeFileSync(path.join(sub, "bot.json"), JSON.stringify({ name }));
+});
+const botsStarted = process.hrtime.bigint();
+const found = getBotNames({
+  bin: path.join(binDir, "orca"),
+  cachePath: path.join(home, "bots-cache-verify.json"),
+  env,
+  botsDir,
+  refresh: false,
+});
+const botsMs = Number(process.hrtime.bigint() - botsStarted) / 1e6;
+check(`bots 下拉从 ~/.orca/bots 即时取名（${botsMs.toFixed(2)}ms）`, () => {
+  assert.equal(found.ok, true);
+  assert.equal(found.source, "dir");
+  assert.deepEqual(found.bots.slice().sort(), ["Eggbot", "主"].sort());
+  assert.ok(botsMs < 1000, `应即时返回，实际 ${botsMs.toFixed(2)}ms`);
+});
+check("bots 目录可用时不调用 orca bot list", () => {
+  assert.equal(calls.filter((c) => c[0] === "bot" && c[1] === "list").length, 0);
+});
 
 process.exit(failed ? 1 : 0);
 JS

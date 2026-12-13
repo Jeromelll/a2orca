@@ -24,6 +24,9 @@ function setup() {
     A2ORCA_ARGV_LOG: path.join(root, "argv.log"),
     A2ORCA_NOTIFY_LOG: path.join(root, "notify.log"),
   };
+  // 测试进程可能就跑在 Orca 会话里；默认场景显式清掉，两种环境由用例自己设置。
+  delete env.ORCA_AGENT_SESSION_ID;
+  delete env.ORCA_TERMINAL_HANDLE;
   const configPath = path.join(env.A2ORCA_HOME, "config.json");
   const outboxDir = path.join(env.A2ORCA_HOME, "outbox");
 
@@ -87,6 +90,54 @@ test("send --dry-run：打印 argv/body/subject，不落盘不发", () => {
   assert.ok(out.body.includes("> hello"));
   assert.deepEqual(t.calls(), []);
   assert.deepEqual(t.outbox(), []);
+});
+
+test("send --dry-run：Orca 会话里不带 --from，普通环境带 --from a2orca", () => {
+  const t = setup();
+  const outside = JSON.parse(t.run(["send", "--dry-run", "--text", "x"]).stdout);
+  assert.equal(argValue(outside.argv, "--from"), "a2orca");
+
+  const bySession = JSON.parse(
+    t.run(["send", "--dry-run", "--text", "x"], {
+      ORCA_AGENT_SESSION_ID: "74802563-8c24-4339-837e-57806c2f4eb0",
+    }).stdout
+  );
+  assert.equal(bySession.argv.includes("--from"), false);
+
+  const byTerminal = JSON.parse(
+    t.run(["send", "--dry-run", "--text", "x"], { ORCA_TERMINAL_HANDLE: "term-1" }).stdout
+  );
+  assert.equal(byTerminal.argv.includes("--from"), false);
+});
+
+test("send：Orca 会话里真实投递不带 --from，照常记住入口会话", () => {
+  const t = setup();
+  const r = t.run(["send", "--text", "x"], {
+    ORCA_AGENT_SESSION_ID: "74802563-8c24-4339-837e-57806c2f4eb0",
+    A2ORCA_STUB_CHAT_ID: "chat-session",
+  });
+  assert.equal(r.status, 0, r.stderr);
+
+  const send = t.calls().find((c) => c[0] === "orchestration" && c[1] === "send");
+  assert.equal(send.includes("--from"), false);
+  assert.equal(argValue(send, "--chat"), "new");
+  assert.equal(t.outbox()[0].status, "sent");
+  assert.equal(t.config().entryChats["主"], "chat-session");
+});
+
+test("retry：旧条目的 --from a2orca 在 Orca 会话里重发时去掉", () => {
+  const t = setup();
+  t.run(["send", "--text", "x"], { A2ORCA_STUB_FAIL: "orchestration send" });
+  assert.equal(t.outbox()[0].status, "failed");
+  assert.equal(t.outbox()[0].from, "a2orca");
+
+  const r = t.run(["retry"], { ORCA_AGENT_SESSION_ID: "session-1" });
+  assert.equal(r.status, 0, r.stderr);
+
+  const sends = t.calls().filter((c) => c[0] === "orchestration" && c[1] === "send");
+  const last = sends[sends.length - 1];
+  assert.equal(last.includes("--from"), false);
+  assert.equal(t.outbox()[0].status, "sent");
 });
 
 test("send：第一次落到 --chat new，成功后记住入口会话并改名", () => {

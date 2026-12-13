@@ -3,11 +3,14 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { spawn } = require("node:child_process");
 
 const { runOrcaJson } = require("./orca");
 
-// bot 列表给扩展的「发给」下拉用。orca bot list 有时很慢（2026-12-13 实测 >40s 不返回），
-// 所以带缓存 + 硬超时：新鲜缓存直接用，拉不到就退回旧缓存 / ~/.orca/bots 的元数据。
+// bot 列表给扩展的「发给」下拉用。2026-12-13 真机实测 `orca bot list --json` >40s
+// 不返回、文本版 42.7s；而 `~/.orca/bots/<dir>/bot.json` 0.003s 就能读完。
+// 所以取值顺序改成：先读 bots 目录（即时）→ 再退回缓存；`orca bot list` 只在缓存
+// 过期时起一个 detached 子进程后台刷新，绝不让面板等它。
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const LIST_TIMEOUT_MS = 8000;
 
@@ -44,7 +47,14 @@ function namesOf(bots) {
 }
 
 function fetchLive(bin, env, timeoutMs) {
-  const run = runOrcaJson(bin, ["bot", "list", "--json"], { timeoutMs, env });
+  // killSignal 必须显式给 SIGKILL：spawnSync 默认 SIGTERM，而 orca bot list 会忽略
+  // SIGTERM，超时后仍会等它自己退出（实测 timeout=300ms 等了 30s）。只读列表用
+  // SIGKILL 才真的结束子进程，不留僵尸 orca。
+  const run = runOrcaJson(bin, ["bot", "list", "--json"], {
+    timeoutMs,
+    env,
+    killSignal: "SIGKILL",
+  });
   if (!run.ok) return null;
   const result = run.json && run.json.result;
   const list = (result && (result.bots || result.items)) || (run.json && run.json.bots);
@@ -52,7 +62,7 @@ function fetchLive(bin, env, timeoutMs) {
   return names.length ? names : null;
 }
 
-// 最后兜底：orca 的 bot 元数据就在 ~/.orca/bots/<dir>/bot.json，不需要额外权限。
+// bot 元数据就在 ~/.orca/bots/<dir>/bot.json，不需要额外权限，毫秒级。
 function readBotsDir(botsDir) {
   if (!botsDir) return null;
   let entries;
@@ -75,6 +85,34 @@ function readBotsDir(botsDir) {
   return names.length ? names : null;
 }
 
+// 同步刷新一次（后台子进程里跑）。失败返回 false，不写缓存。
+function refreshCache({ bin, cachePath, env = process.env, timeoutMs = LIST_TIMEOUT_MS } = {}) {
+  if (!bin || !cachePath) return false;
+  const names = fetchLive(bin, env, timeoutMs);
+  if (!names) return false;
+  writeCache(cachePath, { bots: names, fetchedAt: Date.now() });
+  return true;
+}
+
+// detached + unref：调用方（native host 或 a2orca CLI）可以立刻退出，下拉不等它。
+function spawnRefresh({ bin, cachePath, env = process.env, timeoutMs = LIST_TIMEOUT_MS } = {}) {
+  if (!bin || !cachePath) return false;
+  try {
+    const child = spawn(process.execPath, [__filename, "--refresh", bin, cachePath, String(timeoutMs)], {
+      detached: true,
+      stdio: "ignore",
+      env,
+    });
+    child.on("error", () => {
+      /* 后台刷新起不来不影响本次返回 */
+    });
+    child.unref();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function getBotNames(args = {}) {
   const {
     bin = null,
@@ -83,37 +121,62 @@ function getBotNames(args = {}) {
     now = Date.now(),
     botsDir = null,
     timeoutMs = LIST_TIMEOUT_MS,
+    refresh = spawnRefresh,
   } = args;
 
   const cache = readCache(cachePath);
-  if (cache && Array.isArray(cache.bots) && cache.bots.length) {
-    const age = now - Number(cache.fetchedAt || 0);
-    if (age >= 0 && age < CACHE_TTL_MS) {
-      return { ok: true, bots: cache.bots, source: "cache", stale: false };
+  const cachedBots = cache && Array.isArray(cache.bots) && cache.bots.length ? cache.bots : null;
+  const cacheAge = cache ? now - Number(cache.fetchedAt || 0) : -1;
+  const cacheFresh = Boolean(cachedBots) && cacheAge >= 0 && cacheAge < CACHE_TTL_MS;
+
+  const requestRefresh = () => {
+    if (cacheFresh || typeof refresh !== "function") return;
+    try {
+      refresh({ bin, cachePath, env, timeoutMs });
+    } catch {
+      /* 后台刷新起不来不影响本次返回 */
     }
-  }
+  };
 
-  if (bin) {
-    const live = fetchLive(bin, env, timeoutMs);
-    if (live) {
-      writeCache(cachePath, { bots: live, fetchedAt: now });
-      return { ok: true, bots: live, source: "live", stale: false };
-    }
-  }
-
-  if (cache && Array.isArray(cache.bots) && cache.bots.length) {
-    return { ok: true, bots: cache.bots, source: "cache", stale: true };
-  }
-
+  // 1) ~/.orca/bots/<dir>/bot.json：即时返回，面板打开不阻塞。
   const fromDir = readBotsDir(botsDir);
-  if (fromDir) return { ok: true, bots: fromDir, source: "dir", stale: true };
+  if (fromDir) {
+    requestRefresh();
+    return { ok: true, bots: fromDir, source: "dir", stale: false };
+  }
 
+  // 2) 目录不可用时用缓存；过期的也先返回，同时后台刷新。
+  if (cachedBots) {
+    requestRefresh();
+    return { ok: true, bots: cachedBots, source: "cache", stale: !cacheFresh };
+  }
+
+  // 3) 目录和缓存都没有：本次报错，后台 refresh 把缓存补上，下次就有。
+  requestRefresh();
   return {
     ok: false,
-    error: bin
-      ? "orca bot list 没有返回可用的 bot 列表"
-      : "找不到 orca 命令，也还没有 bot 缓存",
+    error: bin ? "还没读到 bot 列表（正在后台刷新）" : "找不到 orca 命令，也还没有 bot 缓存",
   };
 }
 
-module.exports = { getBotNames, readBotsDir, CACHE_TTL_MS, LIST_TIMEOUT_MS };
+if (require.main === module) {
+  const [, , command, bin, cachePath, timeout] = process.argv;
+  if (command === "--refresh" && bin && cachePath) {
+    const ok = refreshCache({
+      bin,
+      cachePath,
+      env: process.env,
+      timeoutMs: Number(timeout) || LIST_TIMEOUT_MS,
+    });
+    process.exitCode = ok ? 0 : 1;
+  }
+}
+
+module.exports = {
+  getBotNames,
+  readBotsDir,
+  refreshCache,
+  spawnRefresh,
+  CACHE_TTL_MS,
+  LIST_TIMEOUT_MS,
+};

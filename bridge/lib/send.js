@@ -21,8 +21,32 @@ function compactError(error) {
     .slice(0, 400);
 }
 
+// 2026-12-13 真机验证，别再把下面三条当「未验证」：
+// - 不带 --from 时 send 成功，result.message.to_handle = orca_session_id:<id>；
+// - 带 --chat <该 id> 再发一次，to_handle 仍是同一个 id —— 固定入口会话确实生效；
+// - chat rename --session <id> --name '[入口] <bot>' --json 成功（applied: true）。
+// `[入口] 主` 已是 15753a71-0a93-4a4a-b6ed-195d93124a04，真机测试别再新建入口会话。
+//
+// Orca 自己的终端/agent 会话里，CLI 会把 --from 当成冒充别的调用方并 exit 2：
+//   "This command runs as agent session <id>, so --from a2orca would act as a different caller."
+// 环境里有下面任一变量就说明我们在这种会话里，省掉 --from，让 CLI 用当前会话身份。
+// Chrome 原生宿主与 Automator 服务没有这些变量（它们的 from 是 ext:orca-select），行为不变。
+const ORCA_SESSION_ENV = ["ORCA_AGENT_SESSION_ID", "ORCA_TERMINAL_HANDLE"];
+
+function inOrcaSession(env = process.env) {
+  return ORCA_SESSION_ENV.some((key) => String((env && env[key]) || "").trim() !== "");
+}
+
+// a2orca CLI 的默认句柄；Orca 会话里返回空串，sendArgv 就不拼 --from。
+// 显式传进来的其它句柄（Chrome 的 ext:orca-select）原样保留。
+function resolveFrom({ from, env = process.env } = {}) {
+  const value = from == null ? "a2orca" : String(from);
+  if (value !== "a2orca") return value;
+  return inOrcaSession(env) ? "" : value;
+}
+
 function sendArgv({ bot, chat, subject, from }) {
-  return [
+  const argv = [
     "orchestration",
     "send",
     "--to",
@@ -35,11 +59,10 @@ function sendArgv({ bot, chat, subject, from }) {
     subject,
     "--body-file",
     "-",
-    "--from",
-    from,
-    "--json",
-    "--full",
   ];
+  if (from) argv.push("--from", from);
+  argv.push("--json", "--full");
+  return argv;
 }
 
 function sendOnce({ bin, bot, chat, subject, body, from, env, timeoutMs }) {
@@ -87,7 +110,7 @@ function deliveryContext(opts = {}) {
     env,
     paths: paths(env),
     bin: opts.bin || findOrca(env),
-    from: opts.from || "a2orca",
+    from: resolveFrom({ from: opts.from, env }),
     timeoutMs: opts.timeoutMs,
   };
 }
@@ -193,7 +216,8 @@ function resendEntry(entry, opts = {}) {
       chatMode: intent,
       subject: entry.subject,
       body: entry.body,
-      from: entry.from || ctx.from,
+      // 旧条目里的 from 可能是 a2orca；重发时同样按当前环境决定要不要带。
+      from: resolveFrom({ from: entry.from || "a2orca", env: ctx.env }),
       env: ctx.env,
       timeoutMs: ctx.timeoutMs,
     });
@@ -229,4 +253,12 @@ function resendEntry(entry, opts = {}) {
   return { ok: true, messageId: run.messageId, chatId, outboxId: entry.id };
 }
 
-module.exports = { performSend, resendEntry, sendArgv, attemptDelivery, RETRY_DELAY_MS };
+module.exports = {
+  performSend,
+  resendEntry,
+  sendArgv,
+  attemptDelivery,
+  resolveFrom,
+  inOrcaSession,
+  RETRY_DELAY_MS,
+};

@@ -43,12 +43,19 @@ function findOrca(env = process.env) {
 }
 
 // 永远不让子进程继承 stdin：stub 或 orca 等 stdin 关闭时会让调用方一起挂住。
-function runOrca(bin, args, { input, timeoutMs = DEFAULT_TIMEOUT_MS, env = process.env } = {}) {
+// killSignal 默认 SIGTERM；忽略 SIGTERM 的子进程会让 spawnSync 一直等到它自己退出
+// （实测 timeout 300ms 仍等了 30s），只读命令需要硬超时时显式传 SIGKILL。
+function runOrca(
+  bin,
+  args,
+  { input, timeoutMs = DEFAULT_TIMEOUT_MS, env = process.env, killSignal = "SIGTERM" } = {}
+) {
   const hasInput = input !== undefined && input !== null;
   return spawnSync(bin, args, {
     input: hasInput ? input : undefined,
     encoding: "utf8",
     timeout: timeoutMs,
+    killSignal,
     maxBuffer: 8 * 1024 * 1024,
     stdio: [hasInput ? "pipe" : "ignore", "pipe", "pipe"],
     env,
