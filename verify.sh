@@ -1,0 +1,249 @@
+#!/bin/bash
+# 一条命令验收 v1：测试套件能自己退出、工作流能生成并通过 plutil、发送桥真的落到固定入口会话、
+# 扩展里没有硬编码的默认新建会话。任何一条失败都以非 0 退出。
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CLI="$ROOT/bridge/a2orca"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/a2orca-verify.XXXXXX")"
+cleanup() { rm -rf "$TMP"; }
+trap cleanup EXIT
+
+TOTAL=0
+FAILED=0
+ok() { TOTAL=$((TOTAL + 1)); printf '  ✓ %s\n' "$1"; }
+bad() { TOTAL=$((TOTAL + 1)); FAILED=$((FAILED + 1)); printf '  ✗ %s\n' "$1"; }
+step() { printf '\n== %s ==\n' "$1"; }
+
+expect_eq() { # 说明 实际 期望
+  if [ "$2" = "$3" ]; then ok "$1"; else bad "$1（实际：$2 / 期望：$3）"; fi
+}
+expect_contains() { # 说明 文本 片段
+  case "$2" in
+    *"$3"*) ok "$1" ;;
+    *) bad "$1（没有找到：$3）" ;;
+  esac
+}
+expect_absent() { # 说明 正则 文件...
+  local desc="$1" pattern="$2"
+  shift 2
+  if grep -Eq -- "$pattern" "$@"; then bad "$desc"; else ok "$desc"; fi
+}
+
+# 本机没有 timeout 命令，自己看门狗：超时就杀掉并返回 124。
+run_guarded() {
+  local secs="$1"
+  shift
+  "$@" &
+  local pid=$!
+  local waited=0
+  while kill -0 "$pid" 2>/dev/null; do
+    sleep 1
+    waited=$((waited + 1))
+    if [ "$waited" -ge "$secs" ]; then
+      kill -9 "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+      return 124
+    fi
+  done
+  wait "$pid"
+}
+
+step "1/4 node --test --test-force-exit（必须跑完自己退出）"
+TEST_LOG="$TMP/test.log"
+run_guarded 240 node --test --test-force-exit </dev/null >"$TEST_LOG" 2>&1
+TEST_STATUS=$?
+if [ "$TEST_STATUS" -eq 124 ]; then
+  bad "测试套件 240 秒没有退出（--test-force-exit 没生效？）"
+elif [ "$TEST_STATUS" -ne 0 ]; then
+  bad "测试套件失败（exit $TEST_STATUS）"
+  tail -40 "$TEST_LOG"
+else
+  PASSED="$(grep -E '^# pass ' "$TEST_LOG" | tail -1 | awk '{print $3}')"
+  ok "测试套件退出码 0，通过 $PASSED 项"
+fi
+
+step "2/4 Automator 工作流：生成 + plutil -lint + 关键键"
+WF_DIR="$TMP/workflows"
+if node "$ROOT/workflows/gen.mjs" --out "$WF_DIR" >"$TMP/gen.log" 2>&1; then
+  ok "gen.mjs 生成成功"
+else
+  bad "gen.mjs 生成失败"
+  cat "$TMP/gen.log"
+fi
+
+ASK="$WF_DIR/Orca - 提问.workflow"
+SEND="$WF_DIR/Orca - 送文件.workflow"
+for wf in "$ASK" "$SEND"; do
+  name="$(basename "$wf" .workflow)"
+  if [ -d "$wf" ]; then ok "存在 $name.workflow"; else bad "缺 $name.workflow"; fi
+  for plist in "Contents/Info.plist" "Contents/document.wflow"; do
+    if plutil -lint "$wf/$plist" >/dev/null 2>&1; then
+      ok "$name/$plist 通过 plutil -lint"
+    else
+      bad "$name/$plist 不是合法 plist"
+    fi
+  done
+done
+
+extract() { plutil -extract "$2" raw -o - "$1" 2>/dev/null; }
+
+expect_eq "提问服务接收纯文本" "$(extract "$ASK/Contents/Info.plist" NSServices.0.NSSendTypes.0)" "public.utf8-plain-text"
+expect_eq "提问服务走 runWorkflowAsService" "$(extract "$ASK/Contents/Info.plist" NSServices.0.NSMessage)" "runWorkflowAsService"
+expect_eq "提问服务菜单名" "$(extract "$ASK/Contents/Info.plist" NSServices.0.NSMenuItem.default)" "向 Orca 提问"
+expect_eq "提问服务从 stdin 读（inputMethod=0）" "$(extract "$ASK/Contents/document.wflow" actions.0.action.ActionParameters.inputMethod)" "0"
+expect_eq "送文件服务接收 public.item" "$(extract "$SEND/Contents/Info.plist" NSServices.0.NSSendFileTypes.0)" "public.item"
+expect_eq "送文件服务菜单名" "$(extract "$SEND/Contents/Info.plist" NSServices.0.NSMenuItem.default)" "发送到 Orca"
+expect_eq "送文件服务按参数读（inputMethod=1）" "$(extract "$SEND/Contents/document.wflow" actions.0.action.ActionParameters.inputMethod)" "1"
+expect_eq "提问服务类型" "$(extract "$ASK/Contents/document.wflow" workflowMetaData.workflowTypeIdentifier)" "com.apple.Automator.servicesMenu"
+expect_contains "提问脚本调用 a2orca send" "$(extract "$ASK/Contents/document.wflow" actions.0.action.ActionParameters.COMMAND_STRING)" "a2orca"
+expect_contains "提问脚本用 send 子命令" "$(extract "$ASK/Contents/document.wflow" actions.0.action.ActionParameters.COMMAND_STRING)" "send"
+expect_contains "送文件脚本逐个 --file" "$(extract "$SEND/Contents/document.wflow" actions.0.action.ActionParameters.COMMAND_STRING)" '--file "$f"'
+
+step "3/4 假 orca 下：dry-run 与真实发送都落到固定入口会话"
+BIN_DIR="$TMP/bin"
+mkdir -p "$BIN_DIR"
+cat >"$BIN_DIR/orca" <<'STUB'
+#!/usr/bin/env node
+const fs = require("fs");
+const args = process.argv.slice(2);
+if (process.env.A2ORCA_ARGV_LOG) {
+  fs.appendFileSync(process.env.A2ORCA_ARGV_LOG, JSON.stringify(args) + "\n");
+}
+function out(o) { process.stdout.write(JSON.stringify(o) + "\n"); }
+if (args[0] === "orchestration" && args[1] === "send") {
+  try { fs.readFileSync(0); } catch (e) {}
+  out({ ok: true, result: { message: { id: "msg-verify-1", to_handle: "orca_session_id:" + (process.env.A2ORCA_STUB_CHAT_ID || "chat-new") } } });
+} else if (args[0] === "chat" && args[1] === "rename") {
+  out({ ok: true, result: {} });
+} else if (args[0] === "status") {
+  out({ ok: true, result: { runtime: { reachable: true } } });
+} else if (args[0] === "bot" && args[1] === "list") {
+  out({ ok: true, result: { bots: [{ name: "主" }, { name: "Eggbot" }] } });
+} else {
+  out({ ok: true, result: {} });
+}
+STUB
+cat >"$BIN_DIR/osascript" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$*" >> "${A2ORCA_NOTIFY_LOG:-/dev/null}"
+STUB
+chmod +x "$BIN_DIR/orca" "$BIN_DIR/osascript"
+
+cat >"$TMP/probe.js" <<'JS'
+"use strict";
+const assert = require("node:assert/strict");
+const { spawnSync } = require("node:child_process");
+const fs = require("node:fs");
+const path = require("node:path");
+
+const cli = process.argv[2];
+const home = process.argv[3];
+const binDir = process.argv[4];
+const env = {
+  ...process.env,
+  A2ORCA_HOME: home,
+  ORCA_CLI_COMMAND: path.join(binDir, "orca"),
+  A2ORCA_ARGV_LOG: path.join(home, "argv.log"),
+  A2ORCA_NOTIFY_LOG: path.join(home, "notify.log"),
+  A2ORCA_STUB_CHAT_ID: "chat-fixed-verify",
+  PATH: `${binDir}:${process.env.PATH || ""}`,
+};
+
+let failed = 0;
+function check(name, fn) {
+  try {
+    fn();
+    process.stdout.write(`  ✓ ${name}\n`);
+  } catch (e) {
+    failed += 1;
+    process.stdout.write(`  ✗ ${name}：${e.message.split("\n")[0]}\n`);
+  }
+}
+function run(...args) {
+  return spawnSync(cli, args, { encoding: "utf8", env, input: undefined, timeout: 30000, stdio: ["ignore", "pipe", "pipe"] });
+}
+function argValue(argv, flag) {
+  const i = argv.indexOf(flag);
+  return i < 0 ? undefined : argv[i + 1];
+}
+function outboxEntries() {
+  const dir = path.join(home, "outbox");
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")));
+}
+
+const dry = run("send", "--dry-run", "--text", "verify 选中", "--title", "verify 标题");
+check("dry-run 退出码 0", () => assert.equal(dry.status, 0, dry.stderr));
+const dryJson = JSON.parse(dry.stdout);
+check("dry-run 首次用 --chat new", () => assert.equal(argValue(dryJson.argv, "--chat"), "new"));
+check("dry-run 目标是 bot:主", () => assert.equal(argValue(dryJson.argv, "--to"), "bot:主"));
+check("dry-run subject 带入口前缀", () => assert.equal(dryJson.subject, "[入口] verify 标题"));
+check("dry-run 正文引用选中内容", () => assert.ok(dryJson.body.includes("> verify 选中")));
+check("dry-run 不落盘", () => assert.equal(outboxEntries().length, 0));
+
+const real = run("send", "--text", "verify 选中", "--title", "verify 标题");
+check("真实 send 退出码 0", () => assert.equal(real.status, 0, real.stderr));
+check("真实 send 成功时静默", () => assert.equal(real.stdout, ""));
+const entries = outboxEntries();
+check("outbox 里一条记录", () => assert.equal(entries.length, 1));
+check("outbox 状态是 sent", () => assert.equal(entries[0] && entries[0].status, "sent"));
+check("outbox 记下固定会话 id", () => assert.equal(entries[0] && entries[0].chatId, "chat-fixed-verify"));
+
+const cfg = JSON.parse(fs.readFileSync(path.join(home, "config.json"), "utf8"));
+check("配置记住入口会话", () => assert.equal(cfg.entryChats && cfg.entryChats["主"], "chat-fixed-verify"));
+
+const dry2 = run("send", "--dry-run", "--text", "第二条");
+check("第二次 dry-run 用固定 id 而不是 new", () => assert.equal(argValue(JSON.parse(dry2.stdout).argv, "--chat"), "chat-fixed-verify"));
+
+const real2 = run("send", "--text", "verify 第二条");
+check("第二次真实 send 退出码 0", () => assert.equal(real2.status, 0, real2.stderr));
+const entries2 = outboxEntries();
+check("两次发送都标 sent", () => assert.deepEqual(entries2.map((e) => e.status), ["sent", "sent"]));
+
+const calls = fs.readFileSync(path.join(home, "argv.log"), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+const sends = calls.filter((c) => c[0] === "orchestration" && c[1] === "send");
+check("dry-run 不调 orca：只有两次真实投递", () => assert.equal(sends.length, 2));
+check("首次投递建会话（--chat new）", () => assert.equal(argValue(sends[0], "--chat"), "new"));
+check("第二次投递落固定入口会话，不是 new", () => assert.equal(argValue(sends[1], "--chat"), "chat-fixed-verify"));
+check("除建会话那次外不再出现 new", () => assert.ok(sends.slice(1).every((c) => argValue(c, "--chat") !== "new")));
+check("只改一次会话名", () => assert.equal(calls.filter((c) => c[0] === "chat" && c[1] === "rename").length, 1));
+check("改名用的是入口标题", () => assert.ok(calls.some((c) => c[0] === "chat" && c[1] === "rename" && argValue(c, "--name") === "[入口] 主")));
+
+process.exit(failed ? 1 : 0);
+JS
+
+PROBE_STATUS=0
+run_guarded 90 node "$TMP/probe.js" "$CLI" "$TMP/home" "$BIN_DIR" || PROBE_STATUS=$?
+if [ "$PROBE_STATUS" -eq 124 ]; then
+  bad "发送探针 90 秒没有退出"
+elif [ "$PROBE_STATUS" -ne 0 ]; then
+  bad "发送探针有断言失败"
+else
+  ok "发送探针全部断言通过"
+fi
+
+step "4/4 扩展里没有硬编码的默认新建会话"
+expect_absent "core.js 不出现 --chat" '\-\-chat' "$ROOT/extension/core.js"
+expect_absent "content.js 不出现 --chat" '\-\-chat' "$ROOT/extension/content.js"
+expect_absent "core.js 不出现 chat new" 'chat[[:space:]]+new' "$ROOT/extension/core.js"
+expect_absent "content.js 不出现 chat new" 'chat[[:space:]]+new' "$ROOT/extension/content.js"
+expect_eq "manifest 版本 0.2.0" "$(node -p 'require("'"$ROOT"'/extension/manifest.json").version')" "0.2.0"
+if node -p 'const m=require("'"$ROOT"'/extension/manifest.json"); process.exit(m.key ? 0 : 1)' >/dev/null 2>&1; then
+  ok "manifest 保留 key（扩展 ID 不变）"
+else
+  bad "manifest 缺 key，扩展 ID 会变"
+fi
+if node -p 'const m=require("'"$ROOT"'/extension/manifest.json"); process.exit(m.content_scripts[0].js.includes("core.js") ? 0 : 1)' >/dev/null 2>&1; then
+  ok "manifest 先加载 core.js"
+else
+  bad "manifest 没加载 core.js"
+fi
+
+printf '\n== 汇总 ==\n%d/%d 项通过' "$((TOTAL - FAILED))" "$TOTAL"
+if [ "$FAILED" -ne 0 ]; then
+  printf '，%d 项失败\n' "$FAILED"
+  exit 1
+fi
+printf '\n'
+exit 0

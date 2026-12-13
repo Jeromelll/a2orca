@@ -1,0 +1,264 @@
+#!/usr/bin/env node
+"use strict";
+
+// a2orca —— 把选中文字 / 文件送进 Orca 的某个 bot 的固定「入口」会话。
+// 只依赖 Node 内置模块；所有对外动作先落 outbox 再发，失败重试一次并弹通知。
+
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+
+const { composeBody, buildSubject } = require("./lib/compose");
+const { loadConfig, setTarget, paths } = require("./lib/config");
+const { resolveChat } = require("./lib/entry");
+const { listEntries, byStatus } = require("./lib/outbox");
+const { performSend, resendEntry, sendArgv } = require("./lib/send");
+const { findOrca, runOrcaJson } = require("./lib/orca");
+
+const USAGE = [
+  "用法：",
+  "  a2orca send [--bot <名>] [--instruction <文本>] [--text <文本>|--text-file <路径|->]",
+  "              [--file <路径>]... [--source-app <名>] [--url <url>] [--title <标题>] [--dry-run]",
+  "  a2orca target [<名>]     查看 / 切换目标 bot",
+  "  a2orca queue             查看发送队列（outbox）",
+  "  a2orca retry             重发所有失败的条目",
+  "  a2orca ping              检查 orca 命令与运行时是否可达",
+].join("\n");
+
+const SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
+function sleepSync(ms) {
+  Atomics.wait(SLEEP_BUFFER, 0, 0, ms);
+}
+
+class UsageError extends Error {}
+
+function fail(message) {
+  throw new UsageError(message);
+}
+
+const SEND_FLAGS = {
+  "--bot": "bot",
+  "--instruction": "instruction",
+  "--text": "text",
+  "--text-file": "textFile",
+  "--file": "file",
+  "--source-app": "sourceApp",
+  "--url": "url",
+  "--title": "title",
+};
+
+function parseSendArgs(argv) {
+  const out = { files: [], dryRun: false };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--dry-run") {
+      out.dryRun = true;
+      continue;
+    }
+    const key = SEND_FLAGS[arg];
+    if (!key) fail(`不认识的参数：${arg}`);
+    const value = argv[i + 1];
+    if (value === undefined || value === "" || (value.startsWith("--") && value !== "-")) {
+      fail(`${arg} 需要一个值`);
+    }
+    i += 1;
+    if (key === "file") out.files.push(value);
+    else out[key] = value;
+  }
+  return out;
+}
+
+// stdin 可能是一个开着但没数据的管道：只等到「空闲超时」，绝不无限等。
+function readStdin(idleMs = 1000) {
+  if (process.stdin.isTTY) return null;
+  const chunks = [];
+  const buffer = Buffer.alloc(64 * 1024);
+  let deadline = Date.now() + idleMs;
+  for (;;) {
+    let read;
+    try {
+      read = fs.readSync(0, buffer, 0, buffer.length, null);
+    } catch (e) {
+      const code = e && e.code;
+      if (code === "EAGAIN" || code === "EWOULDBLOCK") {
+        if (Date.now() > deadline) break;
+        sleepSync(5);
+        continue;
+      }
+      break;
+    }
+    if (read <= 0) break;
+    chunks.push(Buffer.from(buffer.subarray(0, read)));
+    deadline = Date.now() + idleMs;
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+function absoluteFile(file) {
+  let value = String(file);
+  if (value === "~") value = os.homedir();
+  else if (value.startsWith("~/")) value = path.join(os.homedir(), value.slice(2));
+  return path.resolve(value);
+}
+
+function readTextFile(file) {
+  if (file === "-") return readStdin();
+  try {
+    return fs.readFileSync(absoluteFile(file), "utf8");
+  } catch (e) {
+    fail(`读不了 ${file}：${e.message}`);
+  }
+  return "";
+}
+
+function cmdSend(argv, env) {
+  const opts = parseSendArgs(argv);
+  const config = loadConfig({ env });
+
+  let text = "";
+  if (opts.text !== undefined) text = opts.text;
+  else if (opts.textFile !== undefined) text = readTextFile(opts.textFile) || "";
+  else text = readStdin() || "";
+
+  const files = opts.files.map(absoluteFile);
+  if (!String(text).trim() && files.length === 0) return 0;
+
+  const bot = String(opts.bot || config.targetBot || "主").trim() || "主";
+  const body = composeBody({
+    title: opts.title,
+    url: opts.url,
+    sourceApp: opts.sourceApp,
+    text,
+    files,
+    instruction: opts.instruction,
+    defaultInstruction: config.defaultInstruction,
+  });
+  const subject = buildSubject({ title: opts.title, text, files });
+
+  if (opts.dryRun) {
+    const resolved = resolveChat({ config, bot, mode: "entry" });
+    const argvOut = sendArgv({ bot, chat: resolved.chat, subject, from: "a2orca" });
+    process.stdout.write(
+      `${JSON.stringify({ argv: argvOut, body, subject, bot, chatMode: resolved.mode }, null, 2)}\n`
+    );
+    return 0;
+  }
+
+  const result = performSend({ bot, mode: "entry", subject, body, from: "a2orca", env });
+  if (!result.ok) {
+    process.stderr.write(`a2orca：没送出去（已入队，可 a2orca retry）：${result.error}\n`);
+    return 2;
+  }
+  return 0;
+}
+
+function cmdTarget(argv, env) {
+  const name = String(argv[0] == null ? "" : argv[0]).trim();
+  if (!name) {
+    const config = loadConfig({ env });
+    process.stdout.write(`目标 bot：${config.targetBot}\n`);
+    const entries = Object.entries(config.entryChats || {});
+    if (!entries.length) process.stdout.write("入口会话：还没有（首次发送时自动建）\n");
+    else for (const [bot, chat] of entries) process.stdout.write(`入口会话：${bot} → ${chat}\n`);
+    process.stdout.write(`配置文件：${paths(env).config}\n`);
+    return 0;
+  }
+  const config = setTarget(name, { env });
+  process.stdout.write(`已切换目标 bot：${config.targetBot}\n`);
+  return 0;
+}
+
+function cmdQueue(env) {
+  const entries = listEntries(paths(env).outbox);
+  if (!entries.length) {
+    process.stdout.write("队列为空\n");
+    return 0;
+  }
+  for (const entry of entries) {
+    const tail = entry.error ? `\t${entry.error}` : "";
+    process.stdout.write(
+      `${entry.status}\t${entry.createdAt}\t${entry.bot}\t${entry.subject}\t${entry.attempts || 0} 次${tail}\n`
+    );
+  }
+  process.stdout.write(`共 ${entries.length} 条（${paths(env).outbox}）\n`);
+  return 0;
+}
+
+function cmdRetry(env) {
+  const failed = byStatus(listEntries(paths(env).outbox), "failed");
+  if (!failed.length) {
+    process.stdout.write("没有失败的条目\n");
+    return 0;
+  }
+  let still = 0;
+  for (const entry of failed) {
+    const result = resendEntry(entry, { env });
+    if (result.ok) process.stdout.write(`已重发：${entry.subject}\n`);
+    else {
+      still += 1;
+      process.stderr.write(`还失败：${entry.subject}：${result.error}\n`);
+    }
+  }
+  return still ? 2 : 0;
+}
+
+function cmdPing(env) {
+  const bin = findOrca(env);
+  if (!bin) {
+    process.stdout.write("orca：没找到（看 README 的排障一节）\n可达：否\n");
+    return 1;
+  }
+  process.stdout.write(`orca：${bin}\n`);
+  const run = runOrcaJson(bin, ["status", "--json"], { env, timeoutMs: 15000 });
+  const runtime = run.ok && run.json && run.json.result && run.json.result.runtime;
+  const reachable = Boolean(runtime && runtime.reachable !== false);
+  process.stdout.write(`可达：${reachable ? "是" : "否"}\n`);
+  if (!reachable) {
+    process.stderr.write(`${run.error || "orca status 没有给出可达状态"}\n`);
+    return 1;
+  }
+  return 0;
+}
+
+function main(argv, env) {
+  const [command, ...rest] = argv;
+  if (!command) fail("缺少子命令");
+  switch (command) {
+    case "send":
+      return cmdSend(rest, env);
+    case "target":
+      return cmdTarget(rest, env);
+    case "queue":
+      return cmdQueue(env);
+    case "retry":
+      return cmdRetry(env);
+    case "ping":
+      return cmdPing(env);
+    case "-h":
+    case "--help":
+    case "help":
+      process.stdout.write(`${USAGE}\n`);
+      return 0;
+    default:
+      fail(`不认识的子命令：${command}`);
+  }
+  return 0;
+}
+
+if (require.main === module) {
+  let code;
+  try {
+    code = main(process.argv.slice(2), process.env);
+  } catch (e) {
+    if (e instanceof UsageError) {
+      process.stderr.write(`a2orca：${e.message}\n\n${USAGE}\n`);
+      code = 1;
+    } else {
+      process.stderr.write(`a2orca：${(e && e.message) || e}\n`);
+      code = 2;
+    }
+  }
+  process.exitCode = code;
+}
+
+module.exports = { main, parseSendArgs, readStdin, absoluteFile, USAGE };

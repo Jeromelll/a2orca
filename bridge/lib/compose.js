@@ -1,0 +1,100 @@
+"use strict";
+
+// 送进 Orca 的正文与标题拼装。Chrome 扩展侧有一份等价实现（extension/core.js），
+// 两者由 test/core.test.js 逐例比对，改这里必须同步改那边。
+
+const MAX_SELECTION = 12000;
+const DEFAULT_INSTRUCTION = "请按上下文处理，必要时先问我。";
+const SERVICE_SOURCE = "剪贴板/服务";
+const SUBJECT_TITLE_MAX = 60;
+
+function normalizeText(text) {
+  return String(text == null ? "" : text)
+    .replace(/\r\n?/g, "\n")
+    .trim();
+}
+
+function normalizeLine(value) {
+  return String(value == null ? "" : value)
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function truncate(text, max = MAX_SELECTION) {
+  const s = String(text == null ? "" : text);
+  const originalLength = s.length;
+  if (originalLength <= max) return { text: s, truncated: false, originalLength };
+  return { text: s.slice(0, max), truncated: true, originalLength };
+}
+
+function fileList(files) {
+  return (Array.isArray(files) ? files : [])
+    .map((f) => String(f == null ? "" : f).trim())
+    .filter(Boolean);
+}
+
+function pickInstruction(input) {
+  const explicit = normalizeLine(input.instruction);
+  if (explicit) return explicit;
+  const fallback = normalizeLine(input.defaultInstruction);
+  return fallback || DEFAULT_INSTRUCTION;
+}
+
+// 来源：标题 > 来源 App > 「剪贴板/服务」；URL 与来源 App 只在有值且不重复时出现。
+// 有选中文字才写「选中内容」块，有文件才写「文件」块，指令永远在最后。
+function composeBody(input = {}) {
+  const title = normalizeLine(input.title);
+  const sourceApp = normalizeLine(input.sourceApp);
+  const url = String(input.url == null ? "" : input.url).trim();
+  const text = normalizeText(input.text);
+  const files = fileList(input.files);
+  const source = title || sourceApp || SERVICE_SOURCE;
+
+  const head = [`来源：${source}`];
+  if (url) head.push(`URL：${url}`);
+  if (sourceApp && sourceApp !== source) head.push(`来源 App：${sourceApp}`);
+
+  const blocks = [head.join("\n")];
+
+  if (text) {
+    const cut = truncate(text, MAX_SELECTION);
+    const quoted = cut.text
+      .split("\n")
+      .map((line) => `> ${line}`)
+      .join("\n");
+    let block = `选中内容：\n${quoted}`;
+    if (cut.truncated) {
+      block += `\n\n（原文共 ${cut.originalLength} 字，只送前 ${MAX_SELECTION} 字）`;
+    }
+    blocks.push(block);
+  }
+
+  if (files.length) {
+    blocks.push(`文件：\n${files.map((f) => `- ${f}`).join("\n")}`);
+  }
+
+  blocks.push(`指令：${pickInstruction(input)}`);
+  return blocks.join("\n\n");
+}
+
+function buildSubject(input = {}, prefix) {
+  const p = (prefix || input.prefix || "[入口]").trim() || "[入口]";
+  const title = normalizeLine(input.title);
+  if (title) return `${p} ${title.slice(0, SUBJECT_TITLE_MAX)}`;
+  const text = normalizeText(input.text);
+  if (text) return `${p} 选中内容 ${text.length} 字`;
+  const files = fileList(input.files);
+  if (files.length) return `${p} ${files.length} 个文件`;
+  return `${p} 空内容`;
+}
+
+module.exports = {
+  composeBody,
+  buildSubject,
+  truncate,
+  normalizeText,
+  normalizeLine,
+  MAX_SELECTION,
+  DEFAULT_INSTRUCTION,
+  SERVICE_SOURCE,
+};

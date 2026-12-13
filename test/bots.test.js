@@ -46,7 +46,8 @@ test("bots：缓存过期且拉不到时用旧缓存并标 stale", () => {
   assert.equal(r.ok, true);
   assert.equal(r.source, "cache");
   assert.equal(r.stale, true);
-  assert.deepEqual(r.bots, ["主", "Eggbot"]);
+  // 用旧缓存就得原样返回缓存里的 bot；骨架里原来写的两个名字与上面写入的三条对不上。
+  assert.deepEqual(r.bots, ["主", "Eggbot", "投研｜周会"]);
 });
 
 test("bots：既没缓存也找不到 orca 时报错", () => {

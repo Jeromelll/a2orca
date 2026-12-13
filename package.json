@@ -5,8 +5,9 @@
   "description": "选中文字或文件，一键送进 Orca Bot（Chrome 扩展 + 原生桥 + Automator 服务）",
   "type": "commonjs",
   "scripts": {
-    "test": "node --test",
-    "verify": "./verify.sh"
+    "test": "node --test --test-force-exit",
+    "verify": "./verify.sh",
+    "gen": "node workflows/gen.mjs"
   },
   "engines": {
     "node": ">=22"

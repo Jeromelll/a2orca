@@ -1,0 +1,228 @@
+/* 扩展侧的纯逻辑：正文拼装、subject、按 Enter/⌘Enter 决定目标会话、发送状态机。
+   不碰 DOM，可在 node --test 里 require 测试。正文拼装必须与 bridge/lib/compose.js 一致。 */
+(function (root, factory) {
+  const api = factory();
+  if (typeof module === "object" && module.exports) module.exports = api;
+  else root.OrcaCore = api;
+})(typeof globalThis !== "undefined" ? globalThis : this, function () {
+  "use strict";
+
+  const MAX_SELECTION = 12000;
+  const DEFAULT_INSTRUCTION = "请按上下文处理，必要时先问我。";
+  const SERVICE_SOURCE = "剪贴板/服务";
+  const SUBJECT_TITLE_MAX = 60;
+
+  function normalizeText(text) {
+    return String(text == null ? "" : text)
+      .replace(/\r\n?/g, "\n")
+      .trim();
+  }
+
+  function normalizeLine(value) {
+    return String(value == null ? "" : value)
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function truncate(text, max) {
+    const limit = max == null ? MAX_SELECTION : max;
+    const s = String(text == null ? "" : text);
+    const originalLength = s.length;
+    if (originalLength <= limit) return { text: s, truncated: false, originalLength };
+    return { text: s.slice(0, limit), truncated: true, originalLength };
+  }
+
+  function fileList(files) {
+    return (Array.isArray(files) ? files : [])
+      .map((f) => String(f == null ? "" : f).trim())
+      .filter(Boolean);
+  }
+
+  function pickInstruction(input) {
+    const explicit = normalizeLine(input.instruction);
+    if (explicit) return explicit;
+    const fallback = normalizeLine(input.defaultInstruction);
+    return fallback || DEFAULT_INSTRUCTION;
+  }
+
+  function composeBody(input) {
+    const src = input || {};
+    const title = normalizeLine(src.title);
+    const sourceApp = normalizeLine(src.sourceApp);
+    const url = String(src.url == null ? "" : src.url).trim();
+    const text = normalizeText(src.text);
+    const files = fileList(src.files);
+    const source = title || sourceApp || SERVICE_SOURCE;
+
+    const head = ["来源：" + source];
+    if (url) head.push("URL：" + url);
+    if (sourceApp && sourceApp !== source) head.push("来源 App：" + sourceApp);
+
+    const blocks = [head.join("\n")];
+
+    if (text) {
+      const cut = truncate(text, MAX_SELECTION);
+      const quoted = cut.text
+        .split("\n")
+        .map((line) => "> " + line)
+        .join("\n");
+      let block = "选中内容：\n" + quoted;
+      if (cut.truncated) {
+        block += "\n\n（原文共 " + cut.originalLength + " 字，只送前 " + MAX_SELECTION + " 字）";
+      }
+      blocks.push(block);
+    }
+
+    if (files.length) {
+      blocks.push("文件：\n" + files.map((f) => "- " + f).join("\n"));
+    }
+
+    blocks.push("指令：" + pickInstruction(src));
+    return blocks.join("\n\n");
+  }
+
+  function buildSubject(input, prefix) {
+    const src = input || {};
+    const p = (prefix || src.prefix || "[入口]").trim() || "[入口]";
+    const title = normalizeLine(src.title);
+    if (title) return p + " " + title.slice(0, SUBJECT_TITLE_MAX);
+    const text = normalizeText(src.text);
+    if (text) return p + " 选中内容 " + text.length + " 字";
+    const files = fileList(src.files);
+    if (files.length) return p + " " + files.length + " 个文件";
+    return p + " 空内容";
+  }
+
+  // Enter = 入口会话；⌘（Win 上是 Ctrl）+ Enter = 新会话；其余组合交回浏览器。
+  function enterIntent(input) {
+    const e = input || {};
+    if (e.key !== "Enter") return null;
+    if (e.shiftKey || e.altKey) return null;
+    if (e.isMac) {
+      if (e.metaKey && !e.ctrlKey) return "new";
+      if (e.metaKey || e.ctrlKey) return null;
+      return "entry";
+    }
+    if (e.ctrlKey && !e.metaKey) return "new";
+    if (e.metaKey || e.ctrlKey) return null;
+    return "entry";
+  }
+
+  function buildSendRequest(input) {
+    const src = input || {};
+    const mode = src.mode === "new" ? "new" : "entry";
+    const prefix = mode === "new" ? "[新会话]" : "[入口]";
+    const files = Array.isArray(src.files) ? src.files.slice() : [];
+    const text = src.text == null ? "" : src.text;
+    const body = composeBody({
+      title: src.title,
+      url: src.url,
+      sourceApp: src.sourceApp,
+      text,
+      files,
+      instruction: src.instruction,
+      defaultInstruction: src.defaultInstruction,
+    });
+    const req = {
+      type: "ask",
+      bot: String(src.bot || "主"),
+      mode,
+      subject: buildSubject({ title: src.title, text, files }, prefix),
+      text,
+      url: src.url || "",
+      sourceApp: src.sourceApp || "",
+      body,
+    };
+    if (files.length) req.files = files;
+    if (src.instruction) req.instruction = src.instruction;
+    return req;
+  }
+
+  function initialState() {
+    return { open: false, draft: "", disabled: false, status: "", statusKind: "" };
+  }
+
+  // 状态机：提交时禁用按钮；成功收起并清空草稿；已入队收起并提示稍后重试；
+  // 失败保留草稿、面板不关、按钮恢复。
+  function step(state, action) {
+    const s = state || initialState();
+    const a = action || {};
+    if (a.type === "open") {
+      return { state: { ...s, open: true, status: "", statusKind: "", disabled: false }, effects: [] };
+    }
+    if (a.type === "close") {
+      return { state: { ...s, open: false, draft: "", disabled: false, status: "", statusKind: "" }, effects: [] };
+    }
+    if (a.type === "submit") {
+      return {
+        state: {
+          ...s,
+          disabled: true,
+          status: "发送中…",
+          statusKind: "busy",
+          draft: a.draft == null ? "" : String(a.draft),
+        },
+        effects: [],
+      };
+    }
+    if (a.type === "result") {
+      const r = a.result || { ok: false, queued: false, error: "没送出去" };
+      if (r.ok) {
+        return {
+          state: { ...s, open: false, draft: "", disabled: false, status: "", statusKind: "" },
+          effects: [{ type: "toast", text: "已发送", kind: "ok" }],
+        };
+      }
+      if (r.queued) {
+        return {
+          state: { ...s, open: false, draft: "", disabled: false, status: "已入队", statusKind: "queued" },
+          effects: [{ type: "toast", text: "已入队，稍后自动重试", kind: "warn" }],
+        };
+      }
+      return {
+        state: { ...s, open: true, disabled: false, status: r.error || "没送出去", statusKind: "err" },
+        effects: [],
+      };
+    }
+    return { state: s, effects: [] };
+  }
+
+  function parseSendResult(res, lastError) {
+    if (lastError) return { ok: false, queued: false, error: lastError + "（本地桥没装好？）" };
+    if (!res) return { ok: false, queued: false, error: "本地桥没有返回" };
+    if (res.ok === true) return { ok: true, queued: false, error: "" };
+    return { ok: false, queued: Boolean(res.queued), error: res.error || "没送出去" };
+  }
+
+  function parseBotsResult(res, lastError) {
+    if (lastError) return { ok: false, bots: [], error: lastError };
+    if (!res) return { ok: false, bots: [], error: "本地桥没有返回" };
+    if (res.ok === true) {
+      const bots = Array.isArray(res.bots) ? res.bots.filter(Boolean) : [];
+      if (!bots.length) return { ok: false, bots: [], error: "桥没有返回 bot 列表" };
+      return { ok: true, bots, error: "" };
+    }
+    return { ok: false, bots: [], error: res.error || "取不到 bot 列表" };
+  }
+
+  function normalizeDraft(value) {
+    return String(value == null ? "" : value).replace(/\s+$/, "");
+  }
+
+  return {
+    composeBody,
+    buildSubject,
+    enterIntent,
+    buildSendRequest,
+    initialState,
+    step,
+    parseSendResult,
+    parseBotsResult,
+    normalizeDraft,
+    normalizeText,
+    truncate,
+    MAX_SELECTION,
+    DEFAULT_INSTRUCTION,
+    SERVICE_SOURCE,
+  };
+});

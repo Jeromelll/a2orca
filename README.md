@@ -1,0 +1,149 @@
+# a2orca
+
+选中文字或文件，一次按键送进 Orca 的某个 Bot。默认落到该 bot 固定的「入口」会话，⌘/Ctrl+Enter 才另开新会话。
+
+v1 的四个入口共用同一套发送桥（`bridge/a2orca`）：Chrome 划词、任意 App 的服务菜单、终端、管道。
+
+## 目录
+
+| 路径 | 作用 |
+|---|---|
+| `bridge/a2orca` | 命令行发送桥。落 outbox → 发 Orca → 失败重试一次并弹通知 |
+| `bridge/lib/` | 正文拼装、配置、入口会话、outbox、bot 列表、orca 调用 |
+| `native/host.js`、`native/host.sh`、`native/install.sh` | Chrome 原生消息宿主与安装脚本 |
+| `extension/` | Chrome 扩展 0.2（`core.js` 纯逻辑，`content.js` 只做 DOM） |
+| `workflows/gen.mjs` | 生成两个 Automator 动作到 `dist/` |
+| `workflows/install.sh` | 装到 `~/Library/Services` 并注册；`--enable` 才写 pbs 状态 |
+| `verify.sh` | 一条命令验收：测试套件、工作流 plist、发送桥、扩展无硬编码默认新建会话 |
+| `test/` | `node --test` 用例，全部用假 orca stub，不碰真实 Orca |
+
+## 装
+
+需要 Node 22+。
+
+```sh
+cd ~/Projects/a2orca            # 或你的 worktree
+mkdir -p ~/.local/bin
+ln -sf "$PWD/bridge/a2orca" ~/.local/bin/a2orca
+
+# Chrome 原生消息宿主（写 ~/Library/Application Support/Google/Chrome/NativeMessagingHosts）
+./native/install.sh
+
+# Automator 两个动作
+node workflows/gen.mjs
+workflows/install.sh            # 只装不勾；--enable 才写 pbs
+```
+
+Chrome 里打开 `chrome://extensions`，开开发者模式，「加载已解压的扩展程序」选 `extension/`。加载后的 ID 必须是 `enpglegfekldjaiagkkoofkcglhmidoc`（清单里的 `key` 决定，换 ID 原生宿主就拒收）。改完扩展代码点一次刷新。
+
+服务启用：系统设置 → 键盘 → 键盘快捷键 → 服务。「文本」勾「向 Orca 提问」，「文件与文件夹」勾「发送到 Orca」，右边「添加快捷键」绑键。
+
+## 用
+
+### 命令行
+
+```sh
+a2orca send --text "看一下这段" --title "页面标题"          # 直接给正文
+pbpaste | a2orca send                                     # 从 stdin 读
+a2orca send --file ~/a.pdf --file ~/b.xlsx --instruction "对比这两份"
+a2orca send --dry-run --text "x"                          # 只打印 argv 与正文，不落盘不发
+
+a2orca target                  # 看当前目标 bot 与入口会话
+a2orca target 投研｜周会        # 换目标 bot
+a2orca queue                   # 看 outbox
+a2orca retry                   # 重发所有 failed
+a2orca ping                    # orca 命令与运行时是否可达
+```
+
+`send` 不带 `--text` / `--text-file` 时从 stdin 读；stdin 是终端或空内容时直接退出，不等。
+
+`--file` 在 v1 只把**绝对路径写进正文**：`orca orchestration send` 的 `--file` 必须配 `--item <n>`，没有 item 就不能带附件。要真附件，走 Orca 界面或用 `--item`。
+
+### 入口会话
+
+每个 bot 一个固定会话，标题 `[入口] <bot>`。第一次发送时用 `--chat new` 建一次，从返回的 `to_handle` 取会话 id 存进配置，之后一直发这个 id。入口会话失效时自动改开新会话并把新 id 覆盖回配置。
+
+⌘/Ctrl+Enter 是唯一的例外：显式新开会话，不改变入口。
+
+### Chrome 扩展
+
+选中文字 → 出现 Orca 按钮 → 面板顶部选「发给」哪个 bot（选择存 `chrome.storage.sync`）→ 写指令。
+
+- `Enter`：发到该 bot 的入口会话
+- `⌘Enter`（Windows 是 `Ctrl+Enter`）：新会话
+- 失败时面板不关、草稿不清空，红字显示桥返回的错误
+- 桥已把消息写进 outbox（可重试）时，提示「已入队，稍后自动重试」并收起
+
+bot 下拉来自桥的 `bots` 请求（`orca bot list`）。本机实测 `orca bot list` 会卡住不返回，所以桥带 8 秒硬超时，拉不到就退回 `~/.orca/bots/<目录>/bot.json` 的元数据；下拉里会列出全部 bot，当前目标默认选中。也可以先用 `a2orca target <名>` 定死。
+
+### Automator 服务
+
+- **向 Orca 提问**：任意 App 选中文字 → 服务菜单 / 快捷键 → 选中内容经 stdin 进 `a2orca send`
+- **发送到 Orca**：Finder 选中文件 → 服务菜单 → 逐个 `--file` 进 `a2orca send`（最多 32 个）
+
+两个脚本自带 PATH（`/opt/homebrew/bin`、`~/.local/bin` 等），因为服务进程拿不到你终端里的 PATH。`~/.local/bin/a2orca` 不存在时会弹通知提醒先装。
+
+## 正文格式
+
+```
+来源：<标题 | 来源 App | 剪贴板/服务>
+URL：<有才写>
+来源 App：<有才写>
+
+选中内容：
+> 每行都加引用前缀
+
+文件：
+- /绝对/路径
+
+指令：<--instruction | 配置里的 defaultInstruction | 请按上下文处理，必要时先问我。>
+```
+
+选中内容超过 12000 字截断，并在块尾注明原文字数。subject 是 `[入口] <标题前 60 字>`；没标题时用 `[入口] 选中内容 <n> 字` 或 `[入口] <n> 个文件`。
+
+## 配置与队列
+
+`~/Library/Application Support/a2orca/config.json`（不存在自动建，0644）：
+
+```json
+{
+  "targetBot": "主",
+  "entryChats": { "主": "orca_session_id 里的会话 id" },
+  "defaultInstruction": "请按上下文处理，必要时先问我。"
+}
+```
+
+`entryChats` 删掉某个 bot 的条目 = 下次重新建入口会话。
+
+`outbox/` 每条一个 JSON：`pending` → `sent` / `failed`。发送前先落盘，成功静默、`failed` 带 stderr 摘要，`a2orca retry` 就地重发。测试或临时运行可用 `A2ORCA_HOME` 指到别的目录。
+
+## 排障
+
+| 现象 | 处理 |
+|---|---|
+| 扩展点了没反应 | `chrome://extensions` 看扩展报错；ID 是否为 `enpglegf…`；`native/install.sh` 的清单路径是否指向本仓库的 `native/host.sh` |
+| 红字「找不到 orca 命令」 | `a2orca ping`；确认 `/Applications/Orca.app/Contents/Resources/bin/orca status` 能跑；或 `ORCA_CLI_COMMAND` 指定路径 |
+| 服务菜单里没有 | 先 `workflows/install.sh`，再注销重登；系统设置 → 键盘 → 键盘快捷键 → 服务里确认勾选 |
+| 发送失败但不想丢内容 | `a2orca queue` 看记录，修好 orca 后 `a2orca retry` |
+| 下拉里 bot 很多 | 本机 `orca bot list` 卡住时的兜底列表，包含全部 bot；用 `a2orca target` 定死目标 |
+| 想换入口会话 | 编辑 `config.json` 删掉对应 `entryChats` 条目，或改成另一个会话 id |
+
+## 开发与验收
+
+```sh
+npm test        # node --test --test-force-exit；套件自己退出，不会挂住
+./verify.sh     # 测试 + 工作流 plist + 假 orca 发送探针 + 扩展静态检查
+```
+
+测试全部通过假 `orca` / `osascript` stub 跑，不会往真实 Orca 发消息。改了 `bridge/lib/compose.js` 必须同步 `extension/core.js`，`test/core.test.js` 会逐例比对两份拼装结果。
+
+## 回滚
+
+```sh
+rm -f ~/.local/bin/a2orca
+rm -rf ~/Library/Services/"Orca - 提问.workflow" ~/Library/Services/"Orca - 送文件.workflow"
+rm -f ~/Library/Application\ Support/Google/Chrome/NativeMessagingHosts/com.onorca.select.json
+# Chrome 里移除扩展；配置与队列按需删：rm -rf ~/Library/Application\ Support/a2orca
+```
+
+不动 `~/orca-select`，两者互不影响。

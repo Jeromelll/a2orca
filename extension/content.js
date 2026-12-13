@@ -2,13 +2,27 @@
   if (window.__orcaSelectLoaded) return;
   window.__orcaSelectLoaded = true;
 
-  const MAX_SELECTION = 12000;
-  let root, shadow, btn, panel, ta, statusEl, nameEl, quoteEl, sendBtn, toastEl;
+  const core = window.OrcaCore;
+  if (!core) {
+    console.error("[a2orca] core.js 没有加载，扩展装错了？");
+    return;
+  }
+
+  const isMac = /Mac|iPhone|iPad|iPod/.test(
+    (navigator.userAgentData && navigator.userAgentData.platform) ||
+      navigator.platform ||
+      navigator.userAgent ||
+      ""
+  );
+  const NEW_KEY = isMac ? "⌘Enter" : "Ctrl+Enter";
+
+  let root, shadow, btn, panel, ta, statusEl, selectEl, quoteEl, sendBtn, toastEl;
   let selText = "";
   let selRect = null;
   let isOpen = false;
   let toastTimer = null;
-  let sendSeq = 0;
+  let currentBot = "主";
+  let ui = core.initialState();
 
   const ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3"/></svg>`;
 
@@ -48,7 +62,13 @@
         }
         .head svg { width: 14px; height: 14px; color: #111; flex: none; }
         .head b { color: #111; font-weight: 600; }
-        .head .host { margin-left: auto; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .head .to { margin-left: auto; }
+        .head select {
+          font: inherit; font-size: 12px; color: #111; background: #fff;
+          border: 1px solid rgba(0,0,0,.14); border-radius: 6px; padding: 2px 4px;
+          max-width: 150px; outline: none;
+        }
+        .head select:focus { border-color: #111; }
         .quote {
           margin: 8px 12px 0; padding: 7px 9px; border-radius: 7px;
           background: #f6f6f8; color: #55555a; font-size: 12px; line-height: 1.45;
@@ -63,14 +83,28 @@
           min-height: 62px; max-height: 160px;
         }
         textarea:focus { border-color: #111; }
+        .keys {
+          padding: 6px 12px 0; font-size: 11px; color: #9a9aa0;
+          display: flex; align-items: center; gap: 4px;
+        }
+        .keys kbd {
+          font: inherit; font-size: 10.5px; color: #55555a;
+          background: #f2f2f4; border: 1px solid rgba(0,0,0,.08);
+          border-radius: 4px; padding: 0 4px;
+        }
+        .keys .sep { margin: 0 2px; color: #c7c7cc; }
         .foot {
           display: flex; align-items: center; gap: 8px; padding: 8px 12px 11px;
         }
-        .status { font-size: 11.5px; color: #86868b; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .status {
+          font-size: 11.5px; color: #86868b; flex: 1; min-width: 0;
+          overflow-wrap: anywhere;
+        }
         .status.err { color: #c0362c; }
         button.act {
           font: inherit; font-size: 12px; padding: 5px 12px; border-radius: 7px;
           border: 1px solid rgba(0,0,0,.14); background: #fff; color: #111; cursor: pointer;
+          flex: none;
         }
         button.act.primary { background: #111; border-color: #111; color: #fff; }
         button.act.primary[disabled] { opacity: .45; cursor: default; }
@@ -85,14 +119,16 @@
           white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
         }
         .toast.err { background: #c0362c; }
+        .toast.warn { background: #8a5a00; }
         .toast[hidden] { display: none !important; }
       </style>
       <div class="btn" hidden>${ICON}<span>Orca</span></div>
       <div class="toast" hidden></div>
       <div class="panel" hidden>
-        <div class="head">${ICON}<b>Orca</b><span class="host"></span></div>
+        <div class="head">${ICON}<b>Orca</b><span class="to">发给</span><select class="bot" title="发给哪个 bot"></select></div>
         <div class="quote"></div>
-        <textarea placeholder="要对这段内容做什么？（Enter 发送）" rows="3"></textarea>
+        <textarea rows="3"></textarea>
+        <div class="keys"><kbd>Enter</kbd> 发入口会话<span class="sep">·</span><kbd>${NEW_KEY}</kbd> 新会话</div>
         <div class="foot">
           <div class="status"></div>
           <button class="act" data-cancel>取消</button>
@@ -105,26 +141,42 @@
     btn = shadow.querySelector(".btn");
     panel = shadow.querySelector(".panel");
     ta = shadow.querySelector("textarea");
+    ta.placeholder = `要对这段内容做什么？（Enter 发送，${NEW_KEY} 新会话）`;
     statusEl = shadow.querySelector(".status");
-    nameEl = shadow.querySelector(".head .host");
+    selectEl = shadow.querySelector("select.bot");
     quoteEl = shadow.querySelector(".quote");
     sendBtn = shadow.querySelector("[data-send]");
     toastEl = shadow.querySelector(".toast");
 
     btn.addEventListener("mousedown", (e) => e.preventDefault());
-    btn.addEventListener("click", openPanel);
-    shadow.querySelector("[data-cancel]").addEventListener("click", close);
-    sendBtn.addEventListener("click", submit);
+    btn.addEventListener("click", showPanel);
+    shadow.querySelector("[data-cancel]").addEventListener("click", hidePanel);
+    sendBtn.addEventListener("click", () => submit("entry"));
+    selectEl.addEventListener("change", () => {
+      currentBot = selectEl.value || "主";
+      chrome.storage.sync.set({ bot: currentBot });
+    });
     ta.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && !e.shiftKey) {
+      const intent = core.enterIntent({
+        key: e.key,
+        shiftKey: e.shiftKey,
+        metaKey: e.metaKey,
+        ctrlKey: e.ctrlKey,
+        altKey: e.altKey,
+        isMac,
+      });
+      if (intent) {
         e.preventDefault();
-        submit();
+        submit(intent);
+        return;
       }
       if (e.key === "Escape") {
         e.preventDefault();
-        close();
+        hidePanel();
       }
     });
+
+    fillBotOptions([currentBot]);
   }
 
   function ensure() {
@@ -158,7 +210,7 @@
     const pad = 8;
     const w = el.offsetWidth;
     const h = el.offsetHeight;
-    let left = Math.min(Math.max(rect.left, pad), window.innerWidth - w - pad);
+    const left = Math.min(Math.max(rect.left, pad), window.innerWidth - w - pad);
     let top = rect.bottom + pad;
     if (top + h > window.innerHeight - pad) top = Math.max(pad, rect.top - h - pad);
     el.style.left = `${Math.max(pad, left)}px`;
@@ -178,68 +230,104 @@
     if (btn) btn.hidden = true;
   }
 
-  function openPanel() {
+  function fillBotOptions(names) {
+    if (!selectEl) return;
+    const list = [];
+    for (const name of names || []) {
+      const clean = String(name || "").trim();
+      if (clean && !list.includes(clean)) list.push(clean);
+    }
+    if (currentBot && !list.includes(currentBot)) list.unshift(currentBot);
+    if (!list.length) list.push("主");
+    selectEl.textContent = "";
+    for (const name of list) {
+      const option = document.createElement("option");
+      option.value = name;
+      option.textContent = name;
+      if (name === currentBot) option.selected = true;
+      selectEl.appendChild(option);
+    }
+  }
+
+  let botsRequested = false;
+  function ensureBots() {
+    if (botsRequested) return;
+    botsRequested = true;
+    chrome.runtime.sendMessage({ type: "bots" }, (res) => {
+      const lastError = chrome.runtime.lastError && chrome.runtime.lastError.message;
+      const parsed = core.parseBotsResult(res, lastError);
+      if (parsed.ok) fillBotOptions(parsed.bots);
+    });
+  }
+
+  function render() {
+    if (!panel) return;
+    panel.hidden = !ui.open;
+    sendBtn.disabled = ui.disabled;
+    statusEl.textContent = ui.status || "";
+    statusEl.className = "status" + (ui.statusKind === "err" ? " err" : "");
+  }
+
+  function showPanel() {
     if (!selText || !selRect) return;
     isOpen = true;
     hideButton();
-    nameEl.textContent = location.hostname;
-    quoteEl.textContent = selText.length > 400 ? selText.slice(0, 400) + "…" : selText;
-    statusEl.textContent = "";
-    statusEl.classList.remove("err");
+    ui = core.step(ui, { type: "open" }).state;
+    quoteEl.textContent = selText.length > 400 ? `${selText.slice(0, 400)}…` : selText;
     ta.value = "";
-    sendBtn.disabled = false;
     panel.hidden = false;
+    render();
     place(panel, selRect);
+    ensureBots();
     ta.focus();
   }
 
-  function close() {
+  // 失败收起时不清草稿：只有成功 / 已入队才真正关掉面板。
+  function hidePanel() {
     isOpen = false;
+    ui = core.step(ui, { type: "close" }).state;
     if (panel) panel.hidden = true;
     if (ta) ta.value = "";
-  }
-
-  function compose(instruction) {
-    const lines = selText.split(/\r?\n/);
-    const quoted = lines.map((l) => "> " + l).join("\n");
-    return [
-      `来源：${document.title || location.hostname}`,
-      `URL：${location.href}`,
-      "",
-      "选中内容：",
-      quoted,
-      "",
-      `指令：${instruction || "请处理这段内容。"}`,
-    ].join("\n");
+    render();
   }
 
   function showToast(text, kind) {
     ensure();
-    toastEl.className = "toast" + (kind === "err" ? " err" : "");
+    toastEl.className = `toast${kind === "err" ? " err" : kind === "warn" ? " warn" : ""}`;
     toastEl.textContent = text;
     toastEl.hidden = false;
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       toastEl.hidden = true;
-    }, kind === "err" ? 4500 : 1600);
+    }, kind === "ok" ? 1600 : 4500);
   }
 
-  function submit() {
-    if (!selText || sendBtn.disabled) return;
-    sendBtn.disabled = true;
-    const instruction = ta.value.trim();
-    const body = compose(instruction);
-    const subject = `[划词] ${document.title || location.hostname}`.slice(0, 90);
-    const seq = ++sendSeq;
-    close();
-    showToast("已发送");
-    chrome.runtime.sendMessage({ type: "ask", subject, body }, (res) => {
-      const err =
-        (chrome.runtime.lastError && chrome.runtime.lastError.message) ||
-        (res && res.error) ||
-        (!res || !res.ok ? "无法连接 Orca" : "");
-      if (!err) return;
-      showToast(seq === sendSeq ? `没送出去：${err}` : `上一条没送出去：${err}`, "err");
+  function submit(mode) {
+    if (!selText || ui.disabled) return;
+    const instruction = core.normalizeDraft(ta.value);
+    ui = core.step(ui, { type: "submit", draft: instruction }).state;
+    render();
+
+    const request = core.buildSendRequest({
+      bot: (selectEl && selectEl.value) || currentBot || "主",
+      mode,
+      text: selText,
+      title: document.title,
+      url: location.href,
+      sourceApp: "Chrome",
+      instruction,
+    });
+
+    chrome.runtime.sendMessage(request, (res) => {
+      const lastError = chrome.runtime.lastError && chrome.runtime.lastError.message;
+      const result = core.parseSendResult(res, lastError);
+      const next = core.step(ui, { type: "result", result });
+      ui = next.state;
+      for (const effect of next.effects) {
+        if (effect.type === "toast") showToast(effect.text, effect.kind);
+      }
+      if (!ui.open) hidePanel();
+      else render();
     });
   }
 
@@ -254,25 +342,30 @@
     }, 10);
   }
 
+  chrome.storage.sync.get({ bot: "主" }, (cfg) => {
+    currentBot = (cfg && cfg.bot) || "主";
+    if (selectEl) fillBotOptions([currentBot]);
+  });
+
   document.addEventListener("mouseup", scheduleCheck, true);
   document.addEventListener("keyup", (e) => {
     if (e.key === "Escape" && isOpen) {
-      close();
+      hidePanel();
       return;
     }
     if (e.shiftKey || e.key.startsWith("Arrow")) scheduleCheck();
   }, true);
   document.addEventListener("mousedown", (e) => {
     if (root && e.composedPath().includes(root)) return;
-    if (isOpen) close();
+    if (isOpen) hidePanel();
     else hideButton();
   }, true);
   window.addEventListener("scroll", () => {
-    if (isOpen) close();
+    if (isOpen) hidePanel();
     else hideButton();
   }, true);
   window.addEventListener("resize", () => {
-    if (isOpen) close();
+    if (isOpen) hidePanel();
     else hideButton();
   });
 })();
