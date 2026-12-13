@@ -1,18 +1,37 @@
 #!/bin/bash
 # 编译并装到 /Applications/A2Orca.app，然后启动。
 # 已装过就先让旧实例退出再替换（同一个 Bundle ID，不要并存两份）。
+# 装完把构建副本从 LaunchServices 注销并删掉：仓库里不要留任何 .app，
+# 否则 Launchpad 会把「编译产物」也当成一个应用，出现好几个 A2Orca。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 NAME="A2Orca"
-SOURCE="$ROOT/dist/$NAME.app"
+SOURCE="$ROOT/app/.build/$NAME.app"
 TARGET="/Applications/$NAME.app"
+LEGACY="$ROOT/dist/$NAME.app"
+LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
-echo "1/3 编译"
+lsregister() { # 没有 lsregister 就跳过，别让安装失败
+  if [ -x "$LSREGISTER" ]; then "$LSREGISTER" "$@"; fi
+}
+
+echo "1/4 编译"
 "$ROOT/app/build.sh"
 
+# 老流程把产物放在仓库根的 dist/，这里顺手清掉，免得旧副本继续被索引。
+if [ -d "$LEGACY" ]; then
+  echo "2/4 清掉旧流程留下的构建副本"
+  # 没登记过的包，lsregister 会回一句 "failed to scan ... from spotlight"，属于噪音。
+  lsregister -u "$LEGACY" 2>/dev/null || true
+  rm -rf "$LEGACY"
+  echo "   已注销并删除：$LEGACY"
+else
+  echo "2/4 没有旧流程留下的 dist 副本"
+fi
+
 if [ -d "$TARGET" ]; then
-  echo "2/3 旧版本在跑的话先退出"
+  echo "3/4 旧版本在跑的话先退出，再替换"
   # 不走 osascript：那会让终端向系统申请「控制 A2Orca」的 AppleEvents 权限，不值得。
   for _ in $(seq 1 20); do
     pgrep -f "$TARGET/Contents/MacOS/$NAME" >/dev/null 2>&1 || break
@@ -24,7 +43,7 @@ if [ -d "$TARGET" ]; then
   fi
   rm -rf "$TARGET"
 else
-  echo "2/3 首次安装"
+  echo "3/4 首次安装"
 fi
 
 if ! ditto "$SOURCE" "$TARGET" 2>/dev/null; then
@@ -34,7 +53,21 @@ if ! ditto "$SOURCE" "$TARGET" 2>/dev/null; then
 fi
 echo "   已安装：$TARGET"
 
-echo "3/3 启动"
+# 关键一步：构建副本先注销再删掉，Launchpad / 聚焦只会看到 /Applications 这一份。
+if [ -d "$SOURCE" ]; then
+  lsregister -u "$SOURCE" 2>/dev/null || true
+  rm -rf "$SOURCE"
+  echo "   已注销并删除构建副本：$SOURCE"
+fi
+lsregister -f "$TARGET" || true
+
+# 自检也顺手跑一次，装完就知道环境对不对
+if ! "$TARGET/Contents/MacOS/$NAME" --self-check >/dev/null 2>&1; then
+  echo "警告：安装后的二进制 --self-check 没通过，手动跑一次看细节：" >&2
+  echo "  $TARGET/Contents/MacOS/$NAME --self-check" >&2
+fi
+
+echo "4/4 启动"
 open "$TARGET"
 
 cat <<'TXT'
@@ -56,6 +89,6 @@ cat <<'TXT'
   框选截图派活    ⌥⇧⌘S
   改键：菜单栏图标 →「设置…」（改完立即生效）
 
-第一次用建议先跑：
-  /Applications/A2Orca.app/Contents/MacOS/A2Orca --self-check
+Launchpad 里应该只有一个 A2Orca（就是 /Applications 这份）。
+仓库里不会再有 .app：构建副本在 app/.build/（点开头，不参与索引），装完就删。
 TXT

@@ -7,6 +7,7 @@ v1 的四个入口（Chrome 划词、Automator 服务、终端、管道）继续
 两者共用一个发送桥 `~/.local/bin/a2orca`，所以 outbox、入口会话、失败重试、bot 列表全部一致，不存在第二套发送逻辑。v2 也不装服务、不写 `~/Library/Services`、不改 Chrome 扩展。
 
 - Bundle ID：`com.onorca.entry`，显示名 `A2Orca`，`LSUIElement=1`（只在菜单栏，没有 Dock 图标）
+- 自带图标：`app/make-icon.sh` 用一段内置的 CoreGraphics 画图代码出 1024 PNG，再 `sips` + `iconutil` 打包成 `.icns`，`build.sh` 自动调用（没有第三方依赖）
 - 默认热键：选中文字派活 `⌥⌘O`，框选截图派活 `⌥⇧⌘S`（菜单里按 ⌃⌥⇧⌘ 的固定顺序显示，修饰键顺序不影响）
 - 源码：`app/Sources/*.swift`（AppKit + Carbon，无第三方依赖）
 
@@ -19,13 +20,21 @@ cd ~/Projects/a2orca          # 或你的 worktree
 ./app/install.sh
 ```
 
-`install.sh` 会做三件事：编译 → 装到 `/Applications/A2Orca.app`（旧实例先退出再替换）→ 启动。装完菜单栏出现一个方框加箭头的图标。
+只想要图标可以单独跑：
+
+```sh
+./app/make-icon.sh                    # 出 app/.build/A2Orca.icns 与 1024 PNG
+```
+
+`install.sh` 会做四件事：编译 → 清掉旧流程留在 `dist/` 的副本 → 装到 `/Applications/A2Orca.app`（旧实例先退出再替换）→ 注销并删除构建副本，然后启动。装完菜单栏出现一个方框加箭头的图标。
+
+构建产物放在 `app/.build/A2Orca.app`，不是仓库根。`app/.build` 是点开头的目录，LaunchServices/Spotlight 默认不索引，所以 Launchpad 里只会看到 `/Applications` 那一份；`install.sh` 装完还会把构建副本 `lsregister -u` 注销并删掉，并对装好的包 `lsregister -f` 重新登记。
 
 只想编译不安装：
 
 ```sh
-./app/build.sh                # 产物在 dist/A2Orca.app，已 ad-hoc 签名
-open dist/A2Orca.app
+./app/build.sh                       # 产物在 app/.build/A2Orca.app，已 ad-hoc 签名
+open app/.build/A2Orca.app            # 只想试一下；不要拖进 /Applications（用 install.sh）
 ```
 
 手动验收二进制（不开界面）：
@@ -155,6 +164,7 @@ rm -f ~/Library/Preferences/com.onorca.entry.plist
 以下是必须有人动鼠标或看着屏幕才能确认的，仓库里没有自动化：
 
 - 菜单栏图标长什么样、当前屏幕宽度下菜单位置是否合适
+- 新图标在 Launchpad / 系统权限列表里的实际外观（`/Applications` 那份要重跑 `install.sh` 才会换上新图标）
 - `⌥⌘O` 真的触发面板、面板真的不抢前台 App 焦点
 - 真实 App（Safari / 预览 / 飞书）里 AX 选中文字能不能读到，读不到时 `⌘C` 兜底后剪贴板是否原样还原
 - 框选拖拽的手感、遮罩在浅色/深色壁纸上的可读性

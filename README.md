@@ -14,7 +14,7 @@ v1 的四个入口共用同一套发送桥（`bridge/a2orca`）：Chrome 划词�
 | `extension/` | Chrome 扩展 0.2（`core.js` 纯逻辑，`content.js` 只做 DOM） |
 | `workflows/gen.mjs` | 生成两个 Automator 动作到 `dist/` |
 | `workflows/install.sh` | 装到 `~/Library/Services` 并注册；`--enable` 才写 pbs 状态 |
-| `app/` | v2 菜单栏 App（`com.onorca.entry`）：源码、`build.sh`、`install.sh`。见 [docs/v2-app.md](docs/v2-app.md) |
+| `app/` | v2 菜单栏 App（`com.onorca.entry`）：源码、`build.sh`、`make-icon.sh`、`install.sh`。见 [docs/v2-app.md](docs/v2-app.md) |
 | `verify.sh` | 一条命令验收：测试套件、工作流 plist、发送桥、扩展无硬编码默认新建会话、App 编译与自检 |
 | `test/` | `node --test` 用例，全部用假 orca stub，不碰真实 Orca |
 

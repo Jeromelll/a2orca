@@ -1,13 +1,33 @@
 #!/bin/bash
-# 编 app/Sources/*.swift → dist/A2Orca.app → ad-hoc 签名。
+# 编 app/Sources/*.swift → app/.build/A2Orca.app → ad-hoc 签名。
+# 产物放在点开头的 app/.build/：LaunchServices 默认不索引，Launchpad 不会把构建副本当成
+# 第二个「应用」（仓库根的 dist/ 会被 Spotlight 索引，之前就是这样多出好几个 A2Orca）。
 # 无第三方依赖；只需要 Command Line Tools 里的 swiftc。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_DIR="$ROOT/app"
-DIST="$ROOT/dist"
+OUT="$APP_DIR/.build"
 NAME="A2Orca"
-BUNDLE="$DIST/$NAME.app"
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --out)
+      OUT="$2"
+      shift 2
+      ;;
+    -h|--help)
+      echo "用法：app/build.sh [--out <目录>]（默认 app/.build）"
+      exit 0
+      ;;
+    *)
+      echo "不认识的参数：$1" >&2
+      exit 2
+      ;;
+  esac
+done
+
+BUNDLE="$OUT/$NAME.app"
 BIN="$BUNDLE/Contents/MacOS/$NAME"
 VERSION="$(tr -d '[:space:]' < "$APP_DIR/VERSION")"
 
@@ -22,7 +42,7 @@ if [ -z "$VERSION" ]; then
 fi
 
 ARCH="$(uname -m)"
-echo "编译 ${NAME} ${VERSION}（${ARCH}）…"
+echo "编译 ${NAME} ${VERSION}（${ARCH}）→ ${BUNDLE}"
 
 rm -rf "$BUNDLE"
 mkdir -p "$BUNDLE/Contents/MacOS" "$BUNDLE/Contents/Resources"
@@ -36,6 +56,10 @@ swiftc \
   -o "$BIN" \
   "$APP_DIR"/Sources/*.swift
 
+# 图标：一段内置的 CoreGraphics 画图代码 → 1024 PNG → iconutil 打包成 .icns。
+"$APP_DIR/make-icon.sh" --out "$OUT"
+cp "$OUT/$NAME.icns" "$BUNDLE/Contents/Resources/$NAME.icns"
+
 cat > "$BUNDLE/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -46,6 +70,8 @@ cat > "$BUNDLE/Contents/Info.plist" <<PLIST
   <key>CFBundleDisplayName</key>
   <string>$NAME</string>
   <key>CFBundleExecutable</key>
+  <string>$NAME</string>
+  <key>CFBundleIconFile</key>
   <string>$NAME</string>
   <key>CFBundleIdentifier</key>
   <string>com.onorca.entry</string>
@@ -84,3 +110,4 @@ fi
 codesign --verify --deep --strict "$BUNDLE"
 echo "已生成：$BUNDLE"
 echo "自检：$BIN --self-check"
+echo "（这是构建副本，不要直接双击或者拖进 /Applications；装用 app/install.sh）"

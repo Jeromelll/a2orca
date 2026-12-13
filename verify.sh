@@ -377,9 +377,9 @@ else
   bad "manifest 没加载 core.js"
 fi
 
-step "5/5 app：编译 → --self-check → Info.plist → codesign → 二进制不含 tccutil/launchctl"
+step "5/5 app：编译 → --self-check → Info.plist → codesign → 仓库里不留 .app"
 APP_BUILD="$ROOT/app/build.sh"
-APP_BUNDLE="$ROOT/dist/A2Orca.app"
+APP_BUNDLE="$ROOT/app/.build/A2Orca.app"
 APP_BIN="$APP_BUNDLE/Contents/MacOS/A2Orca"
 APP_PLIST="$APP_BUNDLE/Contents/Info.plist"
 
@@ -455,6 +455,36 @@ if [ -x "$APP_BIN" ]; then
   fi
 else
   bad "没有二进制可查字符串"
+fi
+
+# 构建副本在点开头的 app/.build/ 里，LaunchServices 不索引；
+# 仓库（以及主仓库）根下不能再出现 dist/A2Orca.app，否则 Launchpad 会多出一个「应用」。
+if [ -e "$ROOT/dist/A2Orca.app" ]; then
+  bad "仓库根还有 dist/A2Orca.app（Launchpad 会把它当成第二个应用）"
+else
+  ok "仓库根没有 dist/A2Orca.app"
+fi
+if [ -d "$HOME/Projects/a2orca" ] && [ -e "$HOME/Projects/a2orca/dist/A2Orca.app" ]; then
+  bad "主仓库 $HOME/Projects/a2orca 还有 dist/A2Orca.app"
+else
+  ok "主仓库根没有 dist/A2Orca.app"
+fi
+STRAY_APPS="$(find "$ROOT" -maxdepth 5 -name '*.app' -not -path "$ROOT/app/.build/*" -not -path "$ROOT/node_modules/*" 2>/dev/null | head -5)"
+if [ -z "$STRAY_APPS" ]; then
+  ok "仓库里除 app/.build 外没有任何 .app"
+else
+  bad "仓库里出现了不该有的 .app：$(printf '%s ' $STRAY_APPS)"
+fi
+
+APP_ICNS="$APP_BUNDLE/Contents/Resources/A2Orca.icns"
+if [ -s "$APP_ICNS" ]; then
+  ok "包内有图标 A2Orca.icns（$(stat -f%z "$APP_ICNS") 字节）"
+else
+  bad "包内缺 A2Orca.icns"
+fi
+if [ -f "$APP_PLIST" ]; then
+  expect_eq "CFBundleIconFile=A2Orca" \
+    "$(plutil -extract CFBundleIconFile raw -o - "$APP_PLIST" 2>/dev/null)" "A2Orca"
 fi
 
 printf '\n== 汇总 ==\n%d/%d 项通过' "$((TOTAL - FAILED))" "$TOTAL"
