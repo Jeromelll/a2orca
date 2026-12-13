@@ -1,0 +1,186 @@
+import AppKit
+import Carbon.HIToolbox
+
+/// `--self-check`：不显示任何界面，跑完打印结果并退出（0 通过 / 1 失败）。
+/// 只覆盖能机器判定的部分：热键换算、argv 拼装、截图坐标换算、bot 列表、权限状态打印。
+enum SelfCheck {
+    static func run() -> Bool {
+        var total = 0
+        var failed = 0
+
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") {
+            total += 1
+            if !ok { failed += 1 }
+            let suffix = detail.isEmpty ? "" : " —— \(detail)"
+            print("  \(ok ? "✓" : "✗") \(name)\(suffix)")
+        }
+
+        print("A2Orca \(AppInfo.version) --self-check")
+        print("")
+
+        // 1. 热键字符串 ↔ Carbon 键码/修饰键
+        print("[1] 热键换算")
+        for preset in HotKeySpec.textPresets + HotKeySpec.shotPresets {
+            guard let spec = HotKeySpec.parse(preset) else {
+                check("解析 \(preset)", false, "parse 返回 nil")
+                continue
+            }
+            let formatted = HotKeySpec.format(spec)
+            let reparsed = HotKeySpec.parse(formatted)
+            let stable = reparsed == spec
+            check(
+                "往返 \(preset) → \(formatted)",
+                stable,
+                stable ? "keyCode=\(spec.keyCode) mods=\(spec.carbonModifiers)" : "再解析得到 \(String(describing: reparsed))"
+            )
+        }
+        if let longForm = HotKeySpec.parse("option+command+O"),
+           let symbols = HotKeySpec.parse("⌥⌘O") {
+            check(
+                "长写法与符号写法同值",
+                longForm == symbols,
+                "\(HotKeySpec.format(longForm)) keyCode=\(longForm.keyCode)"
+            )
+        } else {
+            check("长写法与符号写法同值", false, "option+command+O 或 ⌥⌘O 解析失败")
+        }
+        if let spec = HotKeySpec.parse("⌥⌘O") {
+            let expected = UInt32(optionKey) | UInt32(cmdKey)
+            check(
+                "修饰键位对应 Carbon",
+                spec.carbonModifiers == expected,
+                "得到 \(spec.carbonModifiers)，期望 \(expected)（optionKey|cmdKey）"
+            )
+            check("⌘O 的键码是 kVK_ANSI_O", spec.keyCode == UInt32(kVK_ANSI_O), "得到 \(spec.keyCode)")
+        } else {
+            check("修饰键位对应 Carbon", false, "⌥⌘O 解析失败")
+        }
+        check("F6 解析到 kVK_F6", HotKeySpec.parse("F6")?.keyCode == UInt32(kVK_F6), "")
+        check("shift 顺序不影响规范写法", HotKeySpec.parse("⌥⌘⇧S").map { HotKeySpec.format($0) } == "⌥⇧⌘S", "")
+        check("拒绝未知修饰键", HotKeySpec.parse("hyper+O") == nil, "")
+        check("拒绝只有修饰键", HotKeySpec.parse("⌘") == nil, "")
+
+        // Carbon 运行时：注册一个几乎不会被占用的组合，确认本机真能注册全局热键。
+        let hotKeyCenter = HotKeyCenter.shared
+        let installed = hotKeyCenter.installEventHandler()
+        let probe = HotKeySpec(
+            keyCode: UInt32(kVK_F19),
+            carbonModifiers: UInt32(controlKey | optionKey | shiftKey | cmdKey)
+        )
+        let registered = installed && hotKeyCenter.register(id: 99, spec: probe) { }
+        if registered { hotKeyCenter.unregister(id: 99) }
+        check("Carbon 注册全局热键（事件处理器 + RegisterEventHotKey）", registered, registered ? "已注册并立刻注销" : "注册失败，全局热键不可用")
+        print("")
+
+        // 2. 发送 argv 拼装
+        print("[2] 发送 argv")
+        let simple = Bridge.arguments(for: SendRequest(
+            bot: "主", text: "hello", files: [], instruction: "", sourceApp: "Safari"
+        ))
+        check(
+            "有选中文字、无截图、空指令",
+            simple == ["send", "--bot", "主", "--source-app", "Safari", "--text-file", "-"],
+            simple.joined(separator: " ")
+        )
+
+        let withShot = Bridge.arguments(for: SendRequest(
+            bot: "投研｜周会", text: "第一行\n第二行", files: ["/tmp/a b.png"], instruction: "看看这个", sourceApp: "Preview"
+        ))
+        check(
+            "有截图、有指令（含空格路径）",
+            withShot == ["send", "--bot", "投研｜周会", "--source-app", "Preview", "--text-file", "-", "--file", "/tmp/a b.png", "--instruction", "看看这个"],
+            withShot.joined(separator: " ")
+        )
+
+        let emptyText = Bridge.arguments(for: SendRequest(
+            bot: "主", text: "", files: ["/tmp/x.png"], instruction: "  \n ", sourceApp: ""
+        ))
+        check(
+            "只有截图、指令空白（不传 --instruction，交给桥的默认指令）",
+            emptyText == ["send", "--bot", "主", "--source-app", "", "--text-file", "-", "--file", "/tmp/x.png"],
+            emptyText.joined(separator: " ")
+        )
+
+        let twoFiles = Bridge.arguments(for: SendRequest(
+            bot: "主", text: "", files: ["/a.png", "/b.png"], instruction: "两图", sourceApp: "Finder"
+        ))
+        check(
+            "两个附件",
+            twoFiles == ["send", "--bot", "主", "--source-app", "Finder", "--text-file", "-", "--file", "/a.png", "--file", "/b.png", "--instruction", "两图"],
+            twoFiles.joined(separator: " ")
+        )
+
+        let bridgePath = Bridge.executableURL()
+        check("发送桥可执行", FileManager.default.isExecutableFile(atPath: bridgePath.path), bridgePath.path)
+        print("")
+
+        // 3. 截图坐标换算
+        print("[3] 截图坐标（AppKit points → screencapture -R，含 Retina）")
+        let mainFrame = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let mainTop = ScreenGeometry.mainScreenTop(screens: [mainFrame])
+        let selection = CGRect(x: 100, y: 200, width: 300, height: 100)
+        let region = ScreenGeometry.regionArgument(selection: selection, screenFrame: mainFrame, mainTop: mainTop)
+        check("主屏 2x：选 300×100 点 → \"100,600,300,100\"", region == "100,600,300,100", region ?? "nil")
+        let pixels = ScreenGeometry.expectedPixelSize(selection: selection, scale: 2)
+        check(
+            "主屏 2x：落盘像素 600×200（-R 用点，Retina 由 screencapture 处理）",
+            pixels == CGSize(width: 600, height: 200),
+            "\(Int(pixels.width))×\(Int(pixels.height))"
+        )
+
+        let leftFrame = CGRect(x: -1920, y: 0, width: 1920, height: 1080)
+        let leftSelection = CGRect(x: -1820, y: 100, width: 200, height: 200)
+        let leftRegion = ScreenGeometry.regionArgument(selection: leftSelection, screenFrame: leftFrame, mainTop: mainTop)
+        check("左侧副屏（负坐标）：-R 允许负数", leftRegion == "-1820,600,200,200", leftRegion ?? "nil")
+
+        let clipped = ScreenGeometry.regionArgument(
+            selection: CGRect(x: 1400, y: 850, width: 300, height: 300),
+            screenFrame: mainFrame,
+            mainTop: mainTop
+        )
+        check("越界选区先夹到屏内", clipped == "1400,0,40,50", clipped ?? "nil")
+
+        check(
+            "太小的选区不出图",
+            ScreenGeometry.regionArgument(
+                selection: CGRect(x: 10, y: 10, width: 2, height: 2),
+                screenFrame: mainFrame,
+                mainTop: mainTop
+            ) == nil,
+            ""
+        )
+        print("")
+
+        // 4. bot 列表
+        print("[4] bot 列表")
+        let bots = BotCatalog.load()
+        check(
+            "读 \(BotCatalog.botsDirectory().path) 得到 bot 名",
+            bots.count > 0,
+            "\(bots.count) 个"
+        )
+        if !bots.isEmpty {
+            print("     前 5 个：\(bots.prefix(5).map { $0.name }.joined(separator: "、"))")
+        }
+        print("")
+
+        // 5. 权限状态（不阻塞、不弹窗）
+        print("[5] 权限状态（只打印，不申请、不弹窗）")
+        print("  辅助功能（AXIsProcessTrusted）：\(Permissions.accessibilityTrusted ? "已授权" : "未授权")")
+        print("  屏幕录制（CGPreflightScreenCaptureAccess）：\(Permissions.screenCaptureGranted ? "已授权" : "未授权")")
+        print("")
+
+        print("汇总：\(total - failed)/\(total) 项通过")
+        if failed > 0 { print("有 \(failed) 项失败") }
+        return failed == 0
+    }
+}
+
+enum AppInfo {
+    /// 直接跑裸二进制（没在 .app 里）时没有 Info.plist，退回 dev。
+    static var version: String {
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "dev"
+    }
+
+    static let bundleIdentifier = "com.onorca.entry"
+}

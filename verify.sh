@@ -49,7 +49,7 @@ run_guarded() {
   wait "$pid"
 }
 
-step "1/4 node --test --test-force-exit（必须跑完自己退出）"
+step "1/5 node --test --test-force-exit（必须跑完自己退出）"
 TEST_LOG="$TMP/test.log"
 run_guarded 240 node --test --test-force-exit </dev/null >"$TEST_LOG" 2>&1
 TEST_STATUS=$?
@@ -63,7 +63,7 @@ else
   ok "测试套件退出码 0，通过 $PASSED 项"
 fi
 
-step "2/4 Automator 工作流：生成 + plutil -lint + 关键键"
+step "2/5 Automator 工作流：生成 + plutil -lint + 关键键"
 WF_DIR="$TMP/workflows"
 if node "$ROOT/workflows/gen.mjs" --out "$WF_DIR" >"$TMP/gen.log" 2>&1; then
   ok "gen.mjs 生成成功"
@@ -105,7 +105,7 @@ expect_contains "提问脚本用 --source-app 传调用方" "$ASK_CMD" "--source
 expect_absent "提问脚本不申请新权限" 'tccutil|System Events|screencapture|requestAccess|AXIsProcessTrusted' "$TMP/ask-command.txt"
 expect_contains "送文件脚本逐个 --file" "$(extract "$SEND/Contents/document.wflow" actions.0.action.ActionParameters.COMMAND_STRING)" '--file "$f"'
 
-step "3/4 假 orca 下：dry-run 与真实发送都落到固定入口会话"
+step "3/5 假 orca 下：dry-run 与真实发送都落到固定入口会话"
 BIN_DIR="$TMP/bin"
 mkdir -p "$BIN_DIR"
 cat >"$BIN_DIR/orca" <<'STUB'
@@ -360,7 +360,7 @@ else
   ok "发送探针全部断言通过"
 fi
 
-step "4/4 扩展里没有硬编码的默认新建会话"
+step "4/5 扩展里没有硬编码的默认新建会话"
 expect_absent "core.js 不出现 --chat" '\-\-chat' "$ROOT/extension/core.js"
 expect_absent "content.js 不出现 --chat" '\-\-chat' "$ROOT/extension/content.js"
 expect_absent "core.js 不出现 chat new" 'chat[[:space:]]+new' "$ROOT/extension/core.js"
@@ -375,6 +375,86 @@ if node -p 'const m=require("'"$ROOT"'/extension/manifest.json"); process.exit(m
   ok "manifest 先加载 core.js"
 else
   bad "manifest 没加载 core.js"
+fi
+
+step "5/5 app：编译 → --self-check → Info.plist → codesign → 二进制不含 tccutil/launchctl"
+APP_BUILD="$ROOT/app/build.sh"
+APP_BUNDLE="$ROOT/dist/A2Orca.app"
+APP_BIN="$APP_BUNDLE/Contents/MacOS/A2Orca"
+APP_PLIST="$APP_BUNDLE/Contents/Info.plist"
+
+if [ -x "$APP_BUILD" ]; then
+  run_guarded 300 "$APP_BUILD" </dev/null >"$TMP/app-build.log" 2>&1
+  BUILD_STATUS=$?
+  if [ "$BUILD_STATUS" -eq 124 ]; then
+    bad "app/build.sh 300 秒没有结束"
+  elif [ "$BUILD_STATUS" -ne 0 ]; then
+    bad "app/build.sh 失败（exit $BUILD_STATUS）"
+    tail -30 "$TMP/app-build.log"
+  else
+    ok "app/build.sh 编译并签名成功"
+  fi
+else
+  bad "缺 app/build.sh（或没有执行权限）"
+fi
+
+if [ -x "$APP_BIN" ]; then
+  run_guarded 90 "$APP_BIN" --self-check </dev/null >"$TMP/self-check.log" 2>&1
+  SC_STATUS=$?
+  if [ "$SC_STATUS" -eq 124 ]; then
+    bad "--self-check 90 秒没有退出"
+  elif [ "$SC_STATUS" -ne 0 ]; then
+    bad "--self-check 退出码 $SC_STATUS（应为 0）"
+    tail -30 "$TMP/self-check.log"
+  else
+    ok "--self-check 退出 0（$(grep -c '✓' "$TMP/self-check.log") 项通过）"
+  fi
+else
+  bad "没有生成 $APP_BIN"
+fi
+
+if [ -f "$APP_PLIST" ]; then
+  expect_eq "CFBundleIdentifier=com.onorca.entry" \
+    "$(plutil -extract CFBundleIdentifier raw -o - "$APP_PLIST" 2>/dev/null)" "com.onorca.entry"
+  expect_eq "LSUIElement=1（纯菜单栏）" \
+    "$(plutil -extract LSUIElement raw -o - "$APP_PLIST" 2>/dev/null)" "true"
+  expect_eq "NSHighResolutionCapable=1" \
+    "$(plutil -extract NSHighResolutionCapable raw -o - "$APP_PLIST" 2>/dev/null)" "true"
+  expect_eq "CFBundleShortVersionString 等于 app/VERSION" \
+    "$(plutil -extract CFBundleShortVersionString raw -o - "$APP_PLIST" 2>/dev/null)" \
+    "$(tr -d '[:space:]' < "$ROOT/app/VERSION")"
+  expect_eq "CFBundleExecutable=A2Orca" \
+    "$(plutil -extract CFBundleExecutable raw -o - "$APP_PLIST" 2>/dev/null)" "A2Orca"
+else
+  bad "缺 $APP_PLIST"
+fi
+
+if [ -d "$APP_BUNDLE" ]; then
+  if codesign --verify --deep --strict "$APP_BUNDLE" >"$TMP/codesign.log" 2>&1; then
+    ok "codesign --verify --deep --strict 通过"
+  else
+    bad "codesign 校验失败"
+    cat "$TMP/codesign.log"
+  fi
+  expect_contains "签名标识符是 com.onorca.entry" \
+    "$(codesign -dv "$APP_BUNDLE" 2>&1)" "Identifier=com.onorca.entry"
+else
+  bad "缺 $APP_BUNDLE"
+fi
+
+if [ -x "$APP_BIN" ]; then
+  if strings -a "$APP_BIN" | grep -Eq 'tccutil'; then
+    bad "二进制里出现 tccutil"
+  else
+    ok "二进制不含 tccutil"
+  fi
+  if strings -a "$APP_BIN" | grep -Eq 'launchctl'; then
+    bad "二进制里出现 launchctl"
+  else
+    ok "二进制不含 launchctl"
+  fi
+else
+  bad "没有二进制可查字符串"
 fi
 
 printf '\n== 汇总 ==\n%d/%d 项通过' "$((TOTAL - FAILED))" "$TOTAL"

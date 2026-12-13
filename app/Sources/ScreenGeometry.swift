@@ -1,0 +1,84 @@
+import AppKit
+
+/// 一块屏的坐标信息。`frame` 是 AppKit 全局坐标（原点在主屏左下、y 向上）。
+struct DisplayInfo: Equatable {
+    let id: UInt32
+    let frame: CGRect     // AppKit points
+    let scale: CGFloat    // 1 或 2
+}
+
+/// 选区（AppKit points）→ `screencapture -R` 参数的换算。
+///
+/// 换算规则（已在本机实测）：
+/// - `screencapture -R x,y,w,h` 吃的是**点**，不是像素。实测抓 `0,0,100,100` 在 2x 屏上
+///   得到 200×200 的 PNG，所以 `-R` 里的宽高保持点值，Retina 缩放由 screencapture 自己处理。
+/// - `-R` 的原点是**主屏左上角**、y 向下（CoreGraphics 全局坐标）；AppKit 的原点是主屏
+///   左下角、y 向上。翻转公式：`cgY = 主屏上边界 − (appKitY + h)`。主屏 origin 是 (0,0)，
+///   所以主屏上边界就是主屏高度。
+/// - 副屏可以有负数坐标（主屏左侧/上方），公式照样成立，不需要按屏平移。
+enum ScreenGeometry {
+    /// 主屏在 AppKit 里的上边界（主屏 origin 是 0,0，所以等于它的高度）。
+    static func mainScreenTop(screens: [CGRect]) -> CGFloat {
+        screens.first?.maxY ?? 0
+    }
+
+    static func flipToCG(appKitRect: CGRect, mainTop: CGFloat) -> CGRect {
+        CGRect(
+            x: appKitRect.minX,
+            y: mainTop - appKitRect.maxY,
+            width: appKitRect.width,
+            height: appKitRect.height
+        )
+    }
+
+    /// 把选区夹到这一块屏里，再给 `-R` 用的字符串。空选区返回 nil。
+    static func regionArgument(
+        selection: CGRect,
+        screenFrame: CGRect,
+        mainTop: CGFloat,
+        minimumSide: CGFloat = 3
+    ) -> String? {
+        let clipped = selection.intersection(screenFrame)
+        guard !clipped.isNull, clipped.width >= minimumSide, clipped.height >= minimumSide else {
+            return nil
+        }
+        let cg = flipToCG(appKitRect: clipped, mainTop: mainTop)
+        let x = Int(cg.minX.rounded())
+        let y = Int(cg.minY.rounded())
+        let w = max(1, Int(cg.width.rounded()))
+        let h = max(1, Int(cg.height.rounded()))
+        return "\(x),\(y),\(w),\(h)"
+    }
+
+    /// 抓图落盘的像素尺寸，只用来在文档和自检里把 Retina 换算讲清楚。
+    static func expectedPixelSize(selection: CGRect, scale: CGFloat) -> CGSize {
+        CGSize(width: selection.width * scale, height: selection.height * scale)
+    }
+
+    /// 运行时用：NSScreen ↔ CG 显示器 id 对上，拿到 AppKit 全局 frame 与缩放。
+    static func currentDisplays() -> [DisplayInfo] {
+        let screens = NSScreen.screens
+        var displays: [DisplayInfo] = []
+        var count: UInt32 = 0
+        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else {
+            return screens.map { screen in
+                DisplayInfo(id: 0, frame: screen.frame, scale: screen.backingScaleFactor)
+            }
+        }
+        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetActiveDisplayList(count, &ids, &count) == .success else { return displays }
+        for id in ids.prefix(Int(count)) {
+            let bounds = CGDisplayBounds(id)
+            let screen = screens.first {
+                ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == id
+            }
+            let scale = screen?.backingScaleFactor ?? (CGFloat(CGDisplayPixelsWide(id)) / max(1, bounds.width))
+            displays.append(DisplayInfo(id: id, frame: screen?.frame ?? bounds, scale: scale))
+        }
+        return displays
+    }
+
+    static func screenContaining(point: CGPoint, in screens: [NSScreen]) -> NSScreen? {
+        screens.first(where: { $0.frame.contains(point) }) ?? screens.first
+    }
+}
