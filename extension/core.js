@@ -102,6 +102,8 @@
     if (images.length) return p + " " + images.length + " 张截图";
     const files = fileList(src.files);
     if (files.length) return p + " " + files.length + " 个文件";
+    const instruction = normalizeLine(src.instruction);
+    if (instruction) return p + " " + instruction.slice(0, SUBJECT_TITLE_MAX);
     return p + " 空内容";
   }
 

@@ -240,6 +240,22 @@ test("send（2.3.0 AppShot）：同时传 --image 与 --text 时送达窗口截�
   assert.ok(shotOnlyJson.body.includes("- /tmp/appshot-only.png"));
   assert.equal(shotOnlyJson.body.includes("选中内容"), false);
   assert.equal(shotOnlyJson.subject, "Preview：窗口截图");
+
+  const instrOnly = t.run([
+    "send",
+    "--dry-run",
+    "--new-chat",
+    "--from",
+    "app:a2orca",
+    "--source-app",
+    "Safari",
+    "--instruction",
+    "帮我整理今天的待办事项",
+  ]);
+  assert.equal(instrOnly.status, 0, instrOnly.stderr);
+  const instrOnlyJson = JSON.parse(instrOnly.stdout);
+  assert.ok(instrOnlyJson.body.includes("指令：帮我整理今天的待办事项"));
+  assert.equal(instrOnlyJson.subject, "帮我整理今天的待办事项");
 });
 
 test("send：复用到入口会话仍保持 [入口] 前缀与 entryChats 复用", () => {

@@ -97,6 +97,8 @@ function buildSubject(input = {}, prefix) {
   if (images.length) return `${p} ${images.length} 张截图`;
   const files = fileList(input.files);
   if (files.length) return `${p} ${files.length} 个文件`;
+  const instruction = normalizeLine(input.instruction);
+  if (instruction) return `${p} ${truncate(instruction, SUBJECT_TITLE_MAX).text}`;
   return `${p} 空内容`;
 }
 

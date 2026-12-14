@@ -159,7 +159,7 @@ final class SelectionReadGate {
         self.queue = queue
     }
 
-    func begin(timeout: TimeInterval = 3.5, onTimeout: @escaping () -> Void) -> SelectionReadTicket? {
+    func begin(timeout: TimeInterval = TextTriggerCoordinator.defaultReadTimeout, onTimeout: @escaping () -> Void) -> SelectionReadTicket? {
         guard !isReading else { return nil }
         isReading = true
         activeToken &+= 1
@@ -226,6 +226,9 @@ private final class ParallelCaptureBox {
 
 /// 编排「双击 ⌥（默认并行 AppShot + 选字强调）」与手动派活流程（依赖全部可注入，供离屏测试无副作用验证）。
 final class TextTriggerCoordinator {
+    /// 默认看门狗超时严格大于 AppShot 3.0s 总预算，避免提前掐死正常回退中的截图。
+    static let defaultReadTimeout: TimeInterval = 4.0
+
     private let gate: SelectionReadGate
     private let isBlocked: () -> Bool
     private let isAccessibilityTrusted: () -> Bool
@@ -256,7 +259,7 @@ final class TextTriggerCoordinator {
         notify: @escaping (_ title: String, _ message: String) -> Void,
         readQueue: DispatchQueue = DispatchQueue.global(qos: .userInitiated),
         mainQueue: DispatchQueue = .main,
-        readTimeout: TimeInterval = 3.5
+        readTimeout: TimeInterval = TextTriggerCoordinator.defaultReadTimeout
     ) {
         self.gate = SelectionReadGate(queue: mainQueue)
         self.isBlocked = isBlocked
@@ -417,8 +420,8 @@ enum SystemNotifier {
     }
 
     static func post(title: String, message: String) {
-        // 安全护栏：离屏测试进程（.prohibited）绝不向桌面发真实通知。
-        if Thread.isMainThread && NSApp.activationPolicy() == .prohibited { return }
+        // 安全护栏：离屏测试进程（.prohibited）在任意线程都绝不向桌面发真实通知。
+        if AppProcessGuard.isProhibited { return }
         let script = appleScript(title: title, message: message)
         queue.async {
             let process = Process()

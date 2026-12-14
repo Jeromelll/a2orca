@@ -140,6 +140,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
     private let screenshotBadgeLabel = NSTextField(labelWithString: "")
     private let regionCaptureButton = NSButton(title: "框选", target: nil, action: nil)
     private let removeScreenshotButton = NSButton(title: "×", target: nil, action: nil)
+    private var screenshotPreviewRow: NSView?
     private let contentSection = NSStackView()
     private let contentCaptionLabel = NSTextField(labelWithString: "选中文字")
     private let botPopup = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -176,6 +177,9 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
     var testStatusText: String { statusLabel.stringValue }
     var hasActiveEscapeMonitor: Bool { keyMonitor != nil }
     var testScreenshotSectionVisible: Bool { !screenshotSection.isHidden }
+    var testScreenshotPreviewVisible: Bool { !screenshotSection.isHidden && screenshotPreviewRow?.isHidden == false }
+    var testRegionCaptureButtonVisible: Bool { !screenshotSection.isHidden && !regionCaptureButton.isHidden && regionCaptureButton.isEnabled }
+    var testRemoveScreenshotButtonVisible: Bool { !screenshotSection.isHidden && !removeScreenshotButton.isHidden }
     var testContentSectionVisible: Bool { !contentSection.isHidden }
     var testContentCaptionText: String { contentCaptionLabel.stringValue }
     var testScreenshotBadgeText: String { screenshotBadgeLabel.stringValue }
@@ -345,6 +349,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
             shotRow.orientation = .horizontal
             shotRow.spacing = 10
             shotRow.alignment = .centerY
+            screenshotPreviewRow = shotRow
             screenshotSection.addArrangedSubview(shotRow)
         } else {
             screenshotSection.isHidden = true
@@ -700,14 +705,17 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         currentScreenshot = nil
         currentWindowTitle = ""
         Screenshot.remove(removed)
-        screenshotSection.isHidden = true
+        // 只隐藏缩略图与「×」按钮，保留「框选」按钮方便用户移掉整窗 AppShot 后继续框选局部区域。
+        screenshotPreviewRow?.isHidden = true
+        removeScreenshotButton.isHidden = true
+        screenshotBadgeLabel.stringValue = "未附截图"
         contentCaptionLabel.stringValue = "选中文字"
         contentCaptionLabel.font = NSFont.systemFont(ofSize: 11)
         contentCaptionLabel.textColor = .secondaryLabelColor
         contentSection.isHidden = false
         refitPanelSize()
         if contentTextView.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            panel.makeFirstResponder(contentTextView)
+            panel.makeFirstResponder(instructionTextView)
         }
     }
 
@@ -733,12 +741,13 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         let text = contentTextView.string
         let instruction = instructionTextView.string
         let hasContent = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasInstruction = !instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let hasScreenshot = currentScreenshot != nil
-        guard hasContent || hasScreenshot else {
+        guard hasContent || hasInstruction || hasScreenshot else {
             contentSection.isHidden = false
             refitPanelSize()
-            setStatus("没有可发的内容：选中文字为空，也没有截图。手输一段或先框选截图。", error: true)
-            panel.makeFirstResponder(contentTextView)
+            setStatus("没有可发的内容：请保留截图、点「框选」补图，或在上方填入内容/指令后再发。", error: true)
+            panel.makeFirstResponder(instructionTextView)
             return
         }
 

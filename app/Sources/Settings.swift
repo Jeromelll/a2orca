@@ -10,11 +10,37 @@ enum AppInfo {
     static let bundleIdentifier = "com.onorca.entry"
 }
 
+/// 线程安全缓存当前进程是否处于 `.prohibited` 离屏测试模式，
+/// 确保主线程与任意后台线程里的截屏/通知护栏全部生效，绝不在测试进程里调真实 screencapture / osascript。
+enum AppProcessGuard {
+    private static let lock = NSLock()
+    private static var cachedProhibited = false
+
+    static var isProhibited: Bool {
+        if Thread.isMainThread {
+            let value = NSApp.activationPolicy() == .prohibited
+            lock.lock()
+            cachedProhibited = value
+            lock.unlock()
+            return value
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        return cachedProhibited
+    }
+
+    static func markProhibited(_ value: Bool = true) {
+        lock.lock()
+        cachedProhibited = value
+        lock.unlock()
+    }
+}
+
 /// 统一的 App 激活辅助：在 macOS 14+ 使用新版 `NSApp.activate()`，旧系统退回 `activate(ignoringOtherApps: true)`；
 /// 离屏测试进程（`.prohibited`）绝不激活。
 enum AppActivation {
     static func activateCurrentApp() {
-        guard NSApp.activationPolicy() != .prohibited else { return }
+        guard !AppProcessGuard.isProhibited else { return }
         if #available(macOS 14.0, *) {
             NSApp.activate()
         } else {

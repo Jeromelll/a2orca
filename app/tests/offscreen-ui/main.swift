@@ -112,6 +112,7 @@ func makeController(
 // 必须先设为 .prohibited：不进 Dock、不激活、不弹窗。
 let app = NSApplication.shared
 app.setActivationPolicy(.prohibited)
+AppProcessGuard.markProhibited(true)
 AppMainMenu.install(on: app)
 
 // 独立测试 defaults suite，绝不碰真实 com.onorca.entry（在 exit 前显式清理，不靠顶层 defer）。
@@ -1824,6 +1825,76 @@ do {
         "WindowTargetSelector 无符合条件窗口时返回 nil（触发屏幕回退）",
         WindowTargetSelector.pickFrontmostWindow(forPID: 777, from: windows) == nil
     )
+
+    // 共享 3.0s 总预算：窗口截图耗时 1.5s 失败后，回退只拿到剩余 1.5s（绝不再给完整 3.0s）
+    var virtualNow = Date(timeIntervalSince1970: 1_000_000)
+    var seenWindowBudget: TimeInterval?
+    var seenFallbackBudget: TimeInterval?
+    let fallbackShot = AppShotResult(url: v22TmpDir.appendingPathComponent("fb.png"), kind: .screenFallback, windowTitle: "")
+    let budgetRes = AppShotCapturer.captureWithSharedBudget(
+        totalTimeout: 3.0,
+        maxWindowTimeout: 2.0,
+        minFallbackTimeout: 0.25,
+        now: { virtualNow },
+        captureWindow: { budget in
+            seenWindowBudget = budget
+            virtualNow = virtualNow.addingTimeInterval(1.5)
+            return nil
+        },
+        captureFallback: { budget in
+            seenFallbackBudget = budget
+            return fallbackShot
+        }
+    )
+    check(
+        "AppShot 共享总预算：窗口最多 2.0s，耗时 1.5s 失败后回退仅获剩余 1.5s",
+        budgetRes == fallbackShot
+            && abs((seenWindowBudget ?? 0) - 2.0) < 0.001
+            && abs((seenFallbackBudget ?? 0) - 1.5) < 0.001,
+        "win=\(String(describing: seenWindowBudget)) fb=\(String(describing: seenFallbackBudget))"
+    )
+
+    // 剩余预算 <= 0.25s 时跳过回退，避免超总预算
+    var virtualNow2 = Date(timeIntervalSince1970: 2_000_000)
+    var fallbackCalledWhenExhausted = false
+    let exhaustedRes = AppShotCapturer.captureWithSharedBudget(
+        totalTimeout: 3.0,
+        maxWindowTimeout: 2.85,
+        minFallbackTimeout: 0.25,
+        now: { virtualNow2 },
+        captureWindow: { _ in
+            virtualNow2 = virtualNow2.addingTimeInterval(2.85)
+            return nil
+        },
+        captureFallback: { _ in
+            fallbackCalledWhenExhausted = true
+            return fallbackShot
+        }
+    )
+    check(
+        "AppShot 共享总预算：剩余时间 <= 0.25s 时跳过回退不超总预算",
+        exhaustedRes == nil && !fallbackCalledWhenExhausted
+    )
+
+    // 看门狗默认超时严格大于 AppShot 3.0s 总预算
+    check(
+        "TriggerController 默认看门狗超时（4.0s）严格大于 AppShot 3.0s 总预算",
+        TextTriggerCoordinator.defaultReadTimeout == 4.0
+            && TextTriggerCoordinator.defaultReadTimeout > AppShotCapturer.defaultTotalTimeout
+    )
+
+    // 后台线程 .prohibited 离屏护栏：非主线程也返回 true，绝不调真实 screencapture
+    let bgSem = DispatchSemaphore(value: 0)
+    var bgProhibited = false
+    var bgShotNil = false
+    DispatchQueue.global(qos: .userInitiated).async {
+        bgProhibited = AppProcessGuard.isProhibited
+        let shot = AppShotCapturer.capture(frontmostPID: 500, mouseLocation: .zero)
+        bgShotNil = (shot == nil)
+        bgSem.signal()
+    }
+    _ = bgSem.wait(timeout: .now() + 1.0)
+    check("后台线程 .prohibited 离屏护栏生效且绝不调用真实 screencapture", bgProhibited && bgShotNil)
 }
 
 // 6.2 TriggerController 2.3.0 路由与并行抓取单测
@@ -1991,20 +2062,37 @@ do {
         notice: nil,
         restoreApp: nil
     )
-    let panelShotOnly = ComposePanelController(context: ctxShotOnly)
+    var instrOnlyReq: SendRequest?
+    let panelShotOnly = ComposePanelController(context: ctxShotOnly) { req, completion in
+        instrOnlyReq = req
+        completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
+    }
     panelShotOnly.prepareOffscreenForTesting()
     check("ComposePanel 仅有 AppShot 无选字：截图区可见且隐藏空选字框保持紧凑",
-          panelShotOnly.testScreenshotSectionVisible && !panelShotOnly.testContentSectionVisible)
+          panelShotOnly.testScreenshotSectionVisible && panelShotOnly.testScreenshotPreviewVisible && !panelShotOnly.testContentSectionVisible)
     check("ComposePanel 无窗口标题时截图徽标回退到 App 名（窗口截图 · Safari）",
           panelShotOnly.testScreenshotBadgeText == "窗口截图 · Safari",
           panelShotOnly.testScreenshotBadgeText)
 
     panelShotOnly.testRemoveScreenshotButton.performClick(nil)
-    check("ComposePanel 点击「×」移除截图：隐藏截图区、清空截图 URL、恢复文本输入区并改回「选中文字」",
-          !panelShotOnly.testScreenshotSectionVisible
+    check("ComposePanel 点击「×」移除截图：隐藏缩略图与×按钮、标题改「未附截图」、保留「框选」按钮可见可点并恢复文本区",
+          !panelShotOnly.testScreenshotPreviewVisible
+            && !panelShotOnly.testRemoveScreenshotButtonVisible
+            && panelShotOnly.testScreenshotBadgeText == "未附截图"
+            && panelShotOnly.testRegionCaptureButtonVisible
             && panelShotOnly.testCurrentScreenshotURL == nil
             && panelShotOnly.testContentSectionVisible
-            && panelShotOnly.testContentCaptionText == "选中文字")
+            && panelShotOnly.testContentCaptionText == "选中文字",
+          "preview=\(panelShotOnly.testScreenshotPreviewVisible) removeVis=\(panelShotOnly.testRemoveScreenshotButtonVisible) regionVis=\(panelShotOnly.testRegionCaptureButtonVisible) badge=\(panelShotOnly.testScreenshotBadgeText)")
+
+    // 移除截图后仅填写指令即可直接发送（与 bridge 一致）
+    panelShotOnly.testInstructionTextView.string = "只发这条指令给机器人"
+    panelShotOnly.testSendButton.performClick(nil)
+    check("ComposePanel 移除截图后仅填非空指令可直接发送",
+          instrOnlyReq?.instruction == "只发这条指令给机器人"
+            && instrOnlyReq?.images.isEmpty == true
+            && instrOnlyReq?.text == "",
+          "req=\(String(describing: instrOnlyReq))")
 }
 
 // 6.4 Settings.autoAppShot 默认 true + Dashboard 开关 + ExternalAppTracker 过滤 isTerminated

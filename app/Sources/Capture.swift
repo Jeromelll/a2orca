@@ -267,6 +267,7 @@ enum Screenshot {
         timeout: TimeInterval,
         cancellation: ReadCancellationToken?
     ) -> URL? {
+        guard !AppProcessGuard.isProhibited else { return nil }
         let output = temporaryDirectory()
             .appendingPathComponent("\(prefix)-\(Int(Date().timeIntervalSince1970))-\(UInt32.random(in: 1000...9999)).png")
 
@@ -314,9 +315,18 @@ enum Screenshot {
     }
 
     private static func terminateProcess(_ process: Process) {
-        process.terminate()
-        usleep(150_000)
-        if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+        if process.isRunning {
+            process.terminate()
+            let termDeadline = Date().addingTimeInterval(0.15)
+            while process.isRunning && Date() < termDeadline {
+                usleep(15_000)
+            }
+            if process.isRunning {
+                kill(process.processIdentifier, SIGKILL)
+            }
+        }
+        // SIGKILL / SIGTERM 后同步收割子进程，避免残留 zombie（defunct）进程。
+        process.waitUntilExit()
     }
 
     /// 清掉自己留下的临时图（发送成功、取消、启动时清理一天前的）。

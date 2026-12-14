@@ -110,7 +110,7 @@ App 不会跑 `tccutil`、不会改系统库文件，只在首次引导或触发
 **并行抓取与自动分流（默认 `autoAppShot = true`）**：
 
 1. **自动抓前台窗口截图（AppShot）**：
-   - `WindowTargetSelector` 遍历 `CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements])`，按 z-order 选出当前前台外部 App 的最顶层正常可见窗口（`layer == 0`、`alpha > 0`、`width >= 80 && height >= 80`），在后台调用 `screencapture -x -o -l <windowID>` 静默截图（3 秒超时、支持取消令牌）；若该 App 无匹配普通窗口（如 Finder 桌面）或 `-l` 失败，自动回退捕获鼠标所在整屏（`-x -R`）。整个过程在面板弹出之前完成，绝不把 A2Orca 自身窗口截进图里。
+   - `WindowTargetSelector` 遍历 `CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements])`，按 z-order 选出当前前台外部 App 的最顶层正常可见窗口（`layer == 0`、`alpha > 0`、`width >= 80 && height >= 80`），窗口与屏幕回退共享统一 `3.0s` 总预算（窗口 `-x -o -l <windowID>` 最多占 `2.0s`，失败且剩余预算 `> 0.25s` 时回退捕获鼠标所在整屏 `-x -R`，绝不超总预算；调度看门狗超时 `4.0s` 严格大于 AppShot 总预算，支持取消令牌并收割超时子进程）。整个过程在面板弹出之前完成，绝不把 A2Orca 自身窗口截进图里。
 2. **并行抓取选中文字（有则附带强调）**：
    - 与 AppShot 并行执行 `SelectionReader`：先做三态 AX 探测（0.4s 短超时），仅当焦点元素明确为原生单一文本控件（`AXTextField` / `AXTextArea` / `AXComboBox`，绝不包括 `AXWebArea` / `AXGroup` / `AXScrollArea` 等容器）且同时确认 `kAXSelectedTextAttribute == ""`（`.success`）与 `kAXSelectedTextRangeAttribute.length == 0`（`.success`）时判为 `.confirmedEmpty` 跳过 `⌘C`；其余情况走 `0.55s`/`0.65s` 稳健 `⌘C` 探测并原样还原用户原剪贴板（带 `org.nspasteboard.TransientType`）。
 3. **汇总弹出派活面板**：
@@ -118,7 +118,7 @@ App 不会跑 `tccutil`、不会改系统库文件，只在首次引导或触发
    - **有 AppShot + 无选中文字**：直接弹出带窗口截图的紧凑面板（隐藏空选字框，不再强迫手动拖框）。
    - **无 AppShot + 有选中文字**（如未授屏幕录制权限或关闭了默认 AppShot）：弹出带选中文字的面板（未授录屏时给柔和提示）。
    - **无 AppShot 且无选中文字**：严守「绝不弹空面板」红线，仅发非阻塞轻量通知指引授权。
-   - **面板截图快捷操作**：截图条右侧提供「**框选**」（一键切入局部框选遮罩替换整窗 AppShot，保留已输指令草稿、选中文字与目标 Bot，遮罩中按 `Esc` 取消也会原样带回旧图和草稿）与「**×**」（一键移除本次截图）。
+   - **面板截图快捷操作**：截图条右侧提供「**框选**」（一键切入局部框选遮罩替换整窗 AppShot，保留已输指令草稿、选中文字与目标 Bot，遮罩中按 `Esc` 取消也会原样带回旧图和草稿）与「**×**」（一键移除本次截图，标题变为「未附截图」并保留「框选」按钮方便继续补图；移除截图后也可以只填非空指令直接发送）。
    - **关闭默认 AppShot**：在控制台关闭「默认附带窗口截图」后，回退为经典的「有选字发文字、无选字进手动框选截图」行为。
 4. **派活面板操作**：
    - 鼠标边弹出浮动面板并立即获得键盘焦点（先隐藏可能可见的后台控制台，关闭或发送后自动把焦点还给来源 App）；支持标准编辑快捷键（`⌘V` / `⌘C` / `⌘X` / `⌘A` / `⌘Z` / `⇧⌘Z`）。

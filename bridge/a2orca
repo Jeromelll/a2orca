@@ -151,7 +151,8 @@ function cmdSend(argv, env) {
 
   const images = opts.images.map(absoluteFile);
   const files = opts.files.map(absoluteFile);
-  if (!String(text).trim() && files.length === 0 && images.length === 0) {
+  const hasInstruction = Boolean(String(opts.instruction || "").trim());
+  if (!String(text).trim() && files.length === 0 && images.length === 0 && !hasInstruction) {
     process.stderr.write("没有可发的内容\n");
     return 3;
   }

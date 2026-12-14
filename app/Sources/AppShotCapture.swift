@@ -109,43 +109,87 @@ enum WindowTargetSelector {
     }
 }
 
-/// 后台静默抓取前台 App 窗口截图（AppShot），失败时自动回退到鼠标所在屏幕。
-/// **不要在主线程调用**：遵守 `ReadCancellationToken` 与超时保护，离屏测试（`.prohibited`）安全跳过。
+/// 后台静默抓取前台 App 窗口截图（AppShot），失败时在剩余总预算内自动回退到鼠标所在屏幕。
+/// **不要在主线程调用**：窗口与回退共享统一总预算（默认 3.0s），遵守 `ReadCancellationToken`，
+/// 离屏测试（`.prohibited`）在任意线程均安全跳过，绝不调用真实 `screencapture`。
 enum AppShotCapturer {
+    static let defaultTotalTimeout: TimeInterval = 3.0
+    static let defaultMaxWindowTimeout: TimeInterval = 2.0
+    static let defaultMinFallbackTimeout: TimeInterval = 0.25
+
+    /// 纯预算调度器：窗口 `-l` 最多占 `min(maxWindowTimeout, remaining)`；
+    /// 失败时仅在剩余预算 `> minFallbackTimeout` 时执行回退并只使用剩余预算，保证总耗时不超过 `totalTimeout`。
+    static func captureWithSharedBudget(
+        totalTimeout: TimeInterval = defaultTotalTimeout,
+        maxWindowTimeout: TimeInterval = defaultMaxWindowTimeout,
+        minFallbackTimeout: TimeInterval = defaultMinFallbackTimeout,
+        cancellation: ReadCancellationToken = ReadCancellationToken(),
+        now: () -> Date = Date.init,
+        captureWindow: (_ budget: TimeInterval) -> AppShotResult?,
+        captureFallback: (_ budget: TimeInterval) -> AppShotResult?
+    ) -> AppShotResult? {
+        guard !cancellation.isCancelled, totalTimeout > 0 else { return nil }
+        let deadline = now().addingTimeInterval(totalTimeout)
+
+        let windowRemaining = deadline.timeIntervalSince(now())
+        if windowRemaining > 0 {
+            let windowBudget = min(maxWindowTimeout, windowRemaining)
+            if let hit = captureWindow(windowBudget) {
+                return hit
+            }
+        }
+
+        guard !cancellation.isCancelled else { return nil }
+        let fallbackRemaining = deadline.timeIntervalSince(now())
+        guard fallbackRemaining > minFallbackTimeout else { return nil }
+        return captureFallback(fallbackRemaining)
+    }
+
     static func capture(
         frontmostPID: pid_t?,
         mouseLocation: CGPoint,
         cancellation: ReadCancellationToken = ReadCancellationToken(),
-        timeout: TimeInterval = 3.0
+        totalTimeout: TimeInterval = defaultTotalTimeout
     ) -> AppShotResult? {
         guard !cancellation.isCancelled else { return nil }
+        guard !AppProcessGuard.isProhibited else { return nil }
         guard Permissions.screenCaptureGranted else { return nil }
-        // 安全护栏：离屏测试进程绝不调用真实 screencapture。
-        if Thread.isMainThread && NSApp.activationPolicy() == .prohibited { return nil }
 
-        if let pid = frontmostPID,
-           let target = WindowTargetSelector.pickFrontmostWindow(forPID: pid, from: WindowTargetSelector.listOnScreenWindows()) {
-            if let url = Screenshot.captureWindow(
-                windowID: target.windowID,
-                timeout: timeout,
-                cancellation: cancellation
-            ) {
+        return captureWithSharedBudget(
+            totalTimeout: totalTimeout,
+            maxWindowTimeout: defaultMaxWindowTimeout,
+            minFallbackTimeout: defaultMinFallbackTimeout,
+            cancellation: cancellation,
+            captureWindow: { windowBudget in
+                guard let pid = frontmostPID,
+                      let target = WindowTargetSelector.pickFrontmostWindow(
+                          forPID: pid,
+                          from: WindowTargetSelector.listOnScreenWindows()
+                      ),
+                      let url = Screenshot.captureWindow(
+                          windowID: target.windowID,
+                          timeout: windowBudget,
+                          cancellation: cancellation
+                      )
+                else { return nil }
                 return AppShotResult(
                     url: url,
                     kind: .window(title: target.title),
                     windowTitle: target.title
                 )
+            },
+            captureFallback: { fallbackBudget in
+                let screenFrame = ScreenGeometry.screenContaining(point: mouseLocation, in: NSScreen.screens)?.frame
+                    ?? NSScreen.main?.frame
+                guard let screenFrame,
+                      let url = Screenshot.capture(
+                          appKitRect: screenFrame,
+                          timeout: fallbackBudget,
+                          cancellation: cancellation
+                      )
+                else { return nil }
+                return AppShotResult(url: url, kind: .screenFallback, windowTitle: "")
             }
-        }
-
-        guard !cancellation.isCancelled else { return nil }
-        // 回退：该 App 无普通窗口（如 Finder 桌面）或 `-l` 失败时，捕获鼠标所在整块屏幕。
-        let screenFrame = ScreenGeometry.screenContaining(point: mouseLocation, in: NSScreen.screens)?.frame
-            ?? NSScreen.main?.frame
-        guard let screenFrame,
-              let url = Screenshot.capture(appKitRect: screenFrame, timeout: timeout, cancellation: cancellation)
-        else { return nil }
-
-        return AppShotResult(url: url, kind: .screenFallback, windowTitle: "")
+        )
     }
 }
