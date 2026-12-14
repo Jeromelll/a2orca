@@ -123,3 +123,26 @@ test("host：未知请求类型明确报错", () => {
   assert.equal(r.ok, false);
   assert.match(r.error, /未知请求类型/);
 });
+
+test("host：扩展 0.2 请求端到端保留页面标题（buildSendRequest → handleRequest）", () => {
+  const core = require("../extension/core.js");
+  const d = deps();
+  const req = core.buildSendRequest({
+    bot: "主",
+    mode: "entry",
+    text: "选中一段文字",
+    title: "重要财报标题",
+    url: "https://example.com/q3",
+    sourceApp: "Chrome",
+    instruction: "总结",
+  });
+  assert.equal(req.title, "重要财报标题");
+
+  const r = handleRequest(req, d);
+  assert.equal(r.ok, true);
+  assert.equal(d.calls.length, 1);
+  assert.equal(d.calls[0].subject, "[入口] 重要财报标题");
+  assert.ok(d.calls[0].body.startsWith("来源：重要财报标题"));
+  assert.ok(d.calls[0].body.includes("URL：https://example.com/q3"));
+  assert.ok(d.calls[0].body.includes("> 选中一段文字"));
+});

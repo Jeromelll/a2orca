@@ -15,6 +15,8 @@ test("core：正文与桥的正文格式完全一致（防止两套拼装漂移�
     { files: ["/tmp/a.txt", "/tmp/b"] },
     { title: "T", text: "", files: ["/x"], sourceApp: "Finder" },
     { text: "长".repeat(20000) },
+    // 截断点正好落在 emoji 的代理对中间
+    { text: "a".repeat(core.MAX_SELECTION - 1) + "😀" + "b".repeat(20) },
   ];
   for (const c of cases) {
     assert.equal(core.composeBody(c), bridge.composeBody(c), JSON.stringify(c).slice(0, 80));
@@ -76,7 +78,7 @@ test("core：状态机 —— 成功后收起、清空草稿、弹提示", () =>
   assert.deepEqual(effects, [{ type: "toast", text: "已发送", kind: "ok" }]);
 });
 
-test("core：状态机 —— 已入队时收起并提示稍后重试", () => {
+test("core：状态机 —— 已入队时收起并提示手动 retry", () => {
   const s0 = { ...core.initialState(), open: true };
   const submitted = core.step(s0, { type: "submit", draft: "hi" }).state;
   const { state, effects } = core.step(submitted, {
@@ -84,7 +86,32 @@ test("core：状态机 —— 已入队时收起并提示稍后重试", () => {
     result: { ok: false, queued: true, error: "orca 超时" },
   });
   assert.equal(state.open, false);
-  assert.deepEqual(effects, [{ type: "toast", text: "已入队，稍后自动重试", kind: "warn" }]);
+  assert.deepEqual(effects, [{ type: "toast", text: "已入队，运行 a2orca retry 重发", kind: "warn" }]);
+});
+
+test("core：状态机 —— 发送中忽略关闭，草稿不丢（滚动/点外面不再清空）", () => {
+  const s0 = { ...core.initialState(), open: true };
+  let s = core.step(s0, { type: "submit", draft: "重要指令别丢" }).state;
+  assert.equal(s.disabled, true);
+
+  // 发送中滚动页面 / 点面板外面 / 按 Esc 都会走 close
+  const closed = core.step(s, { type: "close" });
+  assert.equal(closed.state.open, true);
+  assert.equal(closed.state.disabled, true);
+  assert.equal(closed.state.draft, "重要指令别丢");
+
+  s = core.step(closed.state, { type: "result", result: { ok: false, queued: false, error: "本地桥没装好" } }).state;
+  assert.equal(s.open, true);
+  assert.equal(s.draft, "重要指令别丢");
+  assert.equal(s.disabled, false);
+  assert.equal(s.status, "本地桥没装好");
+});
+
+test("core：buildSendRequest 把页面标题带给宿主", () => {
+  const req = core.buildSendRequest({ text: "x", title: "重要财报标题", sourceApp: "Chrome" });
+  assert.equal(req.title, "重要财报标题");
+  const blank = core.buildSendRequest({ text: "x" });
+  assert.equal(blank.title, "");
 });
 
 test("core：状态机 —— 失败保留草稿、面板不关、按钮恢复", () => {

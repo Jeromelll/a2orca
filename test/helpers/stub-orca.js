@@ -11,10 +11,30 @@ const args = process.argv.slice(2);
 const log = process.env.A2ORCA_ARGV_LOG;
 if (log) fs.appendFileSync(log, JSON.stringify(args) + "\\n");
 const joined = args.join(" ");
-const fail = process.env.A2ORCA_STUB_FAIL || "";
-if (fail && joined.includes(fail)) {
-  process.stderr.write("stub failure: " + fail + "\\n");
+const failMsg = process.env.A2ORCA_STUB_FAIL_MSG || null;
+function failNow(reason) {
+  process.stderr.write((failMsg || reason) + "\\n");
   process.exit(1);
+}
+const fail = process.env.A2ORCA_STUB_FAIL || "";
+if (fail && joined.includes(fail)) failNow("stub failure: " + fail);
+// A2ORCA_STUB_FAIL_ONCE：只失败前 N 次（默认 1 次），用来模拟瞬时错误。
+const failOnce = process.env.A2ORCA_STUB_FAIL_ONCE || "";
+if (failOnce && joined.includes(failOnce)) {
+  const counterFile = process.env.A2ORCA_STUB_COUNTER;
+  const limit = Number(process.env.A2ORCA_STUB_FAIL_ONCE_TIMES || 1);
+  let used = 0;
+  if (counterFile) {
+    try {
+      used = Number(fs.readFileSync(counterFile, "utf8")) || 0;
+    } catch (e) {
+      used = 0;
+    }
+  }
+  if (used < limit) {
+    if (counterFile) fs.writeFileSync(counterFile, String(used + 1));
+    failNow("stub transient: " + failOnce);
+  }
 }
 function out(o) {
   process.stdout.write(JSON.stringify(o) + "\\n");

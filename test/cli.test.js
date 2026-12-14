@@ -5,7 +5,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { spawnSync } = require("node:child_process");
+const { spawnSync, spawn } = require("node:child_process");
 
 const { writeStubOrca, writeOsascriptStub } = require("./helpers/stub-orca");
 
@@ -306,6 +306,7 @@ test("send：入口会话已失效时重试用新会话，并更新记录的 id"
   t.run(["send", "--text", "first"], { A2ORCA_STUB_CHAT_ID: "chat-dead" });
   const r = t.run(["send", "--text", "second"], {
     A2ORCA_STUB_FAIL: "chat-dead",
+    A2ORCA_STUB_FAIL_MSG: "session not found: chat-dead",
     A2ORCA_STUB_CHAT_ID: "chat-alive",
   });
   assert.equal(r.status, 0, r.stderr);
@@ -315,6 +316,102 @@ test("send：入口会话已失效时重试用新会话，并更新记录的 id"
   assert.equal(argValue(sends[sends.length - 1], "--chat"), "new");
   assert.equal(t.config().entryChats["主"], "chat-alive");
   assert.equal(t.outbox().filter((e) => e.status === "sent").length, 2);
+});
+
+test("send：瞬时失败（busy）不抛弃入口会话，重试仍用原 chat", () => {
+  const t = setup();
+  t.run(["send", "--text", "first"], { A2ORCA_STUB_CHAT_ID: "chat-fixed" });
+  const r = t.run(["send", "--text", "second"], {
+    A2ORCA_STUB_FAIL_ONCE: "chat-fixed",
+    A2ORCA_STUB_FAIL_MSG: "temporary runtime busy",
+    A2ORCA_STUB_COUNTER: path.join(t.root, "fail-once.count"),
+  });
+  assert.equal(r.status, 0, r.stderr);
+
+  const sends = t.calls().filter((c) => c[0] === "orchestration" && c[1] === "send");
+  assert.equal(argValue(sends[0], "--chat"), "new");
+  assert.equal(argValue(sends[1], "--chat"), "chat-fixed");
+  assert.equal(argValue(sends[2], "--chat"), "chat-fixed");
+  assert.equal(t.config().entryChats["主"], "chat-fixed");
+  assert.equal(t.calls().filter((c) => c[0] === "chat" && c[1] === "rename").length, 1);
+  assert.equal(t.outbox().filter((e) => e.status === "sent").length, 2);
+});
+
+test("retry：用配置里最新的 entryChats，不用条目里的旧 chatId", () => {
+  const t = setup();
+  t.run(["send", "--text", "queued", "--title", "T"], { A2ORCA_STUB_FAIL: "orchestration send" });
+  const [failed] = t.outbox();
+  assert.equal(failed.status, "failed");
+  assert.equal(failed.chatId, null);
+
+  // 同期另一条发送已经把入口会话建立起来
+  t.run(["send", "--text", "establish"], { A2ORCA_STUB_CHAT_ID: "chat-established" });
+  assert.equal(t.config().entryChats["主"], "chat-established");
+
+  const r = t.run(["retry"]);
+  assert.equal(r.status, 0, r.stderr);
+
+  const sends = t.calls().filter((c) => c[0] === "orchestration" && c[1] === "send");
+  assert.equal(argValue(sends[sends.length - 1], "--chat"), "chat-established");
+  assert.equal(t.config().entryChats["主"], "chat-established");
+  const retried = t.outbox().find((e) => e.subject === "[入口] T");
+  assert.equal(retried.status, "sent");
+  assert.equal(retried.chatId, "chat-established");
+});
+
+test("send：旗标值可以以 -- 开头（--总结 / ---divider / --notes.txt）", () => {
+  const t = setup();
+  const a = t.run(["send", "--dry-run", "--text", "hello", "--instruction", "--总结"]);
+  assert.equal(a.status, 0, a.stderr);
+  assert.ok(JSON.parse(a.stdout).body.endsWith("指令：--总结"));
+
+  const b = t.run(["send", "--dry-run", "--text", "---divider"]);
+  assert.equal(b.status, 0, b.stderr);
+  assert.ok(JSON.parse(b.stdout).body.includes("> ---divider"));
+
+  const c = t.run(["send", "--dry-run", "--file", "--notes.txt"]);
+  assert.equal(c.status, 0, c.stderr);
+  assert.ok(JSON.parse(c.stdout).body.includes(`- ${path.resolve("--notes.txt")}`));
+});
+
+test("send：旗标集合外的一律当值，`--` 之后不再解析旗标", () => {
+  const t = setup();
+  const bare = t.run(["send", "--dry-run", "裸正文"]);
+  assert.equal(bare.status, 0, bare.stderr);
+  assert.ok(JSON.parse(bare.stdout).body.includes("> 裸正文"));
+
+  const tail = t.run(["send", "--dry-run", "--", "---divider"]);
+  assert.equal(tail.status, 0, tail.stderr);
+  assert.ok(JSON.parse(tail.stdout).body.includes("> ---divider"));
+
+  const mixed = t.run(["send", "--text", "上面", "--", "--dry-run"]);
+  assert.equal(mixed.status, 0, mixed.stderr);
+  assert.ok(t.outbox()[0].body.includes("> 上面\n> --dry-run"));
+
+  const viaFile = t.run(
+    ["send", "--dry-run", "--text-file", "-", "--", "尾部"],
+    {},
+    "文件里的正文"
+  );
+  assert.equal(viaFile.status, 0, viaFile.stderr);
+  assert.ok(JSON.parse(viaFile.stdout).body.includes("> 文件里的正文\n> 尾部"));
+});
+
+test("找不到 orca 时也先落一条 failed，不再谎报空队列", () => {
+  const t = setup();
+  const r = t.run(["send", "--text", "important draft"], { ORCA_CLI_COMMAND: "/nonexistent/orca" });
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /已入队/);
+
+  const entries = t.outbox();
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].status, "failed");
+  assert.match(entries[0].error, /orca/);
+  assert.ok(entries[0].body.includes("important draft"));
+
+  const q = t.run(["queue"]);
+  assert.equal(q.status, 0);
+  assert.match(q.stdout, /failed/);
 });
 
 test("target：无参打印当前目标，有参写入配置", () => {
@@ -377,4 +474,49 @@ test("未知子命令 / 缺参数 exit 1 并打印用法", () => {
   const noValue = t.run(["send", "--text"]);
   assert.equal(noValue.status, 1);
   assert.match(noValue.stderr, /--text/);
+});
+
+// 并发用例必须真的并行起来：用 spawn（异步）而不是 spawnSync。
+function runAsync(t, args, extraEnv = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(CLI, args, {
+      env: { ...t.env, ...extraEnv },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (d) => (stdout += d));
+    child.stderr.setEncoding("utf8").on("data", (d) => (stderr += d));
+    child.on("error", reject);
+    child.on("close", (status) => resolve({ status, stdout, stderr }));
+  });
+}
+
+test("并发：3 个进程同时首次发给同一 bot，只建一个入口会话", async () => {
+  const t = setup();
+  const env = { A2ORCA_STUB_CHAT_ID: "chat-single" };
+  const results = await Promise.all(Array.from({ length: 3 }, () => runAsync(t, ["send", "--text", "x"], env)));
+  for (const r of results) assert.equal(r.status, 0, r.stderr);
+
+  const sends = t.calls().filter((c) => c[0] === "orchestration" && c[1] === "send");
+  assert.equal(sends.length, 3);
+  assert.equal(sends.filter((c) => argValue(c, "--chat") === "new").length, 1);
+  assert.equal(t.calls().filter((c) => c[0] === "chat" && c[1] === "rename").length, 1);
+  assert.equal(t.config().entryChats["主"], "chat-single");
+  assert.equal(t.outbox().filter((e) => e.status === "sent").length, 3);
+});
+
+test("并发：3 个进程同时发给不同 bot，config 不丢任何一条", async () => {
+  const t = setup();
+  const bots = ["BotA", "BotB", "BotC"];
+  const results = await Promise.all(
+    bots.map((bot) =>
+      runAsync(t, ["send", "--text", "x", "--bot", bot], { A2ORCA_STUB_CHAT_ID: `chat-${bot}` })
+    )
+  );
+  for (const r of results) assert.equal(r.status, 0, r.stderr);
+
+  const cfg = t.config();
+  for (const bot of bots) assert.equal(cfg.entryChats[bot], `chat-${bot}`, `丢了 ${bot}`);
+  assert.equal(t.outbox().filter((e) => e.status === "sent").length, 3);
 });

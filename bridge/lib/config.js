@@ -67,14 +67,81 @@ function writeFileAtomic(file, body, mode) {
   }
 }
 
-function loadConfig({ env = process.env } = {}) {
+// macOS 没有 flock；mkdir 是原子的，拿它当锁。锁里只做「读、改、写」这类短动作。
+const LOCK_WAIT_MS = 20000;
+const LOCK_STALE_MS = 120000;
+const SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepSync(ms) {
+  Atomics.wait(SLEEP_BUFFER, 0, 0, ms);
+}
+
+function acquireDirLock(lockPath, { waitMs = LOCK_WAIT_MS, staleMs = LOCK_STALE_MS } = {}) {
+  const dir = String(lockPath);
+  fs.mkdirSync(path.dirname(dir), { recursive: true });
+  const start = Date.now();
+  for (;;) {
+    try {
+      fs.mkdirSync(dir);
+      break;
+    } catch (e) {
+      if (!e || e.code !== "EEXIST") throw e;
+      try {
+        // 进程被强杀会留下锁目录；超过陈旧阈值就接管。
+        if (Date.now() - fs.statSync(dir).mtimeMs > staleMs) {
+          fs.rmSync(dir, { recursive: true, force: true });
+          continue;
+        }
+      } catch {
+        /* 锁刚被释放，重试 */
+      }
+      if (Date.now() - start > waitMs) throw new Error(`等锁超时：${dir}`);
+      sleepSync(15);
+    }
+  }
+  let released = false;
+  return function release() {
+    if (released) return;
+    released = true;
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      /* 锁目录已被清理 */
+    }
+  };
+}
+
+function withDirLock(lockPath, fn, opts) {
+  const release = acquireDirLock(lockPath, opts);
+  try {
+    return fn();
+  } finally {
+    release();
+  }
+}
+
+function configLockPath({ env = process.env } = {}) {
+  return `${paths(env).config}.lock`;
+}
+
+function readConfigOrNull(env) {
   const p = paths(env);
-  if (!fs.existsSync(p.config)) {
+  if (!fs.existsSync(p.config)) return null;
+  return fillDefaults(readJson(p.config));
+}
+
+function loadConfig({ env = process.env } = {}) {
+  const found = readConfigOrNull(env);
+  if (found) return found;
+  // 并发首启：拿锁后再确认一次。不持锁就写默认值，会把别的进程刚写进去的
+  // entryChats 覆盖成空。
+  return withDirLock(configLockPath({ env }), () => {
+    const again = readConfigOrNull(env);
+    if (again) return again;
     const cfg = defaults();
     saveConfig(cfg, { env });
     return cfg;
-  }
-  return fillDefaults(readJson(p.config));
+  });
 }
 
 function saveConfig(cfg, { env = process.env } = {}) {
@@ -83,20 +150,31 @@ function saveConfig(cfg, { env = process.env } = {}) {
   return cfg;
 }
 
+// 读-改-写整段持锁：并发写不同 bot 的入口会话时不会互相覆盖。
+function updateConfig(mutator, { env = process.env } = {}) {
+  return withDirLock(configLockPath({ env }), () => {
+    const base = readConfigOrNull(env) || defaults();
+    const next = mutator(base) || base;
+    saveConfig(next, { env });
+    return next;
+  });
+}
+
 function setTarget(name, { env = process.env } = {}) {
   const bot = String(name == null ? "" : name).trim();
   if (!bot) throw new Error("目标 bot 不能为空");
-  const cfg = loadConfig({ env });
-  cfg.targetBot = bot;
-  saveConfig(cfg, { env });
-  return cfg;
+  return updateConfig((cfg) => ({ ...cfg, targetBot: bot }), { env });
 }
 
 module.exports = {
   paths,
   loadConfig,
   saveConfig,
+  updateConfig,
   setTarget,
+  withDirLock,
+  acquireDirLock,
+  configLockPath,
   fillDefaults,
   writeFileAtomic,
   DEFAULT_TARGET_BOT,

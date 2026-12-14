@@ -29,7 +29,11 @@
     const s = String(text == null ? "" : text);
     const originalLength = s.length;
     if (originalLength <= limit) return { text: s, truncated: false, originalLength };
-    return { text: s.slice(0, limit), truncated: true, originalLength };
+    // 截断点不能劈开代理对（emoji 占两个码元），否则下游 UTF-8 序列化会出现孤立代理项。
+    let end = limit;
+    const lastCode = s.charCodeAt(end - 1);
+    if (lastCode >= 0xd800 && lastCode <= 0xdbff) end -= 1;
+    return { text: s.slice(0, end), truncated: true, originalLength };
   }
 
   function fileList(files) {
@@ -127,6 +131,9 @@
       type: "ask",
       bot: String(src.bot || "主"),
       mode,
+      // title 必须一起传：宿主要用原始字段重拼 subject/正文，
+      // 缺了它就丢掉页面标题，会话标题退化成「选中内容 N 字」。
+      title: src.title == null ? "" : String(src.title),
       subject: buildSubject({ title: src.title, text, files }, prefix),
       text,
       url: src.url || "",
@@ -142,8 +149,8 @@
     return { open: false, draft: "", disabled: false, status: "", statusKind: "" };
   }
 
-  // 状态机：提交时禁用按钮；成功收起并清空草稿；已入队收起并提示稍后重试；
-  // 失败保留草稿、面板不关、按钮恢复。
+  // 状态机：提交时禁用按钮；发送中不接受关闭（草稿不能因滚动/点外面丢掉）；
+  // 成功收起并清空草稿；已入队收起并提示手动 retry；失败保留草稿、面板不关、按钮恢复。
   function step(state, action) {
     const s = state || initialState();
     const a = action || {};
@@ -151,6 +158,7 @@
       return { state: { ...s, open: true, status: "", statusKind: "", disabled: false }, effects: [] };
     }
     if (a.type === "close") {
+      if (s.disabled) return { state: s, effects: [] };
       return { state: { ...s, open: false, draft: "", disabled: false, status: "", statusKind: "" }, effects: [] };
     }
     if (a.type === "submit") {
@@ -176,7 +184,7 @@
       if (r.queued) {
         return {
           state: { ...s, open: false, draft: "", disabled: false, status: "已入队", statusKind: "queued" },
-          effects: [{ type: "toast", text: "已入队，稍后自动重试", kind: "warn" }],
+          effects: [{ type: "toast", text: "已入队，运行 a2orca retry 重发", kind: "warn" }],
         };
       }
       return {

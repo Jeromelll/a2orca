@@ -115,3 +115,37 @@ test("subject：前缀可换（新建会话）", () => {
 test("subject：标题里的换行与多余空白压成单个空格", () => {
   assert.equal(buildSubject({ title: "  a\n b  " }), "[入口] a b");
 });
+
+function hasLoneSurrogate(text) {
+  const s = String(text == null ? "" : text);
+  for (let i = 0; i < s.length; i += 1) {
+    const code = s.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = s.charCodeAt(i + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return true;
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+test("truncate：12000 字截断不劈开代理对（emoji 整体保留或整体丢弃）", () => {
+  const text = "a".repeat(MAX_SELECTION - 1) + "😀" + "b".repeat(20);
+  const cut = truncate(text);
+  assert.equal(cut.truncated, true);
+  assert.equal(cut.originalLength, MAX_SELECTION + 21);
+  assert.equal(cut.text.length, MAX_SELECTION - 1);
+  assert.equal(hasLoneSurrogate(cut.text), false);
+
+  const body = composeBody({ text });
+  assert.equal(hasLoneSurrogate(body), false);
+  assert.ok(body.includes(`共 ${MAX_SELECTION + 21} 字`));
+});
+
+test("truncate：边界不在代理对里时照常切满 12000", () => {
+  const cut = truncate("字".repeat(MAX_SELECTION + 5));
+  assert.equal(cut.text.length, MAX_SELECTION);
+  assert.equal(cut.truncated, true);
+});

@@ -19,6 +19,7 @@ const USAGE = [
   "用法：",
   "  a2orca send [--bot <名>] [--instruction <文本>] [--text <文本>|--text-file <路径|->]",
   "              [--file <路径>]... [--source-app <名>] [--url <url>] [--title <标题>] [--dry-run]",
+  "              [-- 原样正文]",
   "  a2orca target [<名>]     查看 / 切换目标 bot",
   "  a2orca queue             查看发送队列（outbox）",
   "  a2orca retry             重发所有失败的条目",
@@ -47,26 +48,43 @@ const SEND_FLAGS = {
   "--title": "title",
 };
 
+// 只有 SEND_FLAGS 里的旗标才当旗标：旗标后面的值不论是否以 -- 开头都照收
+// （--总结、---divider、--notes.txt 都是正常内容）。`--` 之后一律当原样正文。
 function parseSendArgs(argv) {
   const out = { files: [], dryRun: false };
+  const operands = [];
+  let raw = false;
   for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
+    const arg = String(argv[i]);
+    if (!raw && arg === "--") {
+      raw = true;
+      continue;
+    }
+    if (raw) {
+      operands.push(arg);
+      continue;
+    }
     if (arg === "--dry-run") {
       out.dryRun = true;
       continue;
     }
     const key = SEND_FLAGS[arg];
-    if (!key) fail(`不认识的参数：${arg}`);
-    const value = argv[i + 1];
-    // --source-app 允许空串（Automator 在前台 App 取不到名字时会传空），
-    // 空串在 composeBody 里等同于没传，不写「来源 App」行。
-    if (value === undefined || (value === "" && key !== "sourceApp") || (value.startsWith("--") && value !== "-")) {
-      fail(`${arg} 需要一个值`);
+    if (key) {
+      const value = argv[i + 1];
+      // --source-app 允许空串（Automator 在前台 App 取不到名字时会传空），
+      // 空串在 composeBody 里等同于没传，不写「来源 App」行。
+      if (value === undefined || (String(value) === "" && key !== "sourceApp")) {
+        fail(`${arg} 需要一个值`);
+      }
+      i += 1;
+      if (key === "file") out.files.push(String(value));
+      else out[key] = String(value);
+      continue;
     }
-    i += 1;
-    if (key === "file") out.files.push(value);
-    else out[key] = value;
+    // 已知旗标之外的参数一律当值，不拦。
+    operands.push(arg);
   }
+  if (operands.length) out.operands = operands.join("\n");
   return out;
 }
 
@@ -121,6 +139,8 @@ function cmdSend(argv, env) {
   if (opts.text !== undefined) text = opts.text;
   else if (opts.textFile !== undefined) text = readTextFile(opts.textFile) || "";
   else text = readStdin() || "";
+  // `--` 之后（或旗标集合外的参数）一律当原样正文，接在已读到的正文后面。
+  if (opts.operands) text = text ? `${text}\n${opts.operands}` : opts.operands;
 
   const files = opts.files.map(absoluteFile);
   if (!String(text).trim() && files.length === 0) {
@@ -151,7 +171,9 @@ function cmdSend(argv, env) {
 
   const result = performSend({ bot, mode: "entry", subject, body, from: "a2orca", env });
   if (!result.ok) {
-    process.stderr.write(`a2orca：没送出去（已入队，可 a2orca retry）：${result.error}\n`);
+    // 只有 outbox 里真有这一条才说「已入队」；否则用户会以为内容安全落地了。
+    const tail = result.queued ? "（已入队，可 a2orca retry）" : "";
+    process.stderr.write(`a2orca：没送出去${tail}：${result.error}\n`);
     return 2;
   }
   return 0;

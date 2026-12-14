@@ -4,8 +4,11 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 
+const { writeFileAtomic } = require("./config");
+
 // 发送前先落盘的队列。每条一个 JSON 文件，文件名就是 id（时间戳在前，天然可排序）。
 // pending → sent / failed；retry 只重发 failed，成功就地把同一条改成 sent。
+// 写入走临时文件 + rename：并发 queue 读取或中途崩溃不会看到半截 JSON。
 
 function idFor(date = new Date(), rand = crypto.randomBytes(3).toString("hex")) {
   const stamp = date.toISOString().replace(/[-:]/g, "").replace(".", "");
@@ -19,12 +22,7 @@ function entryPath(dir, id) {
 function writeEntry(file, entry) {
   const { path: _ignored, ...body } = entry;
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `${JSON.stringify(body, null, 2)}\n`, { mode: 0o600 });
-  try {
-    fs.chmodSync(file, 0o600);
-  } catch {
-    /* 文件系统不支持时忽略 */
-  }
+  writeFileAtomic(file, `${JSON.stringify(body, null, 2)}\n`, 0o600);
   return body;
 }
 

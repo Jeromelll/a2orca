@@ -2,6 +2,8 @@
 
 选中文字或文件，一次按键送进 Orca 的某个 Bot。默认落到该 bot 固定的「入口」会话，⌘/Ctrl+Enter 才另开新会话。
 
+主入口是 `app/`（菜单栏 App），Chrome 扩展可选。
+
 v1 的四个入口共用同一套发送桥（`bridge/a2orca`）：Chrome 划词、任意 App 的服务菜单、终端、管道。
 
 ## 目录
@@ -49,6 +51,11 @@ pbpaste | a2orca send                                     # 从 stdin 读
 a2orca send --file ~/a.pdf --file ~/b.xlsx --instruction "对比这两份"
 a2orca send --dry-run --text "x"                          # 只打印 argv 与正文，不落盘不发
 
+# 旗标值可以以 -- 开头（--总结、---divider、--notes.txt）；`--` 之后一律当原样正文
+a2orca send --text "---divider"
+a2orca send --instruction "--总结" --text "上面"
+a2orca send -- "-- 这段不会被当成旗标"
+
 a2orca target                  # 看当前目标 bot 与入口会话
 a2orca target 投研｜周会        # 换目标 bot
 a2orca queue                   # 看 outbox
@@ -72,8 +79,8 @@ a2orca ping                    # orca 命令与运行时是否可达
 
 - `Enter`：发到该 bot 的入口会话
 - `⌘Enter`（Windows 是 `Ctrl+Enter`）：新会话
-- 失败时面板不关、草稿不清空，红字显示桥返回的错误
-- 桥已把消息写进 outbox（可重试）时，提示「已入队，稍后自动重试」并收起
+- 失败时面板不关、草稿不清空，红字显示桥返回的错误；发送中滚动页面或点外面不会关面板
+- 桥已把消息写进 outbox（可重试）时，提示「已入队，运行 a2orca retry 重发」并收起
 
 bot 下拉来自桥的 `bots` 请求（`orca bot list`）。本机实测 `orca bot list` 会卡住不返回，所以桥带 8 秒硬超时，拉不到就退回 `~/.orca/bots/<目录>/bot.json` 的元数据；下拉里会列出全部 bot，当前目标默认选中。也可以先用 `a2orca target <名>` 定死。
 
@@ -116,7 +123,7 @@ URL：<有才写>
 
 `entryChats` 删掉某个 bot 的条目 = 下次重新建入口会话。
 
-`outbox/` 每条一个 JSON：`pending` → `sent` / `failed`。发送前先落盘，成功静默、`failed` 带 stderr 摘要，`a2orca retry` 就地重发。测试或临时运行可用 `A2ORCA_HOME` 指到别的目录。
+`outbox/` 每条一个 JSON：`pending` → `sent` / `failed`。发送前先落盘（临时文件 + rename 原子写），成功静默、`failed` 带 stderr 摘要，`a2orca retry` 就地重发。找不到 `orca` 命令时也会先落一条 `failed`，内容不会凭空消失。测试或临时运行可用 `A2ORCA_HOME` 指到别的目录。
 
 ## 排障
 

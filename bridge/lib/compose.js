@@ -24,7 +24,11 @@ function truncate(text, max = MAX_SELECTION) {
   const s = String(text == null ? "" : text);
   const originalLength = s.length;
   if (originalLength <= max) return { text: s, truncated: false, originalLength };
-  return { text: s.slice(0, max), truncated: true, originalLength };
+  // 截断点不能劈开代理对（emoji 占两个码元），否则下游 UTF-8 序列化会出现孤立代理项。
+  let end = max;
+  const lastCode = s.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) end -= 1;
+  return { text: s.slice(0, end), truncated: true, originalLength };
 }
 
 function fileList(files) {

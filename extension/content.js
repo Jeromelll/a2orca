@@ -157,6 +157,8 @@
       chrome.storage.sync.set({ bot: currentBot });
     });
     ta.addEventListener("keydown", (e) => {
+      // 中文输入法选词时按回车是确认拼音，不是发送。
+      if (e.isComposing || e.keyCode === 229) return;
       const intent = core.enterIntent({
         key: e.key,
         shiftKey: e.shiftKey,
@@ -283,11 +285,12 @@
   }
 
   // 失败收起时不清草稿：只有成功 / 已入队才真正关掉面板。
+  // 发送中（ui.disabled）状态机直接拒绝 close：滚动、点外面、Esc、取消都不清草稿。
   function hidePanel() {
-    isOpen = false;
     ui = core.step(ui, { type: "close" }).state;
-    if (panel) panel.hidden = true;
-    if (ta) ta.value = "";
+    isOpen = ui.open;
+    if (panel) panel.hidden = !ui.open;
+    if (!ui.open && ta) ta.value = "";
     render();
   }
 
@@ -326,8 +329,13 @@
       for (const effect of next.effects) {
         if (effect.type === "toast") showToast(effect.text, effect.kind);
       }
-      if (!ui.open) hidePanel();
-      else render();
+      if (!ui.open) {
+        hidePanel();
+      } else {
+        render();
+        // 失败弹回时把草稿回填进输入框：状态机一直保留着 ui.draft。
+        if (ta) ta.value = ui.draft;
+      }
     });
   }
 
