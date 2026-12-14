@@ -78,8 +78,59 @@ enum BotCatalog {
         return bot
     }
 
-    /// 原子写回 config.json 的 `targetBot` 字段，完整保留 `entryChats`、`defaultInstruction` 等已有字段。
-    /// 先写同目录临时文件再 `replaceItemAt`（不存在时 `moveItem`），绝不写半截 JSON。
+    /// 与 `bridge/lib/config.js` 完全一致的目录锁路径（`config.json.lock`）。
+    static func configLockPath(for configURL: URL) -> URL {
+        URL(fileURLWithPath: configURL.path + ".lock")
+    }
+
+    /// 原子目录锁（与 `bridge/lib/config.js` 的 `acquireDirLock` 协议一致），防止与 bridge 并发写丢 `entryChats`。
+    private static func withConfigLock<T>(
+        for configURL: URL,
+        waitTimeout: TimeInterval = 5.0,
+        staleThreshold: TimeInterval = 120.0,
+        body: () throws -> T
+    ) throws -> T {
+        let lockURL = configLockPath(for: configURL)
+        let fm = FileManager.default
+        try fm.createDirectory(at: lockURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+        let deadline = Date().addingTimeInterval(waitTimeout)
+        var acquired = false
+        while !acquired {
+            if mkdir(lockURL.path, 0o700) == 0 {
+                acquired = true
+                break
+            }
+            let err = errno
+            if err != EEXIST {
+                throw NSError(
+                    domain: NSPOSIXErrorDomain,
+                    code: Int(err),
+                    userInfo: [NSLocalizedDescriptionKey: "创建配置锁失败：\(String(cString: strerror(err)))"]
+                )
+            }
+            if let attrs = try? fm.attributesOfItem(atPath: lockURL.path),
+               let mtime = attrs[.modificationDate] as? Date,
+               Date().timeIntervalSince(mtime) > staleThreshold {
+                try? fm.removeItem(at: lockURL)
+                continue
+            }
+            if Date() >= deadline {
+                throw NSError(
+                    domain: "com.onorca.entry.config",
+                    code: 2,
+                    userInfo: [NSLocalizedDescriptionKey: "等待配置锁超时（\(lockURL.lastPathComponent)）"]
+                )
+            }
+            usleep(15_000)
+        }
+        defer { try? fm.removeItem(at: lockURL) }
+        return try body()
+    }
+
+    /// 原子写回 config.json 的 `targetBot` 字段，持与 bridge 相同的 `config.json.lock` 目录锁，
+    /// 完整保留 `entryChats`、`defaultInstruction` 等已有字段。
+    /// 若 `config.json` 已存在但读取/解析失败或顶层非字典，绝不覆盖，直接抛错保留原文件。
     static func saveConfiguredTargetBot(
         _ bot: String,
         configURL: URL? = nil,
@@ -98,37 +149,65 @@ enum BotCatalog {
         let fm = FileManager.default
         try fm.createDirectory(at: directory, withIntermediateDirectories: true)
 
-        var payload: [String: Any]
-        if let existingData = try? Data(contentsOf: targetURL),
-           let existingObj = try? JSONSerialization.jsonObject(with: existingData) as? [String: Any] {
-            payload = existingObj
-        } else {
-            payload = [
-                "entryChats": [String: String](),
-                "defaultInstruction": "请按上下文处理，必要时先问我。",
-            ]
-        }
-        payload["targetBot"] = trimmed
-
-        var serialized = try JSONSerialization.data(
-            withJSONObject: payload,
-            options: [.prettyPrinted, .sortedKeys]
-        )
-        serialized.append(0x0A)
-
-        let tempURL = directory.appendingPathComponent(
-            ".\(targetURL.lastPathComponent).\(ProcessInfo.processInfo.processIdentifier).\(UUID().uuidString).tmp"
-        )
-        do {
-            try serialized.write(to: tempURL, options: .atomic)
+        try withConfigLock(for: targetURL) {
+            var payload: [String: Any]
             if fm.fileExists(atPath: targetURL.path) {
-                _ = try fm.replaceItemAt(targetURL, withItemAt: tempURL)
+                let existingData: Data
+                do {
+                    existingData = try Data(contentsOf: targetURL)
+                } catch {
+                    throw NSError(
+                        domain: "com.onorca.entry.config",
+                        code: 3,
+                        userInfo: [NSLocalizedDescriptionKey: "读取已有 config.json 失败，已保留原文件：\(error.localizedDescription)"]
+                    )
+                }
+                let rawObj: Any
+                do {
+                    rawObj = try JSONSerialization.jsonObject(with: existingData)
+                } catch {
+                    throw NSError(
+                        domain: "com.onorca.entry.config",
+                        code: 4,
+                        userInfo: [NSLocalizedDescriptionKey: "config.json 内容损坏（不是合法 JSON），已保留原文件未覆盖"]
+                    )
+                }
+                guard let dict = rawObj as? [String: Any] else {
+                    throw NSError(
+                        domain: "com.onorca.entry.config",
+                        code: 5,
+                        userInfo: [NSLocalizedDescriptionKey: "config.json 顶层不是 JSON 对象，已保留原文件未覆盖"]
+                    )
+                }
+                payload = dict
             } else {
-                try fm.moveItem(at: tempURL, to: targetURL)
+                payload = [
+                    "entryChats": [String: String](),
+                    "defaultInstruction": "请按上下文处理，必要时先问我。",
+                ]
             }
-        } catch {
-            try? fm.removeItem(at: tempURL)
-            throw error
+            payload["targetBot"] = trimmed
+
+            var serialized = try JSONSerialization.data(
+                withJSONObject: payload,
+                options: [.prettyPrinted, .sortedKeys]
+            )
+            serialized.append(0x0A)
+
+            let tempURL = directory.appendingPathComponent(
+                ".\(targetURL.lastPathComponent).\(ProcessInfo.processInfo.processIdentifier).\(UUID().uuidString).tmp"
+            )
+            do {
+                try serialized.write(to: tempURL, options: .atomic)
+                if fm.fileExists(atPath: targetURL.path) {
+                    _ = try fm.replaceItemAt(targetURL, withItemAt: tempURL)
+                } else {
+                    try fm.moveItem(at: tempURL, to: targetURL)
+                }
+            } catch {
+                try? fm.removeItem(at: tempURL)
+                throw error
+            }
         }
     }
 }

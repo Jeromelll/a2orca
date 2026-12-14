@@ -127,9 +127,10 @@ enum SelfCheck {
             twoFiles.joined(separator: " ")
         )
         check(
-            "retry 参数拼装（全部重发与单条 ID 重发）",
+            "retry / target 参数拼装（全部重发、单条重发与切换默认 bot）",
             Bridge.retryArguments(entryId: nil) == ["retry"]
                 && Bridge.retryArguments(entryId: "entry-123") == ["retry", "entry-123"]
+                && Bridge.targetArguments(bot: "开发") == ["target", "开发"]
         )
 
         // GUI 启动（Finder / Launchpad / 登录项）只拿到 PATH=/usr/bin:/bin:/usr/sbin:/sbin，
@@ -287,6 +288,15 @@ enum SelfCheck {
             "HistoryStore 来源与摘要提取纯逻辑",
             HistoryStore.extractSource(from: "来源：Safari\n\n指令：帮我总结") == "Safari"
                 && HistoryStore.extractSummary(subject: "", body: "来源：Safari\n\n指令：帮我总结", fallback: "id") == "帮我总结"
+        )
+        var selfCheckTracker = ExternalAppTracker<String>(isSelf: { $0 == "A2Orca" })
+        selfCheckTracker.recordActivated("Safari")
+        selfCheckTracker.recordActivated("A2Orca")
+        check(
+            "单实例策略与 ExternalAppTracker 外部焦点还原纯逻辑",
+            SingleInstancePolicy.decide(hasOtherRunningInstance: true, launchInBackground: true) == .exitSilently
+                && SingleInstancePolicy.decide(hasOtherRunningInstance: true, launchInBackground: false) == .notifyExistingAndExit
+                && selfCheckTracker.resolveTargetApp(frontmost: "A2Orca") == "Safari"
         )
         print("")
 

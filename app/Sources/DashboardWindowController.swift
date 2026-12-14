@@ -39,6 +39,7 @@ enum StatusItemVisibility {
 /// A2Orca 2.2.0 控制台主窗口：统一承载运行状态、系统权限、常规设置与历史运行记录台账。
 /// 关闭窗口（红叉 / ⌘W）仅隐藏不退出进程；依赖全部可注入，支持 `.prohibited` 离屏测试。
 final class DashboardWindowController: NSWindowController, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate {
+    typealias SaveTargetBotHandler = (_ bot: String, _ completion: @escaping (Result<Void, Error>) -> Void) -> Void
     typealias RetryHandler = (_ entryId: String?, _ completion: @escaping (SendOutcome) -> Void) -> Void
 
     var onTryDispatch: (() -> Void)?
@@ -55,7 +56,9 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
     private let botsProvider: () -> [BotInfo]
     private let accessibilityProvider: () -> Bool
     private let screenCaptureProvider: () -> Bool
+    private let saveTargetBotHandler: SaveTargetBotHandler
     private let retryHandler: RetryHandler
+    private let historyLoadQueue: DispatchQueue?
 
     // 顶部常驻状态条
     private let statusDot = NSTextField(labelWithString: "●")
@@ -74,7 +77,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
 
     private let botPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let enterModeControl = NSSegmentedControl(
-        labels: ["新建独立会话（默认）", "复用固定入口会话"],
+        labels: ["新建独立会话", "复用固定入口会话"],
         trackingMode: .selectOne,
         target: nil,
         action: nil
@@ -83,9 +86,12 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
     private let launchSwitch = NSSwitch()
     private let settingsFeedbackLabel = NSTextField(labelWithString: "")
     private var bots: [BotInfo] = []
+    private var lastSavedBot: String?
+    private var botSaveGeneration: UInt64 = 0
 
     // 标签页 2：历史记录
     private let historyStatsLabel = NSTextField(labelWithString: "")
+    private let historyFeedbackLabel = NSTextField(wrappingLabelWithString: "")
     private let refreshHistoryButton = NSButton(title: "刷新", target: nil, action: nil)
     private let retryAllButton = NSButton(title: "重发全部失败", target: nil, action: nil)
     private let revealOutboxButton = NSButton(title: "在访达中显示台账", target: nil, action: nil)
@@ -95,6 +101,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
     private let detailTextView = NSTextView()
     private var historyEntries: [HistoryEntry] = []
     private var historyStats = HistoryStats(total: 0, sent: 0, failed: 0, pending: 0)
+    private var historyLoadGeneration: UInt64 = 0
     private var retrying = false
 
     private var reason: OnboardingReason = .firstRun
@@ -102,8 +109,14 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
     // MARK: 测试检查点
     var selectedTabIndex: Int { tabControl.selectedSegment }
     var testStatusBannerText: String { statusLineLabel.stringValue }
+    var testEnterModeLabels: [String] {
+        (0..<enterModeControl.segmentCount).map { enterModeControl.label(forSegment: $0) ?? "" }
+    }
+    var testSelectedBotTitle: String { botPopup.titleOfSelectedItem ?? "" }
+    var testSettingsFeedbackText: String { settingsFeedbackLabel.stringValue }
     var testHistoryRowCount: Int { historyEntries.count }
     var testHistoryStatsText: String { historyStatsLabel.stringValue }
+    var testHistoryFeedbackText: String { historyFeedbackLabel.stringValue }
     var testHistoryDetailText: String { detailTextView.string }
     var testRetrySelectedButton: NSButton { retrySelectedButton }
     var testRetryAllButton: NSButton { retryAllButton }
@@ -115,7 +128,9 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
         botsProvider: @escaping () -> [BotInfo] = { BotCatalog.load() },
         accessibilityProvider: @escaping () -> Bool = { Permissions.accessibilityTrusted },
         screenCaptureProvider: @escaping () -> Bool = { Permissions.screenCaptureGranted },
-        retryHandler: RetryHandler? = nil
+        saveTargetBotHandler: SaveTargetBotHandler? = nil,
+        retryHandler: RetryHandler? = nil,
+        historyLoadQueue: DispatchQueue? = DispatchQueue.global(qos: .userInitiated)
     ) {
         self.historyStore = historyStore
         self.launchAgentManager = launchAgentManager
@@ -123,6 +138,37 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
         self.botsProvider = botsProvider
         self.accessibilityProvider = accessibilityProvider
         self.screenCaptureProvider = screenCaptureProvider
+        self.historyLoadQueue = historyLoadQueue
+        self.saveTargetBotHandler = saveTargetBotHandler ?? { bot, completion in
+            if let configURL {
+                DispatchQueue.global(qos: .userInitiated).async {
+                    do {
+                        try BotCatalog.saveConfiguredTargetBot(bot, configURL: configURL)
+                        DispatchQueue.main.async { completion(.success(())) }
+                    } catch {
+                        DispatchQueue.main.async { completion(.failure(error)) }
+                    }
+                }
+            } else {
+                // 生产路径统一走 `a2orca target <bot>`，与 bridge 共用单一带锁 `config.json` 写口，
+                // 彻底避免 App 与 bridge 并发写丢 `entryChats`。
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let outcome = Bridge.setTargetBot(bot)
+                    DispatchQueue.main.async {
+                        if outcome.code == 0 {
+                            completion(.success(()))
+                        } else {
+                            let err = NSError(
+                                domain: "com.onorca.entry.bridge",
+                                code: Int(outcome.code),
+                                userInfo: [NSLocalizedDescriptionKey: outcome.message]
+                            )
+                            completion(.failure(err))
+                        }
+                    }
+                }
+            }
+        }
         self.retryHandler = retryHandler ?? { entryId, completion in
             DispatchQueue.global(qos: .userInitiated).async {
                 let outcome = Bridge.retry(entryId: entryId)
@@ -464,6 +510,13 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
         toolbar.alignment = .centerY
         toolbar.spacing = 8
 
+        historyFeedbackLabel.font = NSFont.systemFont(ofSize: 11)
+        historyFeedbackLabel.textColor = .systemRed
+        historyFeedbackLabel.maximumNumberOfLines = 2
+        historyFeedbackLabel.lineBreakMode = .byWordWrapping
+        historyFeedbackLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        historyFeedbackLabel.isHidden = true
+
         // 历史列表表格
         let colStatus = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("status"))
         colStatus.title = "状态"
@@ -539,6 +592,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
         detailScroll.heightAnchor.constraint(equalToConstant: 145).isActive = true
 
         root.addArrangedSubview(toolbar)
+        root.addArrangedSubview(historyFeedbackLabel)
         root.addArrangedSubview(tableScroll)
         root.addArrangedSubview(detailHeader)
         root.addArrangedSubview(detailScroll)
@@ -551,6 +605,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
             root.topAnchor.constraint(equalTo: wrapper.topAnchor, constant: 4),
             root.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor),
             toolbar.widthAnchor.constraint(equalTo: root.widthAnchor),
+            historyFeedbackLabel.widthAnchor.constraint(equalTo: root.widthAnchor),
             tableScroll.widthAnchor.constraint(equalTo: root.widthAnchor),
             detailHeader.widthAnchor.constraint(equalTo: root.widthAnchor),
             detailScroll.widthAnchor.constraint(equalTo: root.widthAnchor),
@@ -631,8 +686,12 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
         let selected = Settings.initialBot(bots: bots, configured: configured)
         if botPopup.itemTitles.contains(selected) {
             botPopup.selectItem(withTitle: selected)
+            lastSavedBot = selected
         } else if !names.isEmpty {
             botPopup.selectItem(at: 0)
+            lastSavedBot = botPopup.titleOfSelectedItem
+        } else {
+            lastSavedBot = nil
         }
         botPopup.isEnabled = !bots.isEmpty
 
@@ -641,12 +700,37 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
         launchSwitch.state = launchAgentManager.isEnabled ? .on : .off
     }
 
-    func refreshHistory() {
+    func refreshHistory(completion: (() -> Void)? = nil) {
+        historyLoadGeneration &+= 1
+        let gen = historyLoadGeneration
+        let store = historyStore
+        let execute = { [weak self] in
+            let loaded = store.loadRecent(limit: 100)
+            let apply = { [weak self] in
+                guard let self, self.historyLoadGeneration == gen else { return }
+                self.applyHistoryResult(loaded)
+                completion?()
+            }
+            if Thread.isMainThread {
+                apply()
+            } else {
+                DispatchQueue.main.async(execute: apply)
+            }
+        }
+        if let queue = historyLoadQueue {
+            queue.async(execute: execute)
+        } else {
+            execute()
+        }
+    }
+
+    private func applyHistoryResult(_ loaded: HistoryLoadResult) {
         let previousSelectedId = selectedHistoryEntry()?.id
-        let loaded = historyStore.load(limit: 100)
         historyEntries = loaded.entries
         historyStats = loaded.stats
-        historyStatsLabel.stringValue = historyStats.summaryText
+        if !retrying {
+            historyStatsLabel.stringValue = historyStats.summaryText
+        }
         retryAllButton.isEnabled = historyStats.failed > 0 && !retrying
         historyTableView.reloadData()
 
@@ -680,13 +764,25 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
             selectTab(tab)
         }
         guard NSApp.activationPolicy() != .prohibited else { return }
-        NSApp.activate(ignoringOtherApps: true)
+        AppActivation.activateCurrentApp()
+        if window?.isMiniaturized == true {
+            window?.deminiaturize(nil)
+        }
         if window?.isVisible != true {
             window?.center()
         }
         window?.makeKeyAndOrderFront(nil)
         window?.orderFrontRegardless()
         NSLog("A2Orca dashboard window shown reason=%@", reason.rawValue)
+    }
+
+    /// 在弹出浮动面板或框选遮罩前调用：若控制台当前可见则先 `orderOut` 隐藏，
+    /// 避免 Dock 模式下激活本 App 时把后台控制台大窗口带到前景遮挡用户当前应用。
+    @discardableResult
+    func hideForTransientOverlay() -> Bool {
+        TransientOverlayPolicy.hideDashboardIfVisible(isVisible: window?.isVisible == true) {
+            self.window?.orderOut(nil)
+        }
     }
 
     /// 仅供离屏测试使用：不激活 App、不上屏、不调 orderFront。
@@ -696,13 +792,15 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
-        refreshAll()
+        refreshStatusAndPermissions()
+        refreshSettingsControls()
         onRefresh?()
     }
 
+    /// App 激活时仅刷新运行状态与权限，不触发全量历史解析。
     @objc private func appDidBecomeActive() {
         guard window?.isVisible == true else { return }
-        refreshAll()
+        refreshStatusAndPermissions()
         onRefresh?()
     }
 
@@ -750,12 +848,33 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
         guard let title = botPopup.titleOfSelectedItem,
               bots.contains(where: { $0.name == title })
         else { return }
-        do {
-            try BotCatalog.saveConfiguredTargetBot(title, configURL: configURL)
-            Settings.defaultBot = title
-            showSettingsFeedback("已将默认目标 Bot 更新为「\(title)」并同步写入 config.json。", isError: false)
-        } catch {
-            showSettingsFeedback("保存默认 Bot 失败：\(error.localizedDescription)", isError: true)
+        let previousBot = lastSavedBot
+        botSaveGeneration &+= 1
+        let gen = botSaveGeneration
+        botPopup.isEnabled = false
+        showSettingsFeedback("正在保存默认目标 Bot「\(title)」…", isError: false)
+
+        saveTargetBotHandler(title) { [weak self] result in
+            let apply = {
+                guard let self, self.botSaveGeneration == gen else { return }
+                self.botPopup.isEnabled = !self.bots.isEmpty
+                switch result {
+                case .success:
+                    self.lastSavedBot = title
+                    Settings.defaultBot = title
+                    self.showSettingsFeedback("已将默认目标 Bot 更新为「\(title)」并同步写入 config.json。", isError: false)
+                case .failure(let error):
+                    if let previousBot, self.botPopup.itemTitles.contains(previousBot) {
+                        self.botPopup.selectItem(withTitle: previousBot)
+                    }
+                    self.showSettingsFeedback("保存默认 Bot 失败：\(error.localizedDescription)", isError: true)
+                }
+            }
+            if Thread.isMainThread {
+                apply()
+            } else {
+                DispatchQueue.main.async(execute: apply)
+            }
         }
     }
 
@@ -826,12 +945,28 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
         retrying = true
         retryAllButton.isEnabled = false
         retrySelectedButton.isEnabled = false
+        historyFeedbackLabel.stringValue = ""
+        historyFeedbackLabel.isHidden = true
         historyStatsLabel.stringValue = entryId == nil ? "正在重发全部失败条目…" : "正在重发选中条目…"
 
-        retryHandler(entryId) { [weak self] _ in
+        retryHandler(entryId) { [weak self] outcome in
             let finishOnMain = {
                 guard let self else { return }
                 self.retrying = false
+                if outcome.timedOut {
+                    self.historyFeedbackLabel.stringValue = "重发超时：\(outcome.message)"
+                    self.historyFeedbackLabel.textColor = .systemOrange
+                    self.historyFeedbackLabel.isHidden = false
+                } else if outcome.code != 0 {
+                    let detail = outcome.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let reason = detail.isEmpty ? outcome.message : detail
+                    self.historyFeedbackLabel.stringValue = "重发失败（部分或全部未送出）：\(reason)"
+                    self.historyFeedbackLabel.textColor = .systemRed
+                    self.historyFeedbackLabel.isHidden = false
+                } else {
+                    self.historyFeedbackLabel.stringValue = ""
+                    self.historyFeedbackLabel.isHidden = true
+                }
                 self.refreshHistory()
             }
             if Thread.isMainThread {

@@ -10,7 +10,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
     private var lastSuccessAt: Date?
     private var dashboard: DashboardWindowController?
     private var showObserver: NSObjectProtocol?
+    private var workspaceActivationObserver: NSObjectProtocol?
     private var optionMonitor: OptionDoubleTapMonitor?
+    /// 持续追踪最近激活的非本 App 外部前台应用，供控制台内「试着派活 / 框选截图」关闭后还原焦点。
+    private lazy var externalAppTracker: ExternalAppTracker<NSRunningApplication> = ExternalAppTracker { [weak self] app in
+        self?.isSelfApplication(app) ?? false
+    }
     /// 后台读选区与「双击 ⌥ 一键通吃」编排器（含 SelectionReadGate 超时看门狗，防 reading 状态卡死）。
     private lazy var triggerCoordinator: TextTriggerCoordinator = makeTriggerCoordinator()
     /// 正在后台跑 screencapture 期间阻止重入。
@@ -21,6 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
     private let launchInBackground: Bool
 
     private var pendingSourceApp: NSRunningApplication?
+    private var pendingRestoreApp: NSRunningApplication?
     private var pendingMouseLocation: CGPoint?
 
     init(launchShowsDashboard: Bool, launchInBackground: Bool) {
@@ -38,6 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         setupStatusItem()
         // v2.1.0+ 改用双击 ⌥ 一键通吃，默认不再注册 ⌥⌘O / ⌥⇧⌘S 复杂 Carbon 热键。
         HotKeyCenter.shared.unregisterAll()
+        startExternalAppTracking()
         startOptionMonitor()
         observeShowRequests()
 
@@ -65,6 +72,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         if let showObserver {
             DistributedNotificationCenter.default().removeObserver(showObserver)
         }
+        if let workspaceActivationObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(workspaceActivationObserver)
+        }
     }
 
     /// 关闭控制台窗口（点红叉或按 ⌘W）仅隐藏窗口，绝不退出进程，后台继续监听双击 ⌥。
@@ -87,6 +97,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
     private func applyDockVisibilityPolicy(showInDock: Bool) {
         guard NSApp.activationPolicy() != .prohibited else { return }
         NSApp.setActivationPolicy(showInDock ? .regular : .accessory)
+    }
+
+    private func startExternalAppTracking() {
+        externalAppTracker.recordActivated(NSWorkspace.shared.frontmostApplication)
+        workspaceActivationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            self?.externalAppTracker.recordActivated(app)
+        }
     }
 
     private func startOptionMonitor() {
@@ -282,15 +304,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
             openPanel: { [weak self] text, notice, shouldRestoreFocus in
                 guard let self else { return }
                 let sourceApp = self.pendingSourceApp
+                let restoreTarget = self.pendingRestoreApp
                 let mouseLocation = self.pendingMouseLocation ?? NSEvent.mouseLocation
                 self.pendingSourceApp = nil
+                self.pendingRestoreApp = nil
                 self.pendingMouseLocation = nil
+                let effectiveRestore = restoreTarget ?? (shouldRestoreFocus ? self.externalRestoreApp(sourceApp) : nil)
                 self.presentPanel(
                     sourceApp: sourceApp,
                     text: text,
                     screenshot: nil,
                     notice: notice,
-                    restoreApp: shouldRestoreFocus ? self.externalRestoreApp(sourceApp) : nil,
+                    restoreApp: effectiveRestore,
                     near: mouseLocation,
                     allowBlockingAlerts: false
                 )
@@ -298,16 +323,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
             startScreenshot: { [weak self] notice in
                 guard let self else { return }
                 let sourceApp = self.pendingSourceApp
+                let restoreTarget = self.pendingRestoreApp
                 self.pendingSourceApp = nil
+                self.pendingRestoreApp = nil
                 self.pendingMouseLocation = nil
                 if let notice, !notice.isEmpty {
                     SystemNotifier.post(title: "A2Orca", message: notice)
                 }
                 // 由双击 ⌥ 无选字自动切入：刚确认无选字，不再重读 AX，零竞态秒开遮罩。
-                self.beginScreenshotCapture(sourceApp: sourceApp, skipAXSelection: true)
+                self.beginScreenshotCapture(
+                    sourceApp: sourceApp ?? restoreTarget,
+                    restoreApp: restoreTarget ?? self.externalRestoreApp(sourceApp),
+                    skipAXSelection: true
+                )
             },
             notify: { [weak self] title, message in
                 self?.pendingSourceApp = nil
+                self?.pendingRestoreApp = nil
                 self?.pendingMouseLocation = nil
                 SystemNotifier.post(title: title, message: message)
             }
@@ -316,19 +348,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
 
     private func triggerUnified(source: TextTriggerSource) {
         guard !isBlocked(), !triggerCoordinator.isReading else { return }
-        let sourceApp = NSWorkspace.shared.frontmostApplication
-        pendingSourceApp = sourceApp
+        let frontmost = NSWorkspace.shared.frontmostApplication
+        let resolvedExternal = externalAppTracker.resolveTargetApp(frontmost: frontmost)
+        pendingSourceApp = isSelfApplication(frontmost) ? nil : frontmost
+        pendingRestoreApp = resolvedExternal
         pendingMouseLocation = NSEvent.mouseLocation
         triggerCoordinator.trigger(
             source: source,
-            isFrontmostSelf: isSelfApplication(sourceApp),
-            sourcePID: sourceApp?.processIdentifier
+            isFrontmostSelf: isSelfApplication(frontmost),
+            sourcePID: frontmost?.processIdentifier
         )
     }
 
     private func triggerManualShot() {
         guard !isBlocked(), !triggerCoordinator.isReading else { return }
-        let sourceApp = NSWorkspace.shared.frontmostApplication
+        let frontmost = NSWorkspace.shared.frontmostApplication
+        let frontmostIsSelf = isSelfApplication(frontmost)
+        let resolvedExternal = externalAppTracker.resolveTargetApp(frontmost: frontmost)
 
         let granted = Permissions.requestScreenCaptureIfNeeded() && Permissions.screenCaptureGranted
         guard granted else {
@@ -339,12 +375,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
             return
         }
 
-        // 手动从菜单栏/控制台点「框选截图」：前台若是外部 App 则顺带后台短超时读 AX；若前台是本 App 自己则跳过避免误读自身。
-        beginScreenshotCapture(sourceApp: sourceApp, skipAXSelection: isSelfApplication(sourceApp))
+        // 手动从菜单栏/控制台点「框选截图」：前台若是本 App，则使用最近外部前台应用作为来源与焦点归还目标。
+        beginScreenshotCapture(
+            sourceApp: resolvedExternal,
+            restoreApp: resolvedExternal,
+            skipAXSelection: frontmostIsSelf
+        )
     }
 
-    private func beginScreenshotCapture(sourceApp: NSRunningApplication?, skipAXSelection: Bool) {
+    private func beginScreenshotCapture(
+        sourceApp: NSRunningApplication?,
+        restoreApp: NSRunningApplication?,
+        skipAXSelection: Bool
+    ) {
         guard !isBlocked() else { return }
+        // 先隐藏可能可见的控制台大窗口，防止后续激活把控制台拽到前景遮挡用户当前应用。
+        dashboard?.hideForTransientOverlay()
+
         let shotSelectionBox = LockedSelectionBox()
         let shotSelectionCancel = ReadCancellationToken()
 
@@ -367,7 +414,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
             guard let rect else {
                 // Esc 或选区太小：取消后台 AX 读取并把焦点还给来源 App。
                 shotSelectionCancel.cancel()
-                self.restoreFocus(self.externalRestoreApp(sourceApp))
+                self.restoreFocus(restoreApp ?? self.externalRestoreApp(sourceApp))
                 return
             }
             // 遮罩刚关掉；screencapture 也是外部进程，两样都别占主线程。
@@ -384,7 +431,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
                         text: selectionText,
                         screenshot: url,
                         notice: url == nil ? "截图失败：screencapture 没有出图。可以手输内容再发。" : nil,
-                        restoreApp: self.externalRestoreApp(sourceApp),
+                        restoreApp: restoreApp ?? self.externalRestoreApp(sourceApp),
                         near: NSEvent.mouseLocation,
                         allowBlockingAlerts: false
                     )
@@ -408,6 +455,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
             existing.close()
             composePanel = nil
         }
+        // Dock 模式下若控制台窗口仍处于可见状态（可能被其他 App 盖在下面），先 orderOut 隐藏，
+        // 避免激活本 App 弹浮动面板时把控制台大窗口一并拽到前景遮挡用户当前 App。
+        dashboard?.hideForTransientOverlay()
 
         let bots = BotCatalog.load()
         guard !bots.isEmpty else {
@@ -417,7 +467,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
                 let alert = NSAlert()
                 alert.messageText = "没找到任何 Orca bot"
                 alert.informativeText = detail
-                NSApp.activate(ignoringOtherApps: true)
+                AppActivation.activateCurrentApp()
                 alert.runModal()
             } else {
                 SystemNotifier.post(title: "没找到任何 Orca bot", message: detail)
@@ -456,7 +506,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         lastSuccessAt = Date()
         controller.close()
         if composePanel === controller { composePanel = nil }
-        dashboard?.refreshHistory()
+        // 历史刷新已在 controller.onSendFinished 统一触发一次，避免重复刷新。
         // 成功不弹通知；截图的临时文件留给 outbox 重发用，启动时按一天清理。
         restoreFocus(controller.restoreApp)
     }
@@ -514,15 +564,23 @@ if arguments.contains("--version") {
 
 // --show：已经在跑就把控制台窗口叫出来（跨进程通知），不然就带着窗口启动。
 // --background：后台静默常驻（app/install.sh 与开机 LaunchAgent 使用），不弹主窗口不抢焦点。
+// 单实例保护：防止 LaunchAgent 与手动运行同时拉起双进程。
 let showRequested = arguments.contains("--show")
 let backgroundRequested = arguments.contains("--background")
-if showRequested {
-    // 用运行时的 bundle id：测试用的临时包（改了 bundle id）也能自己找到自己。
-    let ownBundleID = Bundle.main.bundleIdentifier ?? AppInfo.bundleIdentifier
-    let others = NSRunningApplication
-        .runningApplications(withBundleIdentifier: ownBundleID)
-        .filter { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
-    if let running = others.first {
+let ownBundleID = Bundle.main.bundleIdentifier ?? AppInfo.bundleIdentifier
+let otherRunningInstances = NSRunningApplication
+    .runningApplications(withBundleIdentifier: ownBundleID)
+    .filter { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
+switch SingleInstancePolicy.decide(
+    hasOtherRunningInstance: !otherRunningInstances.isEmpty,
+    launchInBackground: backgroundRequested && !showRequested
+) {
+case .continueLaunch:
+    break
+case .exitSilently:
+    exit(0)
+case .notifyExistingAndExit:
+    if let running = otherRunningInstances.first {
         DistributedNotificationCenter.default().postNotificationName(
             Notification.Name(A2OrcaNotification.show),
             object: nil,
@@ -530,8 +588,8 @@ if showRequested {
             deliverImmediately: true
         )
         print("已通知运行中的 A2Orca（pid \(running.processIdentifier)）把控制台窗口叫出来")
-        exit(0)
     }
+    exit(0)
 }
 
 let application = NSApplication.shared

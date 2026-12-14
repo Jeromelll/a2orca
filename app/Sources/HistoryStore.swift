@@ -93,10 +93,12 @@ struct HistoryStats: Equatable {
 struct HistoryLoadResult: Equatable {
     let entries: [HistoryEntry]
     let stats: HistoryStats
+    /// 本次实际读取检查的文件数（用于验证按文件名先截断，不扫描全部陈旧文件）。
+    let inspectedFiles: Int
 }
 
 /// 只读扫描 `~/Library/Application Support/a2orca/outbox/*.json` 的历史台账模块。
-/// 支持依赖注入目录，坏 JSON / 缺字段 / 空目录均容错不崩溃。
+/// 支持依赖注入目录，按文件名倒序先截断再解析，坏 JSON / 缺字段 / 空目录均容错不崩溃。
 struct HistoryStore {
     let directory: URL
 
@@ -105,6 +107,12 @@ struct HistoryStore {
     }
 
     func load(limit: Int = 100) -> HistoryLoadResult {
+        loadRecent(limit: limit)
+    }
+
+    /// 先按文件名（含 ISO 时间戳前缀）倒序排列，再逐个解析，达到 `limit` 条即停；
+    /// 遇到坏 JSON 跳过并继续向后补齐（设上限缓冲防止海量坏文件阻塞）。
+    func loadRecent(limit: Int = 100) -> HistoryLoadResult {
         let fm = FileManager.default
         guard let urls = try? fm.contentsOfDirectory(
             at: directory,
@@ -113,12 +121,25 @@ struct HistoryStore {
         ) else {
             return HistoryLoadResult(
                 entries: [],
-                stats: HistoryStats(total: 0, sent: 0, failed: 0, pending: 0)
+                stats: HistoryStats(total: 0, sent: 0, failed: 0, pending: 0),
+                inspectedFiles: 0
             )
         }
 
+        let sortedJSONs = urls
+            .filter { $0.pathExtension.lowercased() == "json" }
+            .sorted { $0.lastPathComponent > $1.lastPathComponent }
+
+        let targetCount = limit > 0 ? limit : Int.max
+        let maxInspect = limit > 0 ? (limit + 25) : Int.max
+
         var parsed: [HistoryEntry] = []
-        for url in urls where url.pathExtension.lowercased() == "json" {
+        var inspected = 0
+        for url in sortedJSONs {
+            if parsed.count >= targetCount || inspected >= maxInspect {
+                break
+            }
+            inspected += 1
             guard let entry = Self.parseFile(at: url) else { continue }
             parsed.append(entry)
         }
@@ -130,11 +151,10 @@ struct HistoryStore {
             return lhs.id > rhs.id
         }
 
-        let capped = limit > 0 ? Array(parsed.prefix(limit)) : parsed
         var sent = 0
         var failed = 0
         var pending = 0
-        for item in capped {
+        for item in parsed {
             switch item.status {
             case .sent:
                 sent += 1
@@ -147,8 +167,9 @@ struct HistoryStore {
             }
         }
         return HistoryLoadResult(
-            entries: capped,
-            stats: HistoryStats(total: capped.count, sent: sent, failed: failed, pending: pending)
+            entries: parsed,
+            stats: HistoryStats(total: parsed.count, sent: sent, failed: failed, pending: pending),
+            inspectedFiles: inspected
         )
     }
 

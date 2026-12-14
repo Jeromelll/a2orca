@@ -406,11 +406,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         let origin = ScreenGeometry.panelOrigin(near: point, panelSize: size, visibleFrame: visible)
         panel.setFrameOrigin(origin)
 
-        if NSApp.activationPolicy() != .prohibited {
-            // 仅激活本进程而不携带 .activateAllWindows，避免 Dock 模式下把后台打开的控制台大窗口
-            // 一并拽到前景遮挡用户当前正在使用的 App。
-            NSRunningApplication.current.activate(options: [.activateIgnoringOtherApps])
-        }
+        AppActivation.activateCurrentApp()
         panel.makeKeyAndOrderFront(nil)
         panel.orderFrontRegardless()
         panel.makeFirstResponder(instructionTextView)

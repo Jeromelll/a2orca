@@ -1398,9 +1398,29 @@ do {
     }
     let limited = store.load(limit: 2)
     check("HistoryStore 支持 limit 截断取最新 N 条", limited.entries.count == 2 && limited.entries[0].id == "20261214T090000000Z-bbb222")
+
+    // 文件名先截断：造 15 个合法文件，loadRecent(limit: 4) 只解析最新 4 个，不扫描老文件
+    let manyDir = v22TmpDir.appendingPathComponent("many-outbox")
+    try? fm.createDirectory(at: manyDir, withIntermediateDirectories: true)
+    for i in 1...15 {
+        let sec = String(format: "%02d", i)
+        let id = "20261214T1000\(sec)000Z-f\(sec)"
+        let json = """
+        {"id":"\(id)","status":"sent","createdAt":"2026-12-14T10:00:\(sec).000Z","updatedAt":"2026-12-14T10:00:\(sec).000Z","attempts":1,"bot":"主","subject":"条目 \(i)","body":"来源：Safari\\n\\n指令：测试 \(i)","chatMode":"new"}
+        """
+        try? json.write(to: manyDir.appendingPathComponent("\(id).json"), atomically: true, encoding: .utf8)
+    }
+    let recent4 = HistoryStore(directory: manyDir).loadRecent(limit: 4)
+    check(
+        "HistoryStore.loadRecent 按文件名先截断：15 个文件取前 4 条仅检查 4 个文件",
+        recent4.entries.count == 4
+            && recent4.inspectedFiles == 4
+            && recent4.entries.first?.subject == "条目 15",
+        "count=\(recent4.entries.count) inspected=\(recent4.inspectedFiles) first=\(recent4.entries.first?.subject ?? "nil")"
+    )
 }
 
-// 5.2 BotCatalog 原子写回 config.json（保留已有 entryChats / defaultInstruction / 自定义字段）
+// 5.2 BotCatalog 原子写回 config.json（保留已有 entryChats / 坏 JSON 绝不覆盖 / 与 bridge 共用锁文件协议）
 do {
     let cfgURL = v22TmpDir.appendingPathComponent("config/config.json")
     let initialObj: [String: Any] = [
@@ -1423,6 +1443,8 @@ do {
     }
     check("BotCatalog.saveConfiguredTargetBot 原子写回成功", saveOK)
     check("BotCatalog.configuredTargetBot 读出新 targetBot=开发", BotCatalog.configuredTargetBot(configURL: cfgURL) == "开发")
+    check("BotCatalog.saveConfiguredTargetBot 写完后锁目录已释放",
+          !fm.fileExists(atPath: cfgURL.path + ".lock"))
 
     if let data = try? Data(contentsOf: cfgURL),
        let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
@@ -1440,6 +1462,43 @@ do {
     }
     let leftoverTmps = (try? fm.contentsOfDirectory(atPath: cfgURL.deletingLastPathComponent().path))?.filter { $0.hasSuffix(".tmp") } ?? []
     check("BotCatalog.saveConfiguredTargetBot 不残留 .tmp 临时文件", leftoverTmps.isEmpty, "tmps=\(leftoverTmps)")
+
+    // 坏 JSON 保护：存在但损坏的 config.json 绝不覆盖丢 entryChats，必须抛错且原字节一字不变
+    let brokenCfgURL = v22TmpDir.appendingPathComponent("broken-cfg/config.json")
+    try? fm.createDirectory(at: brokenCfgURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let brokenBytes = Data("{\"targetBot\":\"主\",\"entryChats\":{\"主\":\"keep-this\"},\"broken\":".utf8)
+    try? brokenBytes.write(to: brokenCfgURL)
+    var threwOnBroken = false
+    do {
+        try BotCatalog.saveConfiguredTargetBot("开发", configURL: brokenCfgURL)
+    } catch {
+        threwOnBroken = true
+    }
+    let afterBrokenBytes = try? Data(contentsOf: brokenCfgURL)
+    check(
+        "BotCatalog.saveConfiguredTargetBot 遇到损坏 JSON 直接抛错且原文件字节一字未动",
+        threwOnBroken && afterBrokenBytes == brokenBytes,
+        "threw=\(threwOnBroken) unchanged=\(afterBrokenBytes == brokenBytes)"
+    )
+
+    // 顶层非字典 JSON（如数组 []）同样拒绝覆盖
+    let arrayCfgURL = v22TmpDir.appendingPathComponent("array-cfg/config.json")
+    try? fm.createDirectory(at: arrayCfgURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let arrayBytes = Data("[1,2,3]".utf8)
+    try? arrayBytes.write(to: arrayCfgURL)
+    var threwOnArray = false
+    do {
+        try BotCatalog.saveConfiguredTargetBot("开发", configURL: arrayCfgURL)
+    } catch {
+        threwOnArray = true
+    }
+    check(
+        "BotCatalog.saveConfiguredTargetBot 遇到非字典顶层 JSON 拒绝覆盖且保留原文件",
+        threwOnArray && (try? Data(contentsOf: arrayCfgURL)) == arrayBytes
+    )
+
+    // Bridge.targetArguments 参数拼装
+    check("Bridge.targetArguments 拼装 target <bot>", Bridge.targetArguments(bot: "开发") == ["target", "开发"])
 
     // 不存在时自动创建
     let freshCfgURL = v22TmpDir.appendingPathComponent("fresh-cfg/config.json")
@@ -1573,6 +1632,9 @@ do {
 
     var dockCallbacks: [Bool] = []
     var retriedIds: [String?] = []
+    var savedTargetBots: [String] = []
+    var failNextTargetSave = false
+    var nextRetryOutcome = SendOutcome(code: 0, stderr: "", stdout: "ok", timedOut: false)
     let fakeBots = [
         BotInfo(name: "主", directory: dashDir.appendingPathComponent("b1")),
         BotInfo(name: "开发", directory: dashDir.appendingPathComponent("b2")),
@@ -1584,10 +1646,24 @@ do {
         botsProvider: { fakeBots },
         accessibilityProvider: { true },
         screenCaptureProvider: { true },
+        saveTargetBotHandler: { bot, completion in
+            if failNextTargetSave {
+                completion(.failure(NSError(domain: "test", code: 2, userInfo: [NSLocalizedDescriptionKey: "模拟 bridge 失败"])))
+                return
+            }
+            do {
+                try BotCatalog.saveConfiguredTargetBot(bot, configURL: dashCfg)
+                savedTargetBots.append(bot)
+                completion(.success(()))
+            } catch {
+                completion(.failure(error))
+            }
+        },
         retryHandler: { entryId, completion in
             retriedIds.append(entryId)
-            completion(SendOutcome(code: 0, stderr: "", stdout: "ok", timedOut: false))
-        }
+            completion(nextRetryOutcome)
+        },
+        historyLoadQueue: nil
     )
     dashboard.onDockVisibilityChanged = { visible in dockCallbacks.append(visible) }
     dashboard.prepareOffscreenForTesting()
@@ -1598,6 +1674,11 @@ do {
             && dashboard.window?.minSize == NSSize(width: 600, height: 460))
     check("Dashboard 顶部状态条在辅助功能已授时显示运行中与双击 ⌥ 激活",
           dashboard.testStatusBannerText.contains("运行中") && dashboard.testStatusBannerText.contains("双击 ⌥"))
+    check(
+        "Dashboard 默认 Enter 投递分段标签不含写死的（默认）",
+        dashboard.testEnterModeLabels == ["新建独立会话", "复用固定入口会话"],
+        "labels=\(dashboard.testEnterModeLabels)"
+    )
 
     // 切到历史记录标签页并校验列表与详情
     dashboard.selectTab(1)
@@ -1608,7 +1689,7 @@ do {
     check("Dashboard 首行（最新失败记录）详情包含错误原因与正文",
           dashboard.testHistoryDetailText.contains("timeout") && dashboard.testHistoryDetailText.contains("查日志"))
 
-    // 触发单条重发与全部重发
+    // 触发单条重发与全部重发（成功路径）
     dashboard.testRetrySelectedButton.performClick(nil)
     dashboard.testRetryAllButton.performClick(nil)
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
@@ -1616,13 +1697,29 @@ do {
           retriedIds.count == 2 && retriedIds[0] == "20261214T100500000Z-f1" && retriedIds[1] == nil,
           "retried=\(retriedIds)")
 
+    // 重发失败可见反馈（绝不静默吞错）
+    nextRetryOutcome = SendOutcome(code: 2, stderr: "orca 未运行", stdout: "", timedOut: false)
+    dashboard.testRetryAllButton.performClick(nil)
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+    check("Dashboard 重发失败时在历史页给出可见错误反馈（不静默吞错）",
+          dashboard.testHistoryFeedbackText.contains("失败") && dashboard.testHistoryFeedbackText.contains("orca 未运行"),
+          "feedback=\(dashboard.testHistoryFeedbackText)")
+
     // 切回状态与设置标签页，测试全部设置控件联动
     dashboard.selectTab(0)
     check("Dashboard 切回状态与设置标签页（index == 0）", dashboard.selectedTabIndex == 0)
 
     dashboard.testSelectBot(named: "开发")
-    check("Dashboard 切换默认 Bot 原子写回临时 config.json 且保留 entryChats",
-          BotCatalog.configuredTargetBot(configURL: dashCfg) == "开发")
+    check("Dashboard 切换默认 Bot 走写回回调并同步 config.json",
+          savedTargetBots == ["开发"] && BotCatalog.configuredTargetBot(configURL: dashCfg) == "开发")
+
+    // 写回失败时回滚下拉选中并给出红字错误提示
+    failNextTargetSave = true
+    dashboard.testSelectBot(named: "主")
+    check("Dashboard 切换默认 Bot 失败时回滚下拉到原选中「开发」并提示错误",
+          dashboard.testSelectedBotTitle == "开发" && dashboard.testSettingsFeedbackText.contains("失败"),
+          "selected=\(dashboard.testSelectedBotTitle) feedback=\(dashboard.testSettingsFeedbackText)")
+    failNextTargetSave = false
 
     dashboard.testSetDefaultNewChat(false)
     check("Dashboard 切换默认 Enter 模式写入 Settings.defaultNewChat == false", Settings.defaultNewChat == false)
@@ -1643,7 +1740,51 @@ do {
     check("Dashboard 关闭开机自启清理临时 LaunchAgent plist",
           !LaunchAgentManager(agentsDirectory: dashAgents).isEnabled)
 
+    // 异步后台队列刷新历史验证（生产默认走后台队列 + generation 防过期覆盖）
+    let asyncDashboard = DashboardWindowController(
+        historyStore: HistoryStore(directory: dashOutbox),
+        launchAgentManager: LaunchAgentManager(agentsDirectory: dashAgents),
+        configURL: dashCfg,
+        botsProvider: { fakeBots },
+        accessibilityProvider: { true },
+        screenCaptureProvider: { true }
+    )
+    asyncDashboard.prepareOffscreenForTesting()
+    let asyncDeadline = Date().addingTimeInterval(1.0)
+    while asyncDashboard.testHistoryRowCount == 0 && Date() < asyncDeadline {
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+    }
+    check("Dashboard 默认后台队列异步加载历史成功回主线程更新列表（2 条）",
+          asyncDashboard.testHistoryRowCount == 2 && asyncDashboard.window?.isVisible == false)
+
     check("Dashboard 全程离屏未上屏（window.isVisible == false）", dashboard.window?.isVisible == false)
+}
+
+// 5.7 弹浮动面板前隐藏可见控制台 + ExternalAppTracker 外部前台应用记录/还原 + 单实例策略
+do {
+    var orderOutCalls = 0
+    let hidWhenVisible = TransientOverlayPolicy.hideDashboardIfVisible(isVisible: true) { orderOutCalls += 1 }
+    let hidWhenHidden = TransientOverlayPolicy.hideDashboardIfVisible(isVisible: false) { orderOutCalls += 1 }
+    check("弹面板/遮罩前：控制台可见时先 orderOut 隐藏，不可见时不误调",
+          hidWhenVisible && !hidWhenHidden && orderOutCalls == 1)
+
+    var tracker = ExternalAppTracker<String>(isSelf: { $0 == "A2Orca" })
+    tracker.recordActivated("Safari")
+    tracker.recordActivated("A2Orca")
+    check("ExternalAppTracker 忽略本 App 自身，保留最近外部 App（Safari）",
+          tracker.lastExternalApp == "Safari")
+    check("ExternalAppTracker 前台为本 App 时回退还原 Safari",
+          tracker.resolveTargetApp(frontmost: "A2Orca") == "Safari")
+    check("ExternalAppTracker 前台为其他外部 App（Cursor）时直接返回 Cursor",
+          tracker.resolveTargetApp(frontmost: "Cursor") == "Cursor")
+
+    check("单实例策略：无其他实例正常继续启动",
+          SingleInstancePolicy.decide(hasOtherRunningInstance: false, launchInBackground: false) == .continueLaunch
+            && SingleInstancePolicy.decide(hasOtherRunningInstance: false, launchInBackground: true) == .continueLaunch)
+    check("单实例策略：已有实例且 --background 时静默退出",
+          SingleInstancePolicy.decide(hasOtherRunningInstance: true, launchInBackground: true) == .exitSilently)
+    check("单实例策略：已有实例且非 --background 时通知已有实例并退出",
+          SingleInstancePolicy.decide(hasOtherRunningInstance: true, launchInBackground: false) == .notifyExistingAndExit)
 }
 
 cleanupV22Tmp()

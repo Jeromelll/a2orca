@@ -10,6 +10,67 @@ enum AppInfo {
     static let bundleIdentifier = "com.onorca.entry"
 }
 
+/// 统一的 App 激活辅助：在 macOS 14+ 使用新版 `NSApp.activate()`，旧系统退回 `activate(ignoringOtherApps: true)`；
+/// 离屏测试进程（`.prohibited`）绝不激活。
+enum AppActivation {
+    static func activateCurrentApp() {
+        guard NSApp.activationPolicy() != .prohibited else { return }
+        if #available(macOS 14.0, *) {
+            NSApp.activate()
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+        }
+    }
+}
+
+/// 弹出浮动面板或框选遮罩前，若控制台主窗口正处于可见态，先将其 `orderOut` 隐藏，
+/// 避免 Dock 模式下激活本 App 时把后台控制台大窗口一并拽到前景遮挡用户当前 App。
+enum TransientOverlayPolicy {
+    @discardableResult
+    static func hideDashboardIfVisible(isVisible: Bool, orderOut: () -> Void) -> Bool {
+        guard isVisible else { return false }
+        orderOut()
+        return true
+    }
+}
+
+/// 追踪最近激活的非本 App 外部前台应用，供控制台点击「试着派活 / 框选截图」关闭后归还焦点。
+struct ExternalAppTracker<App> {
+    private(set) var lastExternalApp: App?
+    private let isSelf: (App) -> Bool
+
+    init(isSelf: @escaping (App) -> Bool) {
+        self.isSelf = isSelf
+    }
+
+    mutating func recordActivated(_ app: App?) {
+        guard let app, !isSelf(app) else { return }
+        lastExternalApp = app
+    }
+
+    /// 前台已是外部 App 时直接用它；前台是本 App 自身时回退到最近记录的外部 App。
+    func resolveTargetApp(frontmost: App?) -> App? {
+        if let frontmost, !isSelf(frontmost) {
+            return frontmost
+        }
+        return lastExternalApp
+    }
+}
+
+/// 单实例启动策略：避免 LaunchAgent 与手动运行同时拉起双进程。
+enum SingleInstanceAction: Equatable {
+    case continueLaunch
+    case notifyExistingAndExit
+    case exitSilently
+}
+
+enum SingleInstancePolicy {
+    static func decide(hasOtherRunningInstance: Bool, launchInBackground: Bool) -> SingleInstanceAction {
+        guard hasOtherRunningInstance else { return .continueLaunch }
+        return launchInBackground ? .exitSilently : .notifyExistingAndExit
+    }
+}
+
 /// 用户设置（支持注入独立 `UserDefaults`，测试绝不污染真实偏好域）。
 enum Settings {
     static var storage: UserDefaults = .standard

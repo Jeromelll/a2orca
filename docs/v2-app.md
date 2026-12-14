@@ -27,7 +27,7 @@ cd ~/Projects/a2orca          # 或你的 worktree
 ./app/make-icon.sh                    # 出 app/.build/A2Orca.icns 与 1024 PNG
 ```
 
-`install.sh` 会做四件事：编译 → 清掉旧流程留在 `dist/` 的副本 → 装到 `/Applications/A2Orca.app`（旧实例先退出再替换）→ 注销并删除构建副本，最后以 `open -g -a /Applications/A2Orca.app --args --background` 静默后台启动（清理全部非白名单 `ORCA_*` 变量、不弹主窗口、不抢焦点；Dock 图标默认显示运行点，菜单栏图标同时保留）。
+`install.sh` 会做四件事：编译 → 清掉旧流程留在 `dist/` 的副本 → 装到 `/Applications/A2Orca.app`（旧实例先退出再替换）→ 注销并删除构建副本，最后以 `open -g -a /Applications/A2Orca.app --args --background` 静默后台启动（清理全部非白名单 `ORCA_*` 变量、不弹主窗口、不抢焦点；Dock 图标默认显示运行点，菜单栏图标同时保留）。注意：`open -g -a ... --args --background` 仅在 App 尚未运行时生效（若 App 已在运行，请用 `A2Orca --show` 或点 Dock 图标唤出控制台；App 内置单实例保护，重复拉起 `--background` 会静默退出、普通拉起会唤起已有实例的控制台）。
 
 构建产物放在 `app/.build/A2Orca.app`，不是仓库根。`app/.build` 是点开头的目录，LaunchServices/Spotlight 默认不索引，所以 Launchpad 里只会看到 `/Applications` 那一份；`install.sh` 装完还会把构建副本 `lsregister -u` 注销并删掉，并对装好的包 `lsregister -f` 重新登记。
 
@@ -62,19 +62,19 @@ open app/.build/A2Orca.app            # 只想试一下；不要拖进 /Applicat
 /Applications/A2Orca.app/Contents/MacOS/A2Orca --self-check   # 0 通过 / 1 失败
 ```
 
-`--self-check` 会打印双击 `⌥` 检测器（含 `resetForBlocked`）、热键换算、发送与重发 argv（含 `--from app:a2orca`、`--new-chat`、`retry [id]` 与 `ORCA_*` 前缀环境变量清理）、截图坐标与刘海屏裁剪、双击 `⌥` 一键通吃决策与 AX 三态、Esc 判定、动态 `defaultNewChat` 路由、HistoryStore 解析、状态项可见性、bot 数量（47 项，已移除过时的 Carbon F19 热键探针，全过退出 0）；它不弹窗、不申请权限、不发送任何东西。最后两项权限只打印原始值、标注「仅供参考」，**不计入通过率**——从终端或 CLI 跑时这两个值可能继承调用方的授权（比如终端本身已授权），并不代表 app 本体被授权。`verify.sh` 还会以 `.prohibited` 离屏方式编译并运行 `app/tests/offscreen-ui/main.swift`（覆盖控制台主窗口离屏构造/切页/设置联动、HistoryStore 台账解析、BotCatalog 原子写配置、LaunchAgentManager 临时目录 plist 读写、双击 `⌥` 状态机含左右键重叠与 `resetForBlocked`、一键通吃分流、AX 三态严格判定与慢 App 剪贴板回退、面板 Esc 闭环、IME 组字保护、发送中防误关、标准编辑快捷键、Enter/⌘Enter/⇧Enter 动态路由、并发取消剪贴板与多屏坐标，全程零弹窗）。
+`--self-check` 会打印双击 `⌥` 检测器（含 `resetForBlocked`）、热键换算、发送/重发/切换默认 bot argv（含 `--from app:a2orca`、`--new-chat`、`retry [id]`、`target <bot>` 与 `ORCA_*` 前缀环境变量清理）、截图坐标与刘海屏裁剪、双击 `⌥` 一键通吃决策与 AX 三态、Esc 判定、动态 `defaultNewChat` 路由、HistoryStore 解析、单实例与外部前台应用追踪、状态项可见性、bot 数量（48 项，已移除过时的 Carbon F19 热键探针，全过退出 0）；它不弹窗、不申请权限、不发送任何东西。最后两项权限只打印原始值、标注「仅供参考」，**不计入通过率**——从终端或 CLI 跑时这两个值可能继承调用方的授权（比如终端本身已授权），并不代表 app 本体被授权。`verify.sh` 还会以 `.prohibited` 离屏方式编译并运行 `app/tests/offscreen-ui/main.swift`（覆盖控制台主窗口离屏构造/切页/设置联动/重发报错反馈/后台异步加载、HistoryStore 文件名先截断解析、BotCatalog 共享目录锁与坏 JSON 防覆盖保护、LaunchAgentManager 临时目录 plist 读写、ExternalAppTracker 焦点还原与单实例策略、双击 `⌥` 状态机含左右键重叠与 `resetForBlocked`、一键通吃分流、AX 三态严格判定与慢 App 剪贴板回退、面板 Esc 闭环、IME 组字保护、发送中防误关、标准编辑快捷键、Enter/⌘Enter/⇧Enter 动态路由、并发取消剪贴板与多屏坐标，全程零弹窗）。
 
 ## 控制台主窗口、Dock 显示与菜单栏入口
 
 默认开启「在 Dock 显示图标」（可在控制台随时关闭），一眼就能确认 A2Orca 是否正在运行，且即使菜单栏挤满把状态项挤到屏幕外也随时能点开界面：
 
-- **静默后台启动（`--background`）**：`app/install.sh` 与开机自动启动 LaunchAgent 均传 `--background`，仅在后台常驻（Dock 图标有运行点、绝不弹主窗口、不抢焦点）。
+- **静默后台启动（`--background`）与单实例保护**：`app/install.sh` 与开机自动启动 LaunchAgent 均传 `--background`，仅在后台常驻（Dock 图标有运行点、绝不弹主窗口、不抢焦点）。`open -g -a ... --args --background` 仅在 App 未运行时生效；启动时检查同 Bundle ID 是否已有运行实例，有则 `--background` 静默退出、普通启动则通过分布式通知唤起已有实例控制台并退出，杜绝双进程。
 - **随时打开「A2Orca 控制台」**：
-  - 点击 Dock 图标、Spotlight 搜索 A2Orca、访达双击或 `open -a A2Orca`（走 `applicationShouldHandleReopen`）
+  - 点击 Dock 图标、Spotlight 搜索 A2Orca、访达双击或 `open -a A2Orca`（走 `applicationShouldHandleReopen`，窗口最小化到 Dock 时先 `deminiaturize(nil)` 再前置）
   - 终端：`/Applications/A2Orca.app/Contents/MacOS/A2Orca --show`（已经在跑的话通知运行实例把控制台叫出来，自己退出 0）
   - 菜单栏图标 →「打开控制台…」「历史记录…」「框选截图」「试着派活」「退出 A2Orca」
 - **关窗不退出**：点控制台红叉或按 `⌘W` 只关闭隐藏窗口（`applicationShouldTerminateAfterLastWindowClosed` 返回 `false`），后台继续监听双击 `⌥`。
-- **单窗激活防打扰**：当 Dock 图标开启且控制台窗口被其他 App 盖在下面时，双击 `⌥` 弹出 `ComposePanel` 仅调用 `NSRunningApplication.current.activate(options: [.activateIgnoringOtherApps])`（不带 `.activateAllWindows`），绝不把后台控制台大窗口拽到前景遮挡用户当前 App。
+- **单窗激活与焦点归还防打扰**：弹出 `ComposePanel` 或 `CaptureOverlay` 之前，若控制台主窗口正处于可见态，先调用 `orderOut(nil)` 隐藏，再通过 macOS 14+ `NSApp.activate()` 激活，彻底避免把后台控制台大窗口一并拽到前景遮挡用户当前 App；同时 `AppDelegate` 监听 `NSWorkspace.didActivateApplicationNotification` 持续记录最近外部前台应用，从控制台点击「试着派活」或「框选截图」关闭后仍能准确把焦点还回用户原本使用的外部 App。
 - **菜单栏离屏提示**：启动 3 秒后静默探测状态项是否被挤出屏幕（不自动弹窗）；若确实被挤出去，在主动打开控制台时顶部会显示红色提示横幅。
 
 判断「在不在屏幕上」用的是整块屏幕的 `frame`，不是 `visibleFrame`：菜单栏本身就在 `visibleFrame` 之外（visibleFrame 从菜单栏下沿开始），拿它判断会把正常显示的项也判成看不见。要求九成宽高都落在屏幕内才算可见——被挤出去的项实测 frame 是 `{0, -22, 24, 22}`，只与屏幕上沿重叠 0～十几个点。
@@ -164,12 +164,12 @@ h   = appKitH
 1. **顶部常驻状态条**：显示鲸鱼图标、`A2Orca 2.2.0` 与实时运行指示灯（辅助功能已授为绿灯，未授为橙灯），右侧提供「试着派活」「框选截图」「退出 A2Orca」。
 2. **标签页「状态与设置」**：
    - **系统权限区**：实时检查辅助功能与屏幕录制，提供「去授权」/「打开设置」按钮。
-   - **默认目标 Bot**：从 `~/.orca/bots/*/bot.json` 读取，修改后先写临时文件再 `replaceItemAt` 原子写回 `~/Library/Application Support/a2orca/config.json` 的 `targetBot`（完整保留 `entryChats`、`defaultInstruction` 等已有字段），与 CLI `a2orca target` 完全同步。
-   - **默认 `Enter` 投递方式**：可在「新建独立会话（默认）」与「复用固定入口会话」间切换（持久化至 `Settings.defaultNewChat`），`ComposePanel` 的 `Enter`/`⌘Enter` 映射与提示文案立即随之切换。
+   - **默认目标 Bot**：从 `~/.orca/bots/*/bot.json` 读取，修改后在后台调用 `a2orca target <bot>`（与发送桥共用同一 `config.json.lock` 目录锁写口，失败时自动回滚下拉选中并提示错误；直写工具函数同样持锁且遇到损坏 JSON 绝不覆盖），完整保留 `entryChats`、`defaultInstruction` 等已有字段。
+   - **默认 `Enter` 投递方式**：可在「新建独立会话」与「复用固定入口会话」间切换（持久化至 `Settings.defaultNewChat`，默认「新建独立会话」）；修改后，下次打开 `ComposePanel` 时按新设置映射 `Enter`/`⌘Enter` 并显示对应底部提示文案。
    - **在 Dock 显示图标**：开关默认开启（`Settings.showInDock`），切换即时生效。
    - **开机自动启动**：由 `LaunchAgentManager` 管理 `~/Library/LaunchAgents/com.onorca.entry.plist`（`ProgramArguments = ["/Applications/A2Orca.app/Contents/MacOS/A2Orca", "--background"]`、`RunAtLoad = true`、`KeepAlive = false`，不调用外部进程）。
 3. **标签页「历史记录」**：
-   - 由 `HistoryStore` 扫描 `~/Library/Application Support/a2orca/outbox/*.json`（按 `createdAt` 倒序取最近 100 条，坏 JSON 容错），顶部展示总计/已送达/失败统计、「刷新」、「重发全部失败」（走干净环境调用 `a2orca retry`）与「在访达中显示台账」。
+   - 由 `HistoryStore.loadRecent` 先按文件名倒序截断再解析 `~/Library/Application Support/a2orca/outbox/*.json`（取最近 100 条，坏 JSON 容错），并在后台队列异步刷新（带递增 generation 防过期结果覆盖；App 重新激活仅刷新权限与运行状态，不触发全量历史解析）。顶部展示总计/已送达/失败统计、「刷新」、「重发全部失败」（走干净环境调用 `a2orca retry`）与「在访达中显示台账」；重发失败或超时时在历史页状态区明确给出错误提示。
    - 原生 `NSTableView` 列表 + 下方只读详情区（展示记录 ID、状态、时间、目标 Bot 与模式、来源、会话/消息 ID、失败原因及完整正文）；选中失败条目时提供一键「重发此条」（调用 `a2orca retry <id>`）。
 
 ## 重编译之后要不要重新授权

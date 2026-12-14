@@ -139,6 +139,11 @@ enum Bridge {
         return ["retry"]
     }
 
+    /// 切换默认目标 Bot 的 argv：`["target", bot]`，与 bridge 共用单一带锁 `config.json` 写口。
+    static func targetArguments(bot: String) -> [String] {
+        ["target", bot.trimmingCharacters(in: .whitespacesAndNewlines)]
+    }
+
     /// 跑一次发送桥。选中文字经 stdin 进去（`--text-file -`）。
     /// 失败一律返回结果，不抛异常：面板要留住草稿并显示原因。
     static func send(_ request: SendRequest, timeout: TimeInterval = 45) -> SendOutcome {
@@ -148,6 +153,15 @@ enum Bridge {
     /// 走干净环境运行 `a2orca retry [id]`（剔除全部非白名单 ORCA_* 变量并补齐 GUI PATH）。
     static func retry(entryId: String? = nil, timeout: TimeInterval = 60) -> SendOutcome {
         run(arguments: retryArguments(entryId: entryId), stdin: nil, timeout: timeout)
+    }
+
+    /// 走干净环境运行 `a2orca target <bot>`，与 bridge 共用同一带锁 `config.json` 写口（防并发覆盖 `entryChats`）。
+    static func setTargetBot(_ bot: String, timeout: TimeInterval = 15, env: [String: String] = environment()) -> SendOutcome {
+        let trimmed = bot.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return SendOutcome(code: -1, stderr: "目标 bot 不能为空", stdout: "", timedOut: false)
+        }
+        return run(arguments: targetArguments(bot: trimmed), stdin: nil, timeout: timeout, env: env)
     }
 
     static func run(
