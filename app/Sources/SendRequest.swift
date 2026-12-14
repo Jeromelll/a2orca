@@ -131,10 +131,32 @@ enum Bridge {
         return argv
     }
 
+    /// 重发失败条目的 argv：`["retry"]` 或 `["retry", id]`。
+    static func retryArguments(entryId: String? = nil) -> [String] {
+        if let id = entryId?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty {
+            return ["retry", id]
+        }
+        return ["retry"]
+    }
+
     /// 跑一次发送桥。选中文字经 stdin 进去（`--text-file -`）。
     /// 失败一律返回结果，不抛异常：面板要留住草稿并显示原因。
     static func send(_ request: SendRequest, timeout: TimeInterval = 45) -> SendOutcome {
-        let url = executableURL()
+        run(arguments: arguments(for: request), stdin: request.text, timeout: timeout)
+    }
+
+    /// 走干净环境运行 `a2orca retry [id]`（剔除全部非白名单 ORCA_* 变量并补齐 GUI PATH）。
+    static func retry(entryId: String? = nil, timeout: TimeInterval = 60) -> SendOutcome {
+        run(arguments: retryArguments(entryId: entryId), stdin: nil, timeout: timeout)
+    }
+
+    static func run(
+        arguments: [String],
+        stdin: String?,
+        timeout: TimeInterval = 45,
+        env: [String: String] = environment()
+    ) -> SendOutcome {
+        let url = executableURL(env: env)
         guard FileManager.default.isExecutableFile(atPath: url.path) else {
             return SendOutcome(
                 code: -1,
@@ -146,13 +168,17 @@ enum Bridge {
 
         let process = Process()
         process.executableURL = url
-        process.arguments = arguments(for: request)
-        process.environment = childEnvironment()
+        process.arguments = arguments
+        process.environment = childEnvironment(base: env)
 
-        let inputPipe = Pipe()
+        let inputPipe: Pipe? = stdin != nil ? Pipe() : nil
         let outputPipe = Pipe()
         let errorPipe = Pipe()
-        process.standardInput = inputPipe
+        if let inputPipe {
+            process.standardInput = inputPipe
+        } else {
+            process.standardInput = FileHandle.nullDevice
+        }
         process.standardOutput = outputPipe
         process.standardError = errorPipe
 
@@ -169,9 +195,11 @@ enum Bridge {
 
         // stdin 和两个输出管道都在后台搬，避免桥输出较多时互相堵死。
         let box = OutputBox()
-        DispatchQueue.global(qos: .userInitiated).async {
-            inputPipe.fileHandleForWriting.write(Data(request.text.utf8))
-            try? inputPipe.fileHandleForWriting.close()
+        if let inputPipe, let stdin {
+            DispatchQueue.global(qos: .userInitiated).async {
+                inputPipe.fileHandleForWriting.write(Data(stdin.utf8))
+                try? inputPipe.fileHandleForWriting.close()
+            }
         }
         DispatchQueue.global(qos: .userInitiated).async {
             let data = outputPipe.fileHandleForReading.readDataToEndOfFile()

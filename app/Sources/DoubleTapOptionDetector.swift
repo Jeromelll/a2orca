@@ -175,6 +175,15 @@ struct DoubleTapOptionDetector {
     mutating func reset() {
         state = .idle
     }
+
+    /// 阻塞期间（面板已打开 / 正在框选 / 正在读选区）的硬重置：
+    /// 清空残留的 `pressedOptionKeyCodes` 并按 `optionStillDown` 决定是否标记 `pressInvalidated`，
+    /// 避免「按住 Option 时进入阻塞 → 松开事件被阻塞吞掉 → 解除阻塞后下次要按三下才触发」的粘滞状态。
+    mutating func resetForBlocked(optionStillDown: Bool) {
+        state = .idle
+        pressedOptionKeyCodes.removeAll()
+        pressInvalidated = optionStillDown
+    }
 }
 
 /// 挂载全局 + 本地事件监听驱动 `DoubleTapOptionDetector`，并支持辅助功能授权后动态重挂无需重启 App。
@@ -217,7 +226,7 @@ final class OptionDoubleTapMonitor {
         permissionTimer?.invalidate()
         permissionTimer = nil
         removeMonitors()
-        detector.reset()
+        detector.resetForBlocked(optionStillDown: false)
     }
 
     /// 检查辅助功能权限是否刚刚由未授权变为已授权；若是则自动重挂全局监听（无需重启 App）。
@@ -268,7 +277,7 @@ final class OptionDoubleTapMonitor {
 
     private func handleEvent(_ event: NSEvent) {
         if isBlocked() {
-            detector.reset()
+            detector.resetForBlocked(optionStillDown: event.modifierFlags.contains(.option))
             return
         }
         switch event.type {

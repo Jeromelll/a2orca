@@ -61,6 +61,22 @@ enum AppMainMenu {
         editItem.submenu = editMenu
         mainMenu.addItem(editItem)
 
+        // 窗口菜单：让控制台主窗口支持标准 ⌘W 关闭（仅隐藏不退出进程）
+        let windowItem = NSMenuItem()
+        let windowMenu = NSMenu(title: "窗口")
+        windowMenu.addItem(
+            withTitle: "关闭窗口",
+            action: #selector(NSWindow.performClose(_:)),
+            keyEquivalent: "w"
+        )
+        windowMenu.addItem(
+            withTitle: "最小化",
+            action: #selector(NSWindow.performMiniaturize(_:)),
+            keyEquivalent: "m"
+        )
+        windowItem.submenu = windowMenu
+        mainMenu.addItem(windowItem)
+
         return mainMenu
     }
 

@@ -22,7 +22,7 @@ const USAGE = [
   "              [--new-chat] [--from <handle>] [--dry-run] [-- 原样正文]",
   "  a2orca target [<名>]     查看 / 切换目标 bot",
   "  a2orca queue             查看发送队列（outbox）",
-  "  a2orca retry             重发所有失败的条目",
+  "  a2orca retry [<id>]      重发所有（或指定 ID 的）失败条目",
   "  a2orca ping              检查 orca 命令与运行时是否可达",
 ].join("\n");
 
@@ -227,11 +227,13 @@ function cmdQueue(env) {
   return 0;
 }
 
-function cmdRetry(env) {
-  const failed = byStatus(listEntries(paths(env).outbox), "failed");
+function cmdRetry(argv, env) {
+  const targetId = String((argv && argv[0]) || "").trim();
+  const allFailed = byStatus(listEntries(paths(env).outbox), "failed");
+  const failed = targetId ? allFailed.filter((e) => e.id === targetId) : allFailed;
   if (!failed.length) {
-    process.stdout.write("没有失败的条目\n");
-    return 0;
+    process.stdout.write(targetId ? `没有找到失败条目：${targetId}\n` : "没有失败的条目\n");
+    return targetId ? 1 : 0;
   }
   let still = 0;
   for (const entry of failed) {
@@ -274,7 +276,7 @@ function main(argv, env) {
     case "queue":
       return cmdQueue(env);
     case "retry":
-      return cmdRetry(env);
+      return cmdRetry(rest, env);
     case "ping":
       return cmdPing(env);
     case "-h":

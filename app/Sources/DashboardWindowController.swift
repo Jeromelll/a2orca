@@ -1,0 +1,950 @@
+import AppKit
+
+/// `--show` 跨进程叫窗口用的通知名（DistributedNotificationCenter）。
+enum A2OrcaNotification {
+    static let show = "com.onorca.entry.show"
+}
+
+/// 控制台/引导窗口打开原因（用于日志排查）。
+enum OnboardingReason: String {
+    case firstRun
+    case requested = "show"
+    case statusItemOffScreen
+}
+
+/// 状态项到底在不在屏幕上。
+///
+/// 注意一：不能拿 `visibleFrame` 判——菜单栏在 `visibleFrame` 之外（visibleFrame 从菜单栏下沿开始），
+/// 用它判断会把「正常显示」的项也判成看不见。这里用整块屏幕的 frame。
+/// 注意二：菜单栏挤满时 macOS 会把项摆到屏幕边缘外（实测 AppKit frame 是 y 为负、只与屏幕重叠
+/// 十几个点），所以要求九成宽高都落在屏幕内才算可见，不能只看「有没有一点交集」。
+enum StatusItemVisibility {
+    static func isVisible(
+        itemFrame: CGRect,
+        screenFrames: [CGRect],
+        minimumRatio: CGFloat = 0.9
+    ) -> Bool {
+        guard itemFrame.width > 0, itemFrame.height > 0, !screenFrames.isEmpty else { return false }
+        for screen in screenFrames {
+            let hit = itemFrame.intersection(screen)
+            if hit.isNull { continue }
+            if hit.width >= itemFrame.width * minimumRatio && hit.height >= itemFrame.height * minimumRatio {
+                return true
+            }
+        }
+        return false
+    }
+}
+
+/// A2Orca 2.2.0 控制台主窗口：统一承载运行状态、系统权限、常规设置与历史运行记录台账。
+/// 关闭窗口（红叉 / ⌘W）仅隐藏不退出进程；依赖全部可注入，支持 `.prohibited` 离屏测试。
+final class DashboardWindowController: NSWindowController, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate {
+    typealias RetryHandler = (_ entryId: String?, _ completion: @escaping (SendOutcome) -> Void) -> Void
+
+    var onTryDispatch: (() -> Void)?
+    var onTriggerShot: (() -> Void)?
+    var onQuit: (() -> Void)?
+    var onDockVisibilityChanged: ((Bool) -> Void)?
+    /// 由 AppDelegate 提供：状态项当前是否确定被挤到屏幕外。
+    var isStatusItemOffScreen: (() -> Bool)?
+    var onRefresh: (() -> Void)?
+
+    private let historyStore: HistoryStore
+    private let launchAgentManager: LaunchAgentManager
+    private let configURL: URL?
+    private let botsProvider: () -> [BotInfo]
+    private let accessibilityProvider: () -> Bool
+    private let screenCaptureProvider: () -> Bool
+    private let retryHandler: RetryHandler
+
+    // 顶部常驻状态条
+    private let statusDot = NSTextField(labelWithString: "●")
+    private let statusLineLabel = NSTextField(wrappingLabelWithString: "")
+    private let offScreenBanner = NSStackView()
+
+    // 标签页切换
+    private let tabControl = NSSegmentedControl(labels: ["状态与设置", "历史记录"], trackingMode: .selectOne, target: nil, action: nil)
+    private let tabView = NSTabView()
+
+    // 标签页 1：状态与设置
+    private let accessibilityLabel = NSTextField(labelWithString: "")
+    private let screenCaptureLabel = NSTextField(labelWithString: "")
+    private let accessibilityButton = NSButton(title: "去授权", target: nil, action: nil)
+    private let screenCaptureButton = NSButton(title: "去授权", target: nil, action: nil)
+
+    private let botPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let enterModeControl = NSSegmentedControl(
+        labels: ["新建独立会话（默认）", "复用固定入口会话"],
+        trackingMode: .selectOne,
+        target: nil,
+        action: nil
+    )
+    private let dockSwitch = NSSwitch()
+    private let launchSwitch = NSSwitch()
+    private let settingsFeedbackLabel = NSTextField(labelWithString: "")
+    private var bots: [BotInfo] = []
+
+    // 标签页 2：历史记录
+    private let historyStatsLabel = NSTextField(labelWithString: "")
+    private let refreshHistoryButton = NSButton(title: "刷新", target: nil, action: nil)
+    private let retryAllButton = NSButton(title: "重发全部失败", target: nil, action: nil)
+    private let revealOutboxButton = NSButton(title: "在访达中显示台账", target: nil, action: nil)
+    private let historyTableView = NSTableView()
+    private let detailHeaderLabel = NSTextField(labelWithString: "选择一条记录查看详情")
+    private let retrySelectedButton = NSButton(title: "重发此条", target: nil, action: nil)
+    private let detailTextView = NSTextView()
+    private var historyEntries: [HistoryEntry] = []
+    private var historyStats = HistoryStats(total: 0, sent: 0, failed: 0, pending: 0)
+    private var retrying = false
+
+    private var reason: OnboardingReason = .firstRun
+
+    // MARK: 测试检查点
+    var selectedTabIndex: Int { tabControl.selectedSegment }
+    var testStatusBannerText: String { statusLineLabel.stringValue }
+    var testHistoryRowCount: Int { historyEntries.count }
+    var testHistoryStatsText: String { historyStatsLabel.stringValue }
+    var testHistoryDetailText: String { detailTextView.string }
+    var testRetrySelectedButton: NSButton { retrySelectedButton }
+    var testRetryAllButton: NSButton { retryAllButton }
+
+    init(
+        historyStore: HistoryStore = HistoryStore(),
+        launchAgentManager: LaunchAgentManager = LaunchAgentManager(),
+        configURL: URL? = nil,
+        botsProvider: @escaping () -> [BotInfo] = { BotCatalog.load() },
+        accessibilityProvider: @escaping () -> Bool = { Permissions.accessibilityTrusted },
+        screenCaptureProvider: @escaping () -> Bool = { Permissions.screenCaptureGranted },
+        retryHandler: RetryHandler? = nil
+    ) {
+        self.historyStore = historyStore
+        self.launchAgentManager = launchAgentManager
+        self.configURL = configURL
+        self.botsProvider = botsProvider
+        self.accessibilityProvider = accessibilityProvider
+        self.screenCaptureProvider = screenCaptureProvider
+        self.retryHandler = retryHandler ?? { entryId, completion in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let outcome = Bridge.retry(entryId: entryId)
+                DispatchQueue.main.async { completion(outcome) }
+            }
+        }
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 680, height: 560),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "A2Orca 控制台"
+        window.minSize = NSSize(width: 600, height: 460)
+        window.isReleasedWhenClosed = false
+        window.center()
+
+        super.init(window: window)
+        window.delegate = self
+        buildUI()
+        refreshAll()
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(appDidBecomeActive),
+            name: NSApplication.didBecomeActiveNotification,
+            object: nil
+        )
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    // MARK: 界面构建
+
+    private func buildUI() {
+        guard let window else { return }
+
+        let root = NSView()
+        root.translatesAutoresizingMaskIntoConstraints = false
+
+        let headerBar = buildHeaderBar()
+        let banner = buildOffScreenBanner()
+
+        tabControl.selectedSegment = 0
+        tabControl.segmentStyle = .rounded
+        tabControl.target = self
+        tabControl.action = #selector(tabSegmentChanged)
+        tabControl.translatesAutoresizingMaskIntoConstraints = false
+
+        tabView.tabViewType = .noTabsNoBorder
+        tabView.drawsBackground = false
+        tabView.translatesAutoresizingMaskIntoConstraints = false
+
+        let statusTab = NSTabViewItem(identifier: "status")
+        statusTab.label = "状态与设置"
+        statusTab.view = buildStatusAndSettingsTab()
+        tabView.addTabViewItem(statusTab)
+
+        let historyTab = NSTabViewItem(identifier: "history")
+        historyTab.label = "历史记录"
+        historyTab.view = buildHistoryTab()
+        tabView.addTabViewItem(historyTab)
+
+        let divider = NSBox()
+        divider.boxType = .separator
+        divider.translatesAutoresizingMaskIntoConstraints = false
+
+        let mainStack = NSStackView(views: [headerBar, banner, divider, tabControl, tabView])
+        mainStack.orientation = .vertical
+        mainStack.alignment = .leading
+        mainStack.spacing = 12
+        mainStack.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(mainStack)
+
+        NSLayoutConstraint.activate([
+            mainStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 18),
+            mainStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -18),
+            mainStack.topAnchor.constraint(equalTo: root.topAnchor, constant: 16),
+            mainStack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
+
+            headerBar.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
+            banner.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
+            divider.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
+            tabView.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
+        ])
+        tabView.setContentHuggingPriority(.init(1), for: .vertical)
+        tabView.setContentCompressionResistancePriority(.init(1), for: .vertical)
+
+        window.contentView = root
+    }
+
+    private func buildHeaderBar() -> NSView {
+        let icon = NSImageView()
+        icon.image = NSApp.applicationIconImage
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        icon.widthAnchor.constraint(equalToConstant: 42).isActive = true
+        icon.heightAnchor.constraint(equalToConstant: 42).isActive = true
+
+        let title = NSTextField(labelWithString: "A2Orca \(AppInfo.version)")
+        title.font = NSFont.systemFont(ofSize: 17, weight: .semibold)
+
+        statusDot.font = NSFont.systemFont(ofSize: 11)
+        statusLineLabel.font = NSFont.systemFont(ofSize: 11.5)
+        statusLineLabel.textColor = .secondaryLabelColor
+        statusLineLabel.maximumNumberOfLines = 2
+        statusLineLabel.lineBreakMode = .byWordWrapping
+        statusLineLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let statusRow = NSStackView(views: [statusDot, statusLineLabel])
+        statusRow.orientation = .horizontal
+        statusRow.alignment = .firstBaseline
+        statusRow.spacing = 5
+
+        let titleCol = NSStackView(views: [title, statusRow])
+        titleCol.orientation = .vertical
+        titleCol.alignment = .leading
+        titleCol.spacing = 3
+        titleCol.setContentHuggingPriority(.init(1), for: .horizontal)
+
+        let tryBtn = NSButton(title: "试着派活", target: self, action: #selector(tryDispatchClicked))
+        tryBtn.bezelStyle = .rounded
+        let shotBtn = NSButton(title: "框选截图", target: self, action: #selector(shotClicked))
+        shotBtn.bezelStyle = .rounded
+        let quitBtn = NSButton(title: "退出 A2Orca", target: self, action: #selector(quitClicked))
+        quitBtn.bezelStyle = .rounded
+
+        let actions = NSStackView(views: [tryBtn, shotBtn, quitBtn])
+        actions.orientation = .horizontal
+        actions.spacing = 8
+        actions.alignment = .centerY
+        actions.setContentHuggingPriority(.required, for: .horizontal)
+
+        let bar = NSStackView(views: [icon, titleCol, actions])
+        bar.orientation = .horizontal
+        bar.alignment = .centerY
+        bar.spacing = 12
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        return bar
+    }
+
+    private func buildOffScreenBanner() -> NSView {
+        offScreenBanner.orientation = .vertical
+        offScreenBanner.alignment = .leading
+        offScreenBanner.spacing = 3
+        offScreenBanner.wantsLayer = true
+        offScreenBanner.layer?.backgroundColor = NSColor.systemRed.withAlphaComponent(0.10).cgColor
+        offScreenBanner.layer?.cornerRadius = 8
+        offScreenBanner.edgeInsets = NSEdgeInsets(top: 8, left: 10, bottom: 8, right: 10)
+
+        let title = NSTextField(labelWithString: "菜单栏图标被挤到屏幕外了")
+        title.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        title.textColor = .systemRed
+
+        let body = NSTextField(wrappingLabelWithString: "菜单栏太满时 macOS 会隐藏右侧图标；可以保持开启「在 Dock 显示图标」，直接点 Dock 图标、双击 ⌥ 或运行 A2Orca --show 随时打开本控制台。")
+        body.font = NSFont.systemFont(ofSize: 11)
+        body.textColor = .systemRed
+        body.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        offScreenBanner.addArrangedSubview(title)
+        offScreenBanner.addArrangedSubview(body)
+        offScreenBanner.isHidden = true
+        return offScreenBanner
+    }
+
+    private func buildStatusAndSettingsTab() -> NSView {
+        let container = NSStackView()
+        container.orientation = .vertical
+        container.alignment = .leading
+        container.spacing = 14
+        container.translatesAutoresizingMaskIntoConstraints = false
+
+        // 1. 系统权限区
+        let permBox = makeSectionBox(title: "系统权限（打开或激活控制台时自动刷新）")
+        let permStack = NSStackView()
+        permStack.orientation = .vertical
+        permStack.alignment = .leading
+        permStack.spacing = 8
+        permStack.translatesAutoresizingMaskIntoConstraints = false
+
+        accessibilityLabel.font = NSFont.systemFont(ofSize: 12.5)
+        screenCaptureLabel.font = NSFont.systemFont(ofSize: 12.5)
+        accessibilityLabel.setContentHuggingPriority(.init(1), for: .horizontal)
+        screenCaptureLabel.setContentHuggingPriority(.init(1), for: .horizontal)
+
+        accessibilityButton.target = self
+        accessibilityButton.action = #selector(grantAccessibility)
+        accessibilityButton.bezelStyle = .rounded
+
+        screenCaptureButton.target = self
+        screenCaptureButton.action = #selector(grantScreenCapture)
+        screenCaptureButton.bezelStyle = .rounded
+
+        let accRow = NSStackView(views: [accessibilityLabel, accessibilityButton])
+        accRow.orientation = .horizontal
+        accRow.alignment = .centerY
+        accRow.spacing = 10
+
+        let scrRow = NSStackView(views: [screenCaptureLabel, screenCaptureButton])
+        scrRow.orientation = .horizontal
+        scrRow.alignment = .centerY
+        scrRow.spacing = 10
+
+        let permNote = NSTextField(wrappingLabelWithString: "「辅助功能」是外部 App 响应全局双击 ⌥ 和读取选中文字的前提（授权后自动重挂监听即时生效）；「屏幕录制」首次授权后需退出重开 A2Orca 生效。若系统设置里有旧包残留条目，先点「−」删掉再用上方按钮重新添加。")
+        permNote.font = NSFont.systemFont(ofSize: 11)
+        permNote.textColor = .secondaryLabelColor
+        permNote.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        permStack.addArrangedSubview(accRow)
+        permStack.addArrangedSubview(scrRow)
+        permStack.addArrangedSubview(permNote)
+
+        let permContent = NSView()
+        permContent.addSubview(permStack)
+        NSLayoutConstraint.activate([
+            permStack.leadingAnchor.constraint(equalTo: permContent.leadingAnchor, constant: 12),
+            permStack.trailingAnchor.constraint(equalTo: permContent.trailingAnchor, constant: -12),
+            permStack.topAnchor.constraint(equalTo: permContent.topAnchor, constant: 10),
+            permStack.bottomAnchor.constraint(equalTo: permContent.bottomAnchor, constant: -10),
+            accRow.widthAnchor.constraint(equalTo: permStack.widthAnchor),
+            scrRow.widthAnchor.constraint(equalTo: permStack.widthAnchor),
+        ])
+        permBox.contentView = permContent
+
+        // 2. 常规设置区
+        let settingsBox = makeSectionBox(title: "常规设置（修改即时生效）")
+        let settingsStack = NSStackView()
+        settingsStack.orientation = .vertical
+        settingsStack.alignment = .leading
+        settingsStack.spacing = 10
+        settingsStack.translatesAutoresizingMaskIntoConstraints = false
+
+        botPopup.target = self
+        botPopup.action = #selector(defaultBotChanged)
+        botPopup.translatesAutoresizingMaskIntoConstraints = false
+        botPopup.widthAnchor.constraint(greaterThanOrEqualToConstant: 220).isActive = true
+
+        enterModeControl.segmentStyle = .rounded
+        enterModeControl.target = self
+        enterModeControl.action = #selector(enterModeChanged)
+
+        dockSwitch.target = self
+        dockSwitch.action = #selector(dockSwitchChanged)
+
+        launchSwitch.target = self
+        launchSwitch.action = #selector(launchSwitchChanged)
+
+        let dockRowControl = NSStackView(views: [
+            dockSwitch,
+            makeMutedNote("默认开启，方便确认 A2Orca 正在运行并随时点开控制台；关闭后仅留菜单栏图标"),
+        ])
+        dockRowControl.orientation = .horizontal
+        dockRowControl.alignment = .centerY
+        dockRowControl.spacing = 10
+
+        let launchRowControl = NSStackView(views: [
+            launchSwitch,
+            makeMutedNote("登录 macOS 后自动后台静默启动（--background，不弹窗不抢焦点）"),
+        ])
+        launchRowControl.orientation = .horizontal
+        launchRowControl.alignment = .centerY
+        launchRowControl.spacing = 10
+
+        settingsStack.addArrangedSubview(makeSettingRow(label: "默认目标 Bot", control: botPopup))
+        settingsStack.addArrangedSubview(makeSettingRow(label: "默认 Enter 投递", control: enterModeControl))
+        settingsStack.addArrangedSubview(makeSettingRow(label: "在 Dock 显示图标", control: dockRowControl))
+        settingsStack.addArrangedSubview(makeSettingRow(label: "开机自动启动", control: launchRowControl))
+
+        let shortcutHint = NSTextField(wrappingLabelWithString: "唤起提示：双击 ⌥（左或右 Option）— 有选字直接发文字，没选字进框选截图；面板 ⇧Enter 换行、Esc 取消。点红叉或按 ⌘W 仅关闭窗口，后台持续监听。")
+        shortcutHint.font = NSFont.systemFont(ofSize: 11)
+        shortcutHint.textColor = .secondaryLabelColor
+        shortcutHint.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        settingsStack.addArrangedSubview(shortcutHint)
+
+        settingsFeedbackLabel.font = NSFont.systemFont(ofSize: 11)
+        settingsFeedbackLabel.textColor = .secondaryLabelColor
+        settingsFeedbackLabel.isHidden = true
+        settingsStack.addArrangedSubview(settingsFeedbackLabel)
+
+        let settingsContent = NSView()
+        settingsContent.addSubview(settingsStack)
+        NSLayoutConstraint.activate([
+            settingsStack.leadingAnchor.constraint(equalTo: settingsContent.leadingAnchor, constant: 12),
+            settingsStack.trailingAnchor.constraint(equalTo: settingsContent.trailingAnchor, constant: -12),
+            settingsStack.topAnchor.constraint(equalTo: settingsContent.topAnchor, constant: 10),
+            settingsStack.bottomAnchor.constraint(equalTo: settingsContent.bottomAnchor, constant: -10),
+        ])
+        settingsBox.contentView = settingsContent
+
+        container.addArrangedSubview(permBox)
+        container.addArrangedSubview(settingsBox)
+
+        let wrapper = NSView()
+        wrapper.addSubview(container)
+        NSLayoutConstraint.activate([
+            container.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor),
+            container.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor),
+            container.topAnchor.constraint(equalTo: wrapper.topAnchor, constant: 4),
+            container.bottomAnchor.constraint(lessThanOrEqualTo: wrapper.bottomAnchor),
+            permBox.widthAnchor.constraint(equalTo: container.widthAnchor),
+            settingsBox.widthAnchor.constraint(equalTo: container.widthAnchor),
+        ])
+        return wrapper
+    }
+
+    private func buildHistoryTab() -> NSView {
+        let root = NSStackView()
+        root.orientation = .vertical
+        root.alignment = .leading
+        root.spacing = 10
+        root.translatesAutoresizingMaskIntoConstraints = false
+
+        // 顶部工具栏
+        historyStatsLabel.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        historyStatsLabel.setContentHuggingPriority(.init(1), for: .horizontal)
+
+        refreshHistoryButton.bezelStyle = .rounded
+        refreshHistoryButton.target = self
+        refreshHistoryButton.action = #selector(refreshHistoryClicked)
+
+        retryAllButton.bezelStyle = .rounded
+        retryAllButton.target = self
+        retryAllButton.action = #selector(retryAllClicked)
+
+        revealOutboxButton.bezelStyle = .rounded
+        revealOutboxButton.target = self
+        revealOutboxButton.action = #selector(revealOutboxClicked)
+
+        let toolbar = NSStackView(views: [historyStatsLabel, refreshHistoryButton, retryAllButton, revealOutboxButton])
+        toolbar.orientation = .horizontal
+        toolbar.alignment = .centerY
+        toolbar.spacing = 8
+
+        // 历史列表表格
+        let colStatus = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("status"))
+        colStatus.title = "状态"
+        colStatus.width = 78
+        colStatus.minWidth = 68
+
+        let colTime = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("time"))
+        colTime.title = "时间"
+        colTime.width = 104
+        colTime.minWidth = 88
+
+        let colTarget = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("target"))
+        colTarget.title = "目标与模式"
+        colTarget.width = 132
+        colTarget.minWidth = 100
+
+        let colSummary = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("summary"))
+        colSummary.title = "摘要"
+        colSummary.width = 280
+        colSummary.minWidth = 140
+        colSummary.resizingMask = .autoresizingMask
+
+        for col in [colStatus, colTime, colTarget, colSummary] {
+            historyTableView.addTableColumn(col)
+        }
+        historyTableView.usesAlternatingRowBackgroundColors = true
+        historyTableView.rowHeight = 24
+        historyTableView.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
+        historyTableView.allowsMultipleSelection = false
+        historyTableView.allowsEmptySelection = true
+        historyTableView.dataSource = self
+        historyTableView.delegate = self
+
+        let tableScroll = NSScrollView()
+        tableScroll.documentView = historyTableView
+        tableScroll.hasVerticalScroller = true
+        tableScroll.autohidesScrollers = true
+        tableScroll.borderType = .bezelBorder
+        tableScroll.translatesAutoresizingMaskIntoConstraints = false
+        tableScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 180).isActive = true
+
+        // 底部详情栏
+        detailHeaderLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+        detailHeaderLabel.textColor = .secondaryLabelColor
+        detailHeaderLabel.setContentHuggingPriority(.init(1), for: .horizontal)
+
+        retrySelectedButton.bezelStyle = .rounded
+        retrySelectedButton.target = self
+        retrySelectedButton.action = #selector(retrySelectedClicked)
+        retrySelectedButton.isHidden = true
+
+        let detailHeader = NSStackView(views: [detailHeaderLabel, retrySelectedButton])
+        detailHeader.orientation = .horizontal
+        detailHeader.alignment = .centerY
+        detailHeader.spacing = 8
+
+        detailTextView.isEditable = false
+        detailTextView.isSelectable = true
+        detailTextView.isRichText = false
+        detailTextView.font = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
+        detailTextView.textContainerInset = NSSize(width: 6, height: 6)
+        detailTextView.isVerticallyResizable = true
+        detailTextView.isHorizontallyResizable = false
+        detailTextView.autoresizingMask = [.width]
+        detailTextView.textContainer?.widthTracksTextView = true
+
+        let detailScroll = NSScrollView()
+        detailScroll.documentView = detailTextView
+        detailScroll.hasVerticalScroller = true
+        detailScroll.autohidesScrollers = true
+        detailScroll.borderType = .bezelBorder
+        detailScroll.translatesAutoresizingMaskIntoConstraints = false
+        detailScroll.heightAnchor.constraint(equalToConstant: 145).isActive = true
+
+        root.addArrangedSubview(toolbar)
+        root.addArrangedSubview(tableScroll)
+        root.addArrangedSubview(detailHeader)
+        root.addArrangedSubview(detailScroll)
+
+        let wrapper = NSView()
+        wrapper.addSubview(root)
+        NSLayoutConstraint.activate([
+            root.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor),
+            root.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor),
+            root.topAnchor.constraint(equalTo: wrapper.topAnchor, constant: 4),
+            root.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor),
+            toolbar.widthAnchor.constraint(equalTo: root.widthAnchor),
+            tableScroll.widthAnchor.constraint(equalTo: root.widthAnchor),
+            detailHeader.widthAnchor.constraint(equalTo: root.widthAnchor),
+            detailScroll.widthAnchor.constraint(equalTo: root.widthAnchor),
+        ])
+        return wrapper
+    }
+
+    private func makeSectionBox(title: String) -> NSBox {
+        let box = NSBox()
+        box.title = title
+        box.titlePosition = .atTop
+        box.boxType = .primary
+        box.translatesAutoresizingMaskIntoConstraints = false
+        return box
+    }
+
+    private func makeSettingRow(label: String, control: NSView) -> NSView {
+        let title = NSTextField(labelWithString: label)
+        title.font = NSFont.systemFont(ofSize: 12.5)
+        title.alignment = .right
+        title.translatesAutoresizingMaskIntoConstraints = false
+        title.widthAnchor.constraint(equalToConstant: 112).isActive = true
+
+        let row = NSStackView(views: [title, control])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 12
+        return row
+    }
+
+    private func makeMutedNote(_ text: String) -> NSTextField {
+        let label = NSTextField(wrappingLabelWithString: text)
+        label.font = NSFont.systemFont(ofSize: 11)
+        label.textColor = .secondaryLabelColor
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return label
+    }
+
+    // MARK: 刷新与状态同步
+
+    func refreshAll() {
+        refreshStatusAndPermissions()
+        refreshSettingsControls()
+        refreshHistory()
+    }
+
+    func refreshStatusAndPermissions() {
+        let accessibility = accessibilityProvider()
+        let screen = screenCaptureProvider()
+
+        statusDot.textColor = accessibility ? .systemGreen : .systemOrange
+        statusLineLabel.stringValue = accessibility
+            ? "运行中 · 双击 ⌥ 监听已激活（有选字发文字，没选字进框选截图）"
+            : "运行中 · 需授予辅助功能权限后双击 ⌥ 才会生效"
+
+        accessibilityLabel.stringValue = accessibility
+            ? "✅ 辅助功能：已授权（外部 App 双击 ⌥ 与抓选字均可用）"
+            : "⚠️ 辅助功能：未授权（外部 App 响应双击 ⌥ 与抓选字必须先开启）"
+        accessibilityLabel.textColor = accessibility ? .labelColor : .systemOrange
+        accessibilityButton.title = accessibility ? "打开设置" : "去授权"
+
+        screenCaptureLabel.stringValue = screen
+            ? "✅ 屏幕录制：已授权（无选字时自动进入框选截图）"
+            : "⚠️ 屏幕录制：未授权（框选截图需开启，首次授权后需退出重开生效）"
+        screenCaptureLabel.textColor = screen ? .labelColor : .systemOrange
+        screenCaptureButton.title = screen ? "打开设置" : "去授权"
+
+        let offScreen = isStatusItemOffScreen?() ?? false
+        offScreenBanner.isHidden = !offScreen
+    }
+
+    func refreshSettingsControls() {
+        bots = botsProvider()
+        botPopup.removeAllItems()
+        let names = bots.map(\.name)
+        botPopup.addItems(withTitles: names.isEmpty ? ["（没找到 bot）"] : names)
+        let configured = BotCatalog.configuredTargetBot(configURL: configURL)
+        let selected = Settings.initialBot(bots: bots, configured: configured)
+        if botPopup.itemTitles.contains(selected) {
+            botPopup.selectItem(withTitle: selected)
+        } else if !names.isEmpty {
+            botPopup.selectItem(at: 0)
+        }
+        botPopup.isEnabled = !bots.isEmpty
+
+        enterModeControl.selectedSegment = Settings.defaultNewChat ? 0 : 1
+        dockSwitch.state = Settings.showInDock ? .on : .off
+        launchSwitch.state = launchAgentManager.isEnabled ? .on : .off
+    }
+
+    func refreshHistory() {
+        let previousSelectedId = selectedHistoryEntry()?.id
+        let loaded = historyStore.load(limit: 100)
+        historyEntries = loaded.entries
+        historyStats = loaded.stats
+        historyStatsLabel.stringValue = historyStats.summaryText
+        retryAllButton.isEnabled = historyStats.failed > 0 && !retrying
+        historyTableView.reloadData()
+
+        if let previousSelectedId,
+           let idx = historyEntries.firstIndex(where: { $0.id == previousSelectedId }) {
+            historyTableView.selectRowIndexes(IndexSet(integer: idx), byExtendingSelection: false)
+        } else if !historyEntries.isEmpty {
+            historyTableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        }
+        updateDetailPane()
+    }
+
+    func selectTab(_ index: Int) {
+        let clamped = max(0, min(1, index))
+        tabControl.selectedSegment = clamped
+        tabView.selectTabViewItem(at: clamped)
+        if clamped == 1 {
+            refreshHistory()
+        } else {
+            refreshStatusAndPermissions()
+            refreshSettingsControls()
+        }
+    }
+
+    // MARK: 显示 / 离屏测试
+
+    func show(reason: OnboardingReason, tab: Int? = nil) {
+        self.reason = reason
+        refreshAll()
+        if let tab {
+            selectTab(tab)
+        }
+        guard NSApp.activationPolicy() != .prohibited else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        if window?.isVisible != true {
+            window?.center()
+        }
+        window?.makeKeyAndOrderFront(nil)
+        window?.orderFrontRegardless()
+        NSLog("A2Orca dashboard window shown reason=%@", reason.rawValue)
+    }
+
+    /// 仅供离屏测试使用：不激活 App、不上屏、不调 orderFront。
+    func prepareOffscreenForTesting(origin: CGPoint = CGPoint(x: -10000, y: -10000)) {
+        window?.setFrameOrigin(origin)
+        refreshAll()
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        refreshAll()
+        onRefresh?()
+    }
+
+    @objc private func appDidBecomeActive() {
+        guard window?.isVisible == true else { return }
+        refreshAll()
+        onRefresh?()
+    }
+
+    // MARK: 测试辅助操作
+
+    func testSelectBot(named name: String) {
+        botPopup.selectItem(withTitle: name)
+        defaultBotChanged()
+    }
+
+    func testSetDefaultNewChat(_ newChat: Bool) {
+        enterModeControl.selectedSegment = newChat ? 0 : 1
+        enterModeChanged()
+    }
+
+    func testSetShowInDock(_ show: Bool) {
+        dockSwitch.state = show ? .on : .off
+        dockSwitchChanged()
+    }
+
+    func testSetLaunchAtLogin(_ enabled: Bool) {
+        launchSwitch.state = enabled ? .on : .off
+        launchSwitchChanged()
+    }
+
+    // MARK: 控件动作
+
+    @objc private func tabSegmentChanged() {
+        selectTab(tabControl.selectedSegment)
+    }
+
+    @objc private func grantAccessibility() {
+        Permissions.promptAccessibilityIfNeeded()
+        Permissions.openPane(accessibility: true)
+        refreshStatusAndPermissions()
+    }
+
+    @objc private func grantScreenCapture() {
+        _ = Permissions.requestScreenCaptureIfNeeded()
+        Permissions.openPane(accessibility: false)
+        refreshStatusAndPermissions()
+    }
+
+    @objc private func defaultBotChanged() {
+        guard let title = botPopup.titleOfSelectedItem,
+              bots.contains(where: { $0.name == title })
+        else { return }
+        do {
+            try BotCatalog.saveConfiguredTargetBot(title, configURL: configURL)
+            Settings.defaultBot = title
+            showSettingsFeedback("已将默认目标 Bot 更新为「\(title)」并同步写入 config.json。", isError: false)
+        } catch {
+            showSettingsFeedback("保存默认 Bot 失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    @objc private func enterModeChanged() {
+        let newChat = enterModeControl.selectedSegment == 0
+        Settings.defaultNewChat = newChat
+        let desc = newChat ? "Enter 新建独立会话，⌘Enter 复用入口" : "Enter 复用固定入口，⌘Enter 新建会话"
+        showSettingsFeedback("已切换默认投递方式：\(desc)。", isError: false)
+    }
+
+    @objc private func dockSwitchChanged() {
+        let enabled = dockSwitch.state == .on
+        Settings.showInDock = enabled
+        onDockVisibilityChanged?(enabled)
+        showSettingsFeedback(enabled ? "已开启 Dock 图标显示。" : "已隐藏 Dock 图标（菜单栏图标与双击 ⌥ 照常运行）。", isError: false)
+    }
+
+    @objc private func launchSwitchChanged() {
+        let enabled = launchSwitch.state == .on
+        do {
+            try launchAgentManager.setEnabled(enabled)
+            showSettingsFeedback(enabled ? "已开启登录自动后台启动。" : "已关闭开机自动启动。", isError: false)
+        } catch {
+            launchSwitch.state = launchAgentManager.isEnabled ? .on : .off
+            showSettingsFeedback("更新开机自启失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    private func showSettingsFeedback(_ message: String, isError: Bool) {
+        settingsFeedbackLabel.stringValue = message
+        settingsFeedbackLabel.textColor = isError ? .systemRed : .secondaryLabelColor
+        settingsFeedbackLabel.isHidden = false
+    }
+
+    @objc private func tryDispatchClicked() {
+        if NSApp.activationPolicy() != .prohibited {
+            window?.orderOut(nil)
+        }
+        onTryDispatch?()
+    }
+
+    @objc private func shotClicked() {
+        if NSApp.activationPolicy() != .prohibited {
+            window?.orderOut(nil)
+        }
+        onTriggerShot?()
+    }
+
+    @objc private func quitClicked() {
+        onQuit?()
+    }
+
+    @objc private func refreshHistoryClicked() {
+        refreshHistory()
+    }
+
+    @objc private func retryAllClicked() {
+        performRetry(entryId: nil)
+    }
+
+    @objc private func retrySelectedClicked() {
+        guard let entry = selectedHistoryEntry(), entry.status == .failed else { return }
+        performRetry(entryId: entry.id)
+    }
+
+    private func performRetry(entryId: String?) {
+        guard !retrying else { return }
+        retrying = true
+        retryAllButton.isEnabled = false
+        retrySelectedButton.isEnabled = false
+        historyStatsLabel.stringValue = entryId == nil ? "正在重发全部失败条目…" : "正在重发选中条目…"
+
+        retryHandler(entryId) { [weak self] _ in
+            let finishOnMain = {
+                guard let self else { return }
+                self.retrying = false
+                self.refreshHistory()
+            }
+            if Thread.isMainThread {
+                finishOnMain()
+            } else {
+                DispatchQueue.main.async(execute: finishOnMain)
+            }
+        }
+    }
+
+    @objc private func revealOutboxClicked() {
+        guard NSApp.activationPolicy() != .prohibited else { return }
+        let dir = historyStore.directory
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        NSWorkspace.shared.activateFileViewerSelecting([dir])
+    }
+
+    // MARK: NSTableViewDataSource & NSTableViewDelegate
+
+    func numberOfRows(in tableView: NSTableView) -> Int {
+        historyEntries.count
+    }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard row >= 0, row < historyEntries.count, let colId = tableColumn?.identifier else { return nil }
+        let entry = historyEntries[row]
+        let cellId = NSUserInterfaceItemIdentifier("cell-\(colId.rawValue)")
+        let cell: NSTableCellView
+        if let reused = tableView.makeView(withIdentifier: cellId, owner: self) as? NSTableCellView {
+            cell = reused
+        } else {
+            cell = NSTableCellView()
+            cell.identifier = cellId
+            let tf = NSTextField(labelWithString: "")
+            tf.lineBreakMode = .byTruncatingTail
+            tf.font = NSFont.systemFont(ofSize: 12)
+            tf.translatesAutoresizingMaskIntoConstraints = false
+            cell.addSubview(tf)
+            cell.textField = tf
+            NSLayoutConstraint.activate([
+                tf.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 4),
+                tf.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4),
+                tf.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            ])
+        }
+
+        switch colId.rawValue {
+        case "status":
+            cell.textField?.stringValue = entry.status.badgeText
+            switch entry.status {
+            case .sent: cell.textField?.textColor = .labelColor
+            case .failed: cell.textField?.textColor = .systemRed
+            case .pending: cell.textField?.textColor = .systemOrange
+            case .unknown: cell.textField?.textColor = .secondaryLabelColor
+            }
+        case "time":
+            cell.textField?.stringValue = entry.formattedTime
+            cell.textField?.textColor = .secondaryLabelColor
+        case "target":
+            cell.textField?.stringValue = entry.targetAndModeDisplay
+            cell.textField?.textColor = .labelColor
+        case "summary":
+            cell.textField?.stringValue = entry.summary
+            cell.textField?.textColor = .labelColor
+        default:
+            cell.textField?.stringValue = ""
+        }
+        return cell
+    }
+
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        updateDetailPane()
+    }
+
+    private func selectedHistoryEntry() -> HistoryEntry? {
+        let row = historyTableView.selectedRow
+        guard row >= 0, row < historyEntries.count else { return nil }
+        return historyEntries[row]
+    }
+
+    private func updateDetailPane() {
+        guard let entry = selectedHistoryEntry() else {
+            detailHeaderLabel.stringValue = historyEntries.isEmpty ? "暂无历史记录" : "选择一条记录查看详情"
+            retrySelectedButton.isHidden = true
+            detailTextView.string = ""
+            return
+        }
+
+        detailHeaderLabel.stringValue = "\(entry.status.badgeText) · \(entry.targetAndModeDisplay) · \(entry.formattedTime)"
+        let canRetry = entry.status == .failed
+        retrySelectedButton.isHidden = !canRetry
+        retrySelectedButton.isEnabled = canRetry && !retrying
+
+        var lines: [String] = []
+        lines.append("记录 ID：\(entry.id)")
+        lines.append("状态：\(entry.status.badgeText)（尝试 \(entry.attempts) 次）")
+        lines.append("时间：\(entry.createdAtRaw.isEmpty ? "—" : entry.createdAtRaw)")
+        lines.append("目标 Bot：\(entry.bot)（\(entry.modeDisplay)）")
+        if !entry.source.isEmpty {
+            lines.append("来源：\(entry.source)")
+        }
+        if let chatId = entry.chatId {
+            lines.append("会话 ID：\(chatId)")
+        }
+        if let messageId = entry.messageId {
+            lines.append("消息 ID：\(messageId)")
+        }
+        if let error = entry.error {
+            lines.append("失败原因：\(error)")
+        }
+        lines.append("")
+        lines.append("——— 正文 ———")
+        lines.append(entry.body.isEmpty ? "（无正文）" : entry.body)
+        detailTextView.string = lines.joined(separator: "\n")
+    }
+}

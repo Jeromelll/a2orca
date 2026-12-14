@@ -163,6 +163,40 @@ test("retry：chatMode=new 且 outbox 已有非空 chatId 时优先复用该 cha
   assert.equal(t.outbox()[0].chatId, "chat-new-existing-42");
 });
 
+test("retry <id>：只重发指定的失败条目，其它失败条目保持不变", () => {
+  const t = setup();
+  const outboxMod = require("../bridge/lib/outbox");
+  const e1 = outboxMod.createEntry(t.outboxDir, {
+    bot: "主",
+    subject: "失败条一",
+    body: "内容一",
+    from: "app:a2orca",
+    chatMode: "new",
+    chatId: null,
+  });
+  outboxMod.updateEntry(t.outboxDir, e1.id, { status: "failed", error: "err1", attempts: 1 });
+  const e2 = outboxMod.createEntry(t.outboxDir, {
+    bot: "主",
+    subject: "失败条二",
+    body: "内容二",
+    from: "app:a2orca",
+    chatMode: "new",
+    chatId: null,
+  });
+  outboxMod.updateEntry(t.outboxDir, e2.id, { status: "failed", error: "err2", attempts: 1 });
+
+  const r = t.run(["retry", e2.id], { A2ORCA_STUB_CHAT_ID: "chat-single-retry" });
+  assert.equal(r.status, 0, r.stderr);
+
+  const sends = t.calls().filter((c) => c[0] === "orchestration" && c[1] === "send");
+  assert.equal(sends.length, 1);
+  assert.equal(argValue(sends[0], "--subject"), "失败条二");
+
+  const entries = new Map(t.outbox().map((e) => [e.id, e]));
+  assert.equal(entries.get(e1.id).status, "failed");
+  assert.equal(entries.get(e2.id).status, "sent");
+});
+
 test("send：复用到入口会话仍保持 [入口] 前缀与 entryChats 复用", () => {
   const t = setup();
   t.run(["send", "--text", "初始化入口"], { A2ORCA_STUB_CHAT_ID: "chat-entry-keep" });

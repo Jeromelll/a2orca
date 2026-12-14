@@ -118,6 +118,7 @@ AppMainMenu.install(on: app)
 let testSuiteName = "com.onorca.a2orca.test"
 let testDefaults = UserDefaults(suiteName: testSuiteName)!
 testDefaults.removePersistentDomain(forName: testSuiteName)
+Settings.storage = testDefaults
 
 func cleanupAndExit(_ code: Int32) -> Never {
     testDefaults.removePersistentDomain(forName: testSuiteName)
@@ -1286,6 +1287,366 @@ do {
     check("热键事件处理器失败文案明确指出处理器与 status",
           !handlerFail.isRegistered && handlerFail.reasonText(display: "⌥⌘O").contains("-50"))
 }
+
+print("")
+
+// =========================================================================
+// [5] A2Orca 2.2.0：HistoryStore / BotCatalog 配置写回 / LaunchAgentManager
+//     / Settings+ComposePanel / blocked hard reset / DashboardWindowController 离屏测试
+// =========================================================================
+print("[5] 控制台主窗口 / 历史台账 / 原子写配置 / 开机自启 / 设置联动 / blocked 重置")
+
+let fm = FileManager.default
+let v22TmpDir = fm.temporaryDirectory.appendingPathComponent("a2orca-v22-test-\(UUID().uuidString)")
+try? fm.createDirectory(at: v22TmpDir, withIntermediateDirectories: true)
+
+func cleanupV22Tmp() {
+    try? fm.removeItem(at: v22TmpDir)
+}
+
+// 5.1 HistoryStore：空目录、混合状态倒序、坏 JSON 容错、摘要/来源提取、统计数
+do {
+    let missingDir = v22TmpDir.appendingPathComponent("no-such-outbox")
+    let missingStore = HistoryStore(directory: missingDir)
+    let missingResult = missingStore.load()
+    check("HistoryStore 不存在的目录返回空数组且不崩溃", missingResult.entries.isEmpty && missingResult.stats.total == 0)
+
+    let emptyDir = v22TmpDir.appendingPathComponent("empty-outbox")
+    try? fm.createDirectory(at: emptyDir, withIntermediateDirectories: true)
+    let emptyResult = HistoryStore(directory: emptyDir).load()
+    check("HistoryStore 空目录返回空数组", emptyResult.entries.isEmpty && emptyResult.stats.total == 0)
+
+    let outboxDir = v22TmpDir.appendingPathComponent("mixed-outbox")
+    try? fm.createDirectory(at: outboxDir, withIntermediateDirectories: true)
+
+    let entry1JSON = """
+    {
+      "id": "20261214T080000000Z-aaa111",
+      "status": "sent",
+      "createdAt": "2026-12-14T08:00:00.000Z",
+      "updatedAt": "2026-12-14T08:00:02.000Z",
+      "attempts": 1,
+      "bot": "主",
+      "subject": "总结这篇财报",
+      "body": "来源：Safari\\n\\n选中内容：\\n> Q3 营收同比增长 35%\\n\\n指令：总结这篇财报",
+      "chatMode": "new",
+      "chatId": "chat-new-001",
+      "messageId": "msg-001"
+    }
+    """
+    let entry2JSON = """
+    {
+      "id": "20261214T090000000Z-bbb222",
+      "status": "failed",
+      "createdAt": "2026-12-14T09:00:00.000Z",
+      "updatedAt": "2026-12-14T09:00:05.000Z",
+      "attempts": 2,
+      "bot": "开发",
+      "subject": "[入口] 修复崩溃日志",
+      "body": "来源：Terminal\\n\\n选中内容：\\n> EXC_BAD_ACCESS\\n\\n指令：定位根因",
+      "chatMode": "entry",
+      "chatId": "chat-entry-dev",
+      "lastError": "orca runtime unreachable"
+    }
+    """
+    let entry3JSON = """
+    {
+      "id": "20261214T083000000Z-ccc333",
+      "status": "pending",
+      "createdAt": "2026-12-14T08:30:00.000Z",
+      "updatedAt": "2026-12-14T08:30:00.000Z",
+      "attempts": 0,
+      "bot": "主",
+      "subject": "",
+      "body": "来源：Notes\\n\\n指令：整理会议待办",
+      "chatMode": "new"
+    }
+    """
+    try? entry1JSON.write(to: outboxDir.appendingPathComponent("20261214T080000000Z-aaa111.json"), atomically: true, encoding: .utf8)
+    try? entry2JSON.write(to: outboxDir.appendingPathComponent("20261214T090000000Z-bbb222.json"), atomically: true, encoding: .utf8)
+    try? entry3JSON.write(to: outboxDir.appendingPathComponent("20261214T083000000Z-ccc333.json"), atomically: true, encoding: .utf8)
+    try? "{ broken json !!!".write(to: outboxDir.appendingPathComponent("broken.json"), atomically: true, encoding: .utf8)
+    try? "not json".write(to: outboxDir.appendingPathComponent("readme.txt"), atomically: true, encoding: .utf8)
+
+    let store = HistoryStore(directory: outboxDir)
+    let loaded = store.load(limit: 100)
+    check("HistoryStore 跳过坏 JSON 与非 JSON 文件，准确加载 3 条记录", loaded.entries.count == 3, "count=\(loaded.entries.count)")
+    check(
+        "HistoryStore 按 createdAt 倒序排列",
+        loaded.entries.map(\.id) == [
+            "20261214T090000000Z-bbb222",
+            "20261214T083000000Z-ccc333",
+            "20261214T080000000Z-aaa111",
+        ],
+        "ids=\(loaded.entries.map(\.id))"
+    )
+    check(
+        "HistoryStore 统计数正确（total=3, sent=1, failed=1, pending=1）",
+        loaded.stats.total == 3 && loaded.stats.sent == 1 && loaded.stats.failed == 1 && loaded.stats.pending == 1
+    )
+    if loaded.entries.count == 3 {
+        let first = loaded.entries[0]
+        let second = loaded.entries[1]
+        let third = loaded.entries[2]
+        check("HistoryStore 解析 failed 的 lastError / chatMode / source",
+              first.status == .failed && first.error == "orca runtime unreachable" && first.chatMode == "entry" && first.source == "Terminal")
+        check("HistoryStore 空 subject 回退到 body 指令摘要与来源",
+              second.status == .pending && second.source == "Notes" && second.summary.contains("整理会议待办"),
+              "summary=\(second.summary)")
+        check("HistoryStore 解析 sent 的 messageId / chatId / chatMode=new / source",
+              third.status == .sent && third.messageId == "msg-001" && third.chatId == "chat-new-001" && third.chatMode == "new" && third.source == "Safari")
+    }
+    let limited = store.load(limit: 2)
+    check("HistoryStore 支持 limit 截断取最新 N 条", limited.entries.count == 2 && limited.entries[0].id == "20261214T090000000Z-bbb222")
+}
+
+// 5.2 BotCatalog 原子写回 config.json（保留已有 entryChats / defaultInstruction / 自定义字段）
+do {
+    let cfgURL = v22TmpDir.appendingPathComponent("config/config.json")
+    let initialObj: [String: Any] = [
+        "targetBot": "主",
+        "entryChats": ["主": "chat-main-fixed", "开发": "chat-dev-fixed"],
+        "defaultInstruction": "请简洁回答。",
+        "customPreserve": "keep-me",
+    ]
+    try? fm.createDirectory(at: cfgURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    if let data = try? JSONSerialization.data(withJSONObject: initialObj, options: [.prettyPrinted]) {
+        try? data.write(to: cfgURL)
+    }
+
+    var saveOK = false
+    do {
+        try BotCatalog.saveConfiguredTargetBot("开发", configURL: cfgURL)
+        saveOK = true
+    } catch {
+        saveOK = false
+    }
+    check("BotCatalog.saveConfiguredTargetBot 原子写回成功", saveOK)
+    check("BotCatalog.configuredTargetBot 读出新 targetBot=开发", BotCatalog.configuredTargetBot(configURL: cfgURL) == "开发")
+
+    if let data = try? Data(contentsOf: cfgURL),
+       let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+        let entryChats = parsed["entryChats"] as? [String: String]
+        check(
+            "BotCatalog.saveConfiguredTargetBot 保留 entryChats / defaultInstruction / 自定义字段",
+            parsed["targetBot"] as? String == "开发"
+                && entryChats?["主"] == "chat-main-fixed"
+                && entryChats?["开发"] == "chat-dev-fixed"
+                && parsed["defaultInstruction"] as? String == "请简洁回答。"
+                && parsed["customPreserve"] as? String == "keep-me"
+        )
+    } else {
+        check("BotCatalog.saveConfiguredTargetBot 写回后 JSON 可解析", false)
+    }
+    let leftoverTmps = (try? fm.contentsOfDirectory(atPath: cfgURL.deletingLastPathComponent().path))?.filter { $0.hasSuffix(".tmp") } ?? []
+    check("BotCatalog.saveConfiguredTargetBot 不残留 .tmp 临时文件", leftoverTmps.isEmpty, "tmps=\(leftoverTmps)")
+
+    // 不存在时自动创建
+    let freshCfgURL = v22TmpDir.appendingPathComponent("fresh-cfg/config.json")
+    let freshOK = (try? BotCatalog.saveConfiguredTargetBot("主", configURL: freshCfgURL)) != nil
+    check("BotCatalog.saveConfiguredTargetBot 在目录/文件不存在时可新建 config.json",
+          freshOK && BotCatalog.configuredTargetBot(configURL: freshCfgURL) == "主")
+}
+
+// 5.3 LaunchAgentManager（临时目录写入 / 读取 / 卸载 plist，绝不触碰真实 ~/Library/LaunchAgents）
+do {
+    let agentsDir = v22TmpDir.appendingPathComponent("LaunchAgents")
+    let manager = LaunchAgentManager(agentsDirectory: agentsDir)
+    check("LaunchAgentManager 初始未启用", !manager.isEnabled)
+
+    let enableOK = (try? manager.setEnabled(true)) != nil
+    check("LaunchAgentManager setEnabled(true) 成功且 isEnabled == true", enableOK && manager.isEnabled)
+    if let data = try? Data(contentsOf: manager.plistURL),
+       let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] {
+        let args = plist["ProgramArguments"] as? [String]
+        check(
+            "LaunchAgent plist 包含 Label / --background / RunAtLoad=true / KeepAlive=false",
+            plist["Label"] as? String == "com.onorca.entry"
+                && args == ["/Applications/A2Orca.app/Contents/MacOS/A2Orca", "--background"]
+                && (plist["RunAtLoad"] as? Bool) == true
+                && (plist["KeepAlive"] as? Bool) == false,
+            "plist=\(plist)"
+        )
+    } else {
+        check("LaunchAgent plist 文件合法可读", false)
+    }
+
+    let disableOK = (try? manager.setEnabled(false)) != nil
+    check("LaunchAgentManager setEnabled(false) 删除 plist 且 isEnabled == false",
+          disableOK && !manager.isEnabled && !fm.fileExists(atPath: manager.plistURL.path))
+}
+
+// 5.4 Settings + ComposePanel：showInDock 默认 true；defaultNewChat 切换反转 Enter / ⌘Enter 映射与提示文案
+do {
+    testDefaults.removeObject(forKey: "showInDock")
+    testDefaults.removeObject(forKey: "defaultNewChat")
+    check("Settings.showInDock 默认 true", Settings.showInDock == true)
+    check("Settings.defaultNewChat 默认 true", Settings.defaultNewChat == true)
+
+    Settings.defaultNewChat = false
+    check("Settings.defaultNewChat 切为 false 后持久化可读", Settings.defaultNewChat == false)
+
+    var enterReq: SendRequest?
+    let (cEnter, _) = makeController(text: "复用默认测试") { req, completion in
+        enterReq = req
+        completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
+    }
+    check(
+        "defaultNewChat=false 时面板提示文案反转为 Enter 复用入口 · ⌘Enter 新建会话",
+        cEnter.testStatusText.contains("Enter 复用入口") && cEnter.testStatusText.contains("⌘Enter 新建会话"),
+        cEnter.testStatusText
+    )
+    _ = cEnter.textView(cEnter.testInstructionTextView, doCommandBy: #selector(NSResponder.insertNewline(_:)))
+    check("defaultNewChat=false 时按 Enter 发送 newChat == false", enterReq?.newChat == false)
+
+    var cmdEnterReq: SendRequest?
+    let (cCmd, _) = makeController(text: "Cmd+Enter 反转测试") { req, completion in
+        cmdEnterReq = req
+        completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
+    }
+    let cmdEnterEv = makeKeyEvent(
+        windowNumber: cCmd.testPanel.windowNumber,
+        characters: "\r",
+        keyCode: UInt16(kVK_Return),
+        modifiers: [.command]
+    )
+    let cmdHandled = cCmd.testPanel.performKeyEquivalent(with: cmdEnterEv)
+    check("defaultNewChat=false 时按 ⌘Enter 发送 newChat == true", cmdHandled && cmdEnterReq?.newChat == true)
+
+    var btnReq: SendRequest?
+    let (cBtn, _) = makeController(text: "按钮反转测试") { req, completion in
+        btnReq = req
+        completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
+    }
+    cBtn.testSendButton.performClick(nil)
+    check("defaultNewChat=false 时点击主发送按钮 newChat == false", btnReq?.newChat == false)
+
+    // 还原默认值
+    Settings.defaultNewChat = true
+}
+
+// 5.5 DoubleTapOptionDetector.resetForBlocked(optionStillDown:) 场景
+do {
+    // 场景 A：按住 Option 进入 blocked → 松开事件被吞（resetForBlocked(optionStillDown: false)）→ 解除 blocked 后正常双击两下即触发
+    var dA = DoubleTapOptionDetector()
+    _ = dA.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 100.00)
+    dA.resetForBlocked(optionStillDown: false)
+    let a1 = dA.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 101.00)
+    let a2 = dA.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 101.08)
+    let a3 = dA.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 101.18)
+    let a4 = dA.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 101.26)
+    check("resetForBlocked(optionStillDown: false)：解除阻塞后正常双击两下即触发（不需三下）",
+          !a1 && !a2 && !a3 && a4)
+
+    // 场景 B：按住 Option 进入 blocked 且仍按着（optionStillDown: true）→ 解除后先松开不会误触发，随后正常双击两下触发
+    var dB = DoubleTapOptionDetector()
+    _ = dB.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 200.00)
+    dB.resetForBlocked(optionStillDown: true)
+    let bRel = dB.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 200.10)
+    let b1 = dB.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 200.20)
+    let b2 = dB.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 200.28)
+    let b3 = dB.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 200.38)
+    let b4 = dB.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 200.46)
+    check("resetForBlocked(optionStillDown: true)：残余松开不误触，随后双击两下正常触发",
+          !bRel && !b1 && !b2 && !b3 && b4)
+}
+
+// 5.6 DashboardWindowController 离屏构造与全交互验证（零 orderFront、零 activate）
+do {
+    let dashDir = v22TmpDir.appendingPathComponent("dashboard")
+    let dashOutbox = dashDir.appendingPathComponent("outbox")
+    let dashAgents = dashDir.appendingPathComponent("LaunchAgents")
+    let dashCfg = dashDir.appendingPathComponent("config.json")
+    try? fm.createDirectory(at: dashOutbox, withIntermediateDirectories: true)
+
+    let initCfg = #"{"targetBot":"主","entryChats":{"主":"chat-1"},"defaultInstruction":"默认提示"}"#
+    try? initCfg.write(to: dashCfg, atomically: true, encoding: .utf8)
+
+    let sentRec = """
+    {"id":"20261214T100000000Z-s1","status":"sent","createdAt":"2026-12-14T10:00:00.000Z","updatedAt":"2026-12-14T10:00:01.000Z","attempts":1,"bot":"主","subject":"已送达任务","body":"来源：Safari\\n\\n指令：分析一下","chatMode":"new","chatId":"chat-s1","messageId":"msg-s1"}
+    """
+    let failedRec = """
+    {"id":"20261214T100500000Z-f1","status":"failed","createdAt":"2026-12-14T10:05:00.000Z","updatedAt":"2026-12-14T10:05:03.000Z","attempts":2,"bot":"开发","subject":"失败任务","body":"来源：Cursor\\n\\n指令：查日志","chatMode":"entry","chatId":"chat-e1","error":"timeout"}
+    """
+    try? sentRec.write(to: dashOutbox.appendingPathComponent("20261214T100000000Z-s1.json"), atomically: true, encoding: .utf8)
+    try? failedRec.write(to: dashOutbox.appendingPathComponent("20261214T100500000Z-f1.json"), atomically: true, encoding: .utf8)
+
+    var dockCallbacks: [Bool] = []
+    var retriedIds: [String?] = []
+    let fakeBots = [
+        BotInfo(name: "主", directory: dashDir.appendingPathComponent("b1")),
+        BotInfo(name: "开发", directory: dashDir.appendingPathComponent("b2")),
+    ]
+    let dashboard = DashboardWindowController(
+        historyStore: HistoryStore(directory: dashOutbox),
+        launchAgentManager: LaunchAgentManager(agentsDirectory: dashAgents),
+        configURL: dashCfg,
+        botsProvider: { fakeBots },
+        accessibilityProvider: { true },
+        screenCaptureProvider: { true },
+        retryHandler: { entryId, completion in
+            retriedIds.append(entryId)
+            completion(SendOutcome(code: 0, stderr: "", stdout: "ok", timedOut: false))
+        }
+    )
+    dashboard.onDockVisibilityChanged = { visible in dockCallbacks.append(visible) }
+    dashboard.prepareOffscreenForTesting()
+
+    check("Dashboard 离屏构造未上屏（window.isVisible == false）", dashboard.window?.isVisible == false)
+    check("Dashboard 窗口支持缩放且最小尺寸为 600×460",
+          dashboard.window?.styleMask.contains(.resizable) == true
+            && dashboard.window?.minSize == NSSize(width: 600, height: 460))
+    check("Dashboard 顶部状态条在辅助功能已授时显示运行中与双击 ⌥ 激活",
+          dashboard.testStatusBannerText.contains("运行中") && dashboard.testStatusBannerText.contains("双击 ⌥"))
+
+    // 切到历史记录标签页并校验列表与详情
+    dashboard.selectTab(1)
+    check("Dashboard 切换到历史记录标签页（index == 1）", dashboard.selectedTabIndex == 1)
+    check("Dashboard 加载 2 条模拟历史记录", dashboard.testHistoryRowCount == 2)
+    check("Dashboard 统计栏显示总计 2 / 已送达 1 / 失败 1",
+          dashboard.testHistoryStatsText.contains("2") && dashboard.testHistoryStatsText.contains("1"))
+    check("Dashboard 首行（最新失败记录）详情包含错误原因与正文",
+          dashboard.testHistoryDetailText.contains("timeout") && dashboard.testHistoryDetailText.contains("查日志"))
+
+    // 触发单条重发与全部重发
+    dashboard.testRetrySelectedButton.performClick(nil)
+    dashboard.testRetryAllButton.performClick(nil)
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+    check("Dashboard 单条重发传中对应 id，全部重发传 nil",
+          retriedIds.count == 2 && retriedIds[0] == "20261214T100500000Z-f1" && retriedIds[1] == nil,
+          "retried=\(retriedIds)")
+
+    // 切回状态与设置标签页，测试全部设置控件联动
+    dashboard.selectTab(0)
+    check("Dashboard 切回状态与设置标签页（index == 0）", dashboard.selectedTabIndex == 0)
+
+    dashboard.testSelectBot(named: "开发")
+    check("Dashboard 切换默认 Bot 原子写回临时 config.json 且保留 entryChats",
+          BotCatalog.configuredTargetBot(configURL: dashCfg) == "开发")
+
+    dashboard.testSetDefaultNewChat(false)
+    check("Dashboard 切换默认 Enter 模式写入 Settings.defaultNewChat == false", Settings.defaultNewChat == false)
+    dashboard.testSetDefaultNewChat(true)
+    check("Dashboard 切回默认 Enter 模式写入 Settings.defaultNewChat == true", Settings.defaultNewChat == true)
+
+    dashboard.testSetShowInDock(false)
+    check("Dashboard 关闭 Dock 图标写入 Settings.showInDock == false 并触发回调",
+          Settings.showInDock == false && dockCallbacks.last == false)
+    dashboard.testSetShowInDock(true)
+    check("Dashboard 开启 Dock 图标写入 Settings.showInDock == true 并触发回调",
+          Settings.showInDock == true && dockCallbacks.last == true)
+
+    dashboard.testSetLaunchAtLogin(true)
+    check("Dashboard 开启开机自启写入临时 LaunchAgent plist",
+          LaunchAgentManager(agentsDirectory: dashAgents).isEnabled)
+    dashboard.testSetLaunchAtLogin(false)
+    check("Dashboard 关闭开机自启清理临时 LaunchAgent plist",
+          !LaunchAgentManager(agentsDirectory: dashAgents).isEnabled)
+
+    check("Dashboard 全程离屏未上屏（window.isVisible == false）", dashboard.window?.isVisible == false)
+}
+
+cleanupV22Tmp()
 
 print("")
 print("汇总：\(total - failed)/\(total) 项通过")

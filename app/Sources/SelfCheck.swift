@@ -60,18 +60,7 @@ enum SelfCheck {
         check("拒绝未知修饰键", HotKeySpec.parse("hyper+O") == nil, "")
         check("拒绝只有修饰键", HotKeySpec.parse("⌘") == nil, "")
 
-        // Carbon 运行时：注册一个几乎不会被占用的组合，确认本机真能注册全局热键。
-        let hotKeyCenter = HotKeyCenter.shared
-        let installed = hotKeyCenter.installEventHandler()
-        let probe = HotKeySpec(
-            keyCode: UInt32(kVK_F19),
-            carbonModifiers: UInt32(controlKey | optionKey | shiftKey | cmdKey)
-        )
-        let registered = installed && hotKeyCenter.register(id: 99, spec: probe) { }
-        if registered { hotKeyCenter.unregister(id: 99) }
-        check("Carbon 注册全局热键（事件处理器 + RegisterEventHotKey）", registered, registered ? "已注册并立刻注销" : "注册失败，全局热键不可用")
-
-        // 双击 Option 检测器纯逻辑
+        // 双击 Option 检测器纯逻辑（2.1.0+ 生产不再注册 Carbon 全局热键，移除旧 F19 探针避免热键被占误报）
         var detector = DoubleTapOptionDetector()
         let doubleTapOK = !detector.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 1.00)
             && !detector.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 1.10)
@@ -80,6 +69,15 @@ enum SelfCheck {
         let cooldownOK = !detector.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 1.40)
             && !detector.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 1.48)
         check("双击 ⌥ 检测器（正常双击 + 冷却期防三击）", doubleTapOK && cooldownOK)
+
+        var blockedDet = DoubleTapOptionDetector()
+        _ = blockedDet.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 10.0)
+        blockedDet.resetForBlocked(optionStillDown: false)
+        let afterBlockedOK = !blockedDet.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 11.00)
+            && !blockedDet.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 11.08)
+            && !blockedDet.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 11.18)
+            && blockedDet.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 11.26)
+        check("双击 ⌥ 检测器：resetForBlocked 解除阻塞后正常双击两下即触发", afterBlockedOK)
         print("")
 
         // 2. 发送 argv 拼装
@@ -127,6 +125,11 @@ enum SelfCheck {
             "两个附件",
             twoFiles == ["send", "--bot", "主", "--source-app", "Finder", "--text-file", "-", "--from", "app:a2orca", "--new-chat", "--file", "/a.png", "--file", "/b.png", "--instruction", "两图"],
             twoFiles.joined(separator: " ")
+        )
+        check(
+            "retry 参数拼装（全部重发与单条 ID 重发）",
+            Bridge.retryArguments(entryId: nil) == ["retry"]
+                && Bridge.retryArguments(entryId: "entry-123") == ["retry", "entry-123"]
         )
 
         // GUI 启动（Finder / Launchpad / 登录项）只拿到 PATH=/usr/bin:/bin:/usr/sbin:/sbin，
@@ -272,6 +275,19 @@ enum SelfCheck {
                 && ComposePanelController.evaluateEscAction(hasMarkedText: false, isSending: true) == .blockedWhileSending
                 && ComposePanelController.evaluateEscAction(hasMarkedText: false, isSending: false) == .closePanel
         )
+        check(
+            "面板 Enter/⌘Enter 默认投递映射与文案随 defaultNewChat 正确切换",
+            ComposePanelController.resolvedNewChat(isCommandModifier: false, defaultNewChat: true) == true
+                && ComposePanelController.resolvedNewChat(isCommandModifier: true, defaultNewChat: true) == false
+                && ComposePanelController.resolvedNewChat(isCommandModifier: false, defaultNewChat: false) == false
+                && ComposePanelController.resolvedNewChat(isCommandModifier: true, defaultNewChat: false) == true
+                && ComposePanelController.shortcutHintText(defaultNewChat: false).contains("Enter 复用入口")
+        )
+        check(
+            "HistoryStore 来源与摘要提取纯逻辑",
+            HistoryStore.extractSource(from: "来源：Safari\n\n指令：帮我总结") == "Safari"
+                && HistoryStore.extractSummary(subject: "", body: "来源：Safari\n\n指令：帮我总结", fallback: "id") == "帮我总结"
+        )
         print("")
 
         // 4. 状态项可见性（菜单栏满了会把图标挤到屏幕外）
@@ -366,13 +382,4 @@ enum SelfCheck {
         let ok = process.terminationStatus == 0 && text.hasPrefix("v")
         return (ok, ok ? text : "exit \(process.terminationStatus) \(text)")
     }
-}
-
-enum AppInfo {
-    /// 直接跑裸二进制（没在 .app 里）时没有 Info.plist，退回 dev。
-    static var version: String {
-        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "dev"
-    }
-
-    static let bundleIdentifier = "com.onorca.entry"
 }

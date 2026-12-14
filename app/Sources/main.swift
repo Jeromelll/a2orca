@@ -1,16 +1,14 @@
 import AppKit
 
-// A2Orca —— 菜单栏版的「双击 ⌥ 一键通吃：有选字直接发文字，没选字直接框选截图」。
+// A2Orca —— 「双击 ⌥ 一键通吃：有选字直接发文字，没选字直接框选截图」，配控制台主窗口与 Dock 常驻图标。
 // v1（Chrome 扩展 + bridge/ + Automator 服务）保持不动；这个 App 只是它的另一个入口。
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ComposePanelDelegate {
     private var statusItem: NSStatusItem?
-    private var settingsController: SettingsWindowController?
-    private var permissionsController: PermissionsWindowController?
     private var composePanel: ComposePanelController?
     private var overlay: SelectionOverlayController?
     private var lastSuccessAt: Date?
-    private var guide: OnboardingWindowController?
+    private var dashboard: DashboardWindowController?
     private var showObserver: NSObjectProtocol?
     private var optionMonitor: OptionDoubleTapMonitor?
     /// 后台读选区与「双击 ⌥ 一键通吃」编排器（含 SelectionReadGate 超时看门狗，防 reading 状态卡死）。
@@ -19,36 +17,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
     private var capturingScreenshot = false
     /// nil = 还没查过；true = 确认被挤出屏幕。
     private var statusItemOffScreen: Bool?
-    private let launchShowsGuide: Bool
+    private let launchShowsDashboard: Bool
+    private let launchInBackground: Bool
 
     private var pendingSourceApp: NSRunningApplication?
     private var pendingMouseLocation: CGPoint?
 
-    init(launchShowsGuide: Bool) {
-        self.launchShowsGuide = launchShowsGuide
+    init(launchShowsDashboard: Bool, launchInBackground: Bool) {
+        self.launchShowsDashboard = launchShowsDashboard
+        self.launchInBackground = launchInBackground
         super.init()
     }
 
-    // MARK: 启动
+    // MARK: 启动与生命周期
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.setActivationPolicy(.accessory)
+        applyDockVisibilityPolicy(showInDock: Settings.showInDock)
         AppMainMenu.install()
         Screenshot.sweepStale()
         setupStatusItem()
-        // v2.1.0 改用双击 ⌥ 一键通吃，默认不再注册 ⌥⌘O / ⌥⇧⌘S 复杂 Carbon 热键。
+        // v2.1.0+ 改用双击 ⌥ 一键通吃，默认不再注册 ⌥⌘O / ⌥⇧⌘S 复杂 Carbon 热键。
         HotKeyCenter.shared.unregisterAll()
         startOptionMonitor()
         observeShowRequests()
 
-        if launchShowsGuide {
-            showGuide(reason: .requested)
-        } else if !Settings.didOnboard {
-            showGuide(reason: .firstRun)
+        // 启动行为：
+        // - `--background`（app/install.sh 或开机 LaunchAgent）：静默后台常驻（Dock 显示运行点，绝不弹主窗口、不抢焦点）；
+        // - `--show` 或用户主动直接启动（无 `--background`）：打开并前置「A2Orca 控制台」主窗口。
+        if launchShowsDashboard {
+            showDashboard(reason: .requested)
+        } else if !launchInBackground {
+            let reason: OnboardingReason = Settings.didOnboard ? .requested : .firstRun
+            showDashboard(reason: reason)
         }
 
         // 菜单栏满了以后 macOS 会把状态项摆到屏幕外。启动 3 秒后静默探测一次，
-        // 仅记录状态并在主动打开引导窗口时展示红色提示，绝不自动弹窗打扰。
+        // 仅记录状态并在控制台窗口展示提示，绝不自动弹窗打扰。
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
             self?.checkStatusItemVisibility()
         }
@@ -63,16 +67,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         }
     }
 
-    /// 同一个 Bundle ID 只应有一个实例；`open -a` / 二次启动走这里。
+    /// 关闭控制台窗口（点红叉或按 ⌘W）仅隐藏窗口，绝不退出进程，后台继续监听双击 ⌥。
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+
+    /// 点击 Dock 图标 / Spotlight / `open -a A2Orca` 走这里：拉起并前置控制台主窗口。
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         optionMonitor?.refreshPermissionAndReinstallIfNeeded()
-        showGuide(reason: .requested)
+        showDashboard(reason: .requested)
         return true
     }
 
     /// 每次 App 激活时同步刷新辅助功能授权状态（覆盖运行中被撤销或新授予权限的场景）。
     func applicationDidBecomeActive(_ notification: Notification) {
         optionMonitor?.refreshPermissionAndReinstallIfNeeded()
+    }
+
+    private func applyDockVisibilityPolicy(showInDock: Bool) {
+        guard NSApp.activationPolicy() != .prohibited else { return }
+        NSApp.setActivationPolicy(showInDock ? .regular : .accessory)
     }
 
     private func startOptionMonitor() {
@@ -96,7 +110,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
             queue: .main
         ) { [weak self] _ in
             self?.optionMonitor?.refreshPermissionAndReinstallIfNeeded()
-            self?.showGuide(reason: .requested)
+            self?.showDashboard(reason: .requested)
         }
     }
 
@@ -135,34 +149,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         )
     }
 
-    private func showGuide(reason: OnboardingReason) {
-        if guide == nil {
-            let controller = OnboardingWindowController()
-            controller.onTryDispatch = { [weak self] in
-                self?.triggerUnified(source: .manual)
-            }
-            controller.onOpenSettings = { [weak self] in
-                self?.openSettings()
-            }
-            controller.onQuit = {
-                NSApp.terminate(nil)
-            }
-            controller.isStatusItemOffScreen = { [weak self] in
-                guard let self else { return false }
-                if let known = self.statusItemOffScreen { return known }
-                return self.statusItemIsOffScreen() ?? false
-            }
-            controller.onRefresh = { [weak self] in
-                guard let self else { return }
-                self.optionMonitor?.refreshPermissionAndReinstallIfNeeded()
-                if self.statusItemOffScreen == nil {
-                    self.statusItemOffScreen = self.statusItemIsOffScreen()
-                }
-            }
-            guide = controller
+    private func ensureDashboard() -> DashboardWindowController {
+        if let dashboard { return dashboard }
+        let controller = DashboardWindowController()
+        controller.onTryDispatch = { [weak self] in
+            self?.triggerUnified(source: .manual)
         }
+        controller.onTriggerShot = { [weak self] in
+            self?.triggerManualShot()
+        }
+        controller.onQuit = {
+            NSApp.terminate(nil)
+        }
+        controller.onDockVisibilityChanged = { [weak self] showInDock in
+            self?.applyDockVisibilityPolicy(showInDock: showInDock)
+        }
+        controller.isStatusItemOffScreen = { [weak self] in
+            guard let self else { return false }
+            if let known = self.statusItemOffScreen { return known }
+            return self.statusItemIsOffScreen() ?? false
+        }
+        controller.onRefresh = { [weak self] in
+            guard let self else { return }
+            self.optionMonitor?.refreshPermissionAndReinstallIfNeeded()
+            if self.statusItemOffScreen == nil {
+                self.statusItemOffScreen = self.statusItemIsOffScreen()
+            }
+        }
+        dashboard = controller
+        return controller
+    }
+
+    private func showDashboard(reason: OnboardingReason, tab: Int? = nil) {
+        let controller = ensureDashboard()
         Settings.didOnboard = true
-        guide?.show(reason: reason)
+        controller.show(reason: reason, tab: tab)
     }
 
     func menuWillOpen(_ menu: NSMenu) {
@@ -176,6 +197,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         )
         hintItem.isEnabled = false
         menu.addItem(hintItem)
+
+        menu.addItem(.separator())
+
+        let dashboardItem = NSMenuItem(
+            title: "打开控制台…",
+            action: #selector(openDashboard),
+            keyEquivalent: ","
+        )
+        dashboardItem.target = self
+        menu.addItem(dashboardItem)
+
+        let historyItem = NSMenuItem(
+            title: "历史记录…",
+            action: #selector(openHistory),
+            keyEquivalent: ""
+        )
+        historyItem.target = self
+        menu.addItem(historyItem)
 
         menu.addItem(.separator())
 
@@ -196,14 +235,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         menu.addItem(tryItem)
 
         menu.addItem(.separator())
-        let guideItem = NSMenuItem(title: "权限与引导…", action: #selector(openGuide), keyEquivalent: "")
-        guideItem.target = self
-        menu.addItem(guideItem)
-        let settingsItem = NSMenuItem(title: "设置…", action: #selector(openSettings), keyEquivalent: ",")
-        settingsItem.target = self
-        menu.addItem(settingsItem)
-
-        menu.addItem(.separator())
         let quitItem = NSMenuItem(title: "退出 A2Orca", action: #selector(quit), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
@@ -213,7 +244,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
 
     @objc private func menuTriggerText() { triggerUnified(source: .manual) }
     @objc private func menuTriggerShot() { triggerManualShot() }
-    @objc private func openGuide() { showGuide(reason: .requested) }
+    @objc private func openDashboard() { showDashboard(reason: .requested, tab: 0) }
+    @objc private func openHistory() { showDashboard(reason: .requested, tab: 1) }
 
     /// 一次成功发送后 1.6 秒内不再响应，避免连点或抖动开出两个面板。
     private func isBlocked() -> Bool {
@@ -307,7 +339,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
             return
         }
 
-        // 手动从菜单栏点「框选截图」：前台若是外部 App 则顺带后台短超时读 AX；若前台是本 App 自己则跳过避免误读自身。
+        // 手动从菜单栏/控制台点「框选截图」：前台若是外部 App 则顺带后台短超时读 AX；若前台是本 App 自己则跳过避免误读自身。
         beginScreenshotCapture(sourceApp: sourceApp, skipAXSelection: isSelfApplication(sourceApp))
     }
 
@@ -407,11 +439,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         )
         let controller = ComposePanelController(context: context)
         controller.delegate = self
+        controller.onSendFinished = { [weak self] in
+            self?.dashboard?.refreshHistory()
+        }
         composePanel = controller
         controller.show(near: point)
     }
 
-    /// 从菜单栏点进来的场景，前台 App 是我们自己；这时不要把它当来源。
+    /// 从菜单栏/控制台点进来的场景，前台 App 是我们自己；这时不要把它当来源。
     private func sourceAppName(_ app: NSRunningApplication?) -> String {
         guard let app, !isSelfApplication(app) else { return "" }
         return app.localizedName ?? ""
@@ -421,6 +456,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         lastSuccessAt = Date()
         controller.close()
         if composePanel === controller { composePanel = nil }
+        dashboard?.refreshHistory()
         // 成功不弹通知；截图的临时文件留给 outbox 重发用，启动时按一天清理。
         restoreFocus(controller.restoreApp)
     }
@@ -437,25 +473,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
     private func restoreFocus(_ app: NSRunningApplication?) {
         guard let app else { return }
         app.activate(options: [.activateIgnoringOtherApps])
-    }
-
-    // MARK: 窗口
-
-    @objc func openSettings() {
-        let bots = BotCatalog.load()
-        if settingsController == nil {
-            settingsController = SettingsWindowController(bots: bots) { }
-        } else {
-            settingsController?.update(bots: bots)
-        }
-        settingsController?.show()
-    }
-
-    @objc private func openPermissions() {
-        if permissionsController == nil {
-            permissionsController = PermissionsWindowController()
-        }
-        permissionsController?.show()
     }
 
     @objc private func quit() {
@@ -495,9 +512,10 @@ if arguments.contains("--version") {
     exit(0)
 }
 
-// --show：已经在跑就把窗口叫出来（跨进程通知），不然就带着窗口启动。
-// 这样 `A2Orca --show` 和 `open -a A2Orca` 都能把界面找回来，不依赖菜单栏图标。
+// --show：已经在跑就把控制台窗口叫出来（跨进程通知），不然就带着窗口启动。
+// --background：后台静默常驻（app/install.sh 与开机 LaunchAgent 使用），不弹主窗口不抢焦点。
 let showRequested = arguments.contains("--show")
+let backgroundRequested = arguments.contains("--background")
 if showRequested {
     // 用运行时的 bundle id：测试用的临时包（改了 bundle id）也能自己找到自己。
     let ownBundleID = Bundle.main.bundleIdentifier ?? AppInfo.bundleIdentifier
@@ -511,12 +529,15 @@ if showRequested {
             userInfo: nil,
             deliverImmediately: true
         )
-        print("已通知运行中的 A2Orca（pid \(running.processIdentifier)）把窗口叫出来")
+        print("已通知运行中的 A2Orca（pid \(running.processIdentifier)）把控制台窗口叫出来")
         exit(0)
     }
 }
 
 let application = NSApplication.shared
-let delegate = AppDelegate(launchShowsGuide: showRequested)
+let delegate = AppDelegate(
+    launchShowsDashboard: showRequested,
+    launchInBackground: backgroundRequested
+)
 application.delegate = delegate
 application.run()

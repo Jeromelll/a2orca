@@ -224,12 +224,12 @@ enum SelectionReader {
     }
 
     /// 2) 模拟 ⌘C → 读剪贴板 → 把原剪贴板内容还原。
-    /// 等待 `changeCount` 变化使用稳健窗口（默认 0.50s），总 deadline 0.60s，
+    /// 等待 `changeCount` 变化使用与旧版对齐的稳健窗口（默认 0.55s），总 deadline 0.65s，
     /// 避免 Electron / WebView / 微信等慢应用（~250ms 才响应复制）被过早判空误跳截图或反过来覆盖已还原的用户剪贴板。
     /// **不要在主线程调**：调用方放到后台队列，别用 usleep 冻住 App。
     static func selectedTextViaCopy(
-        changeCountTimeout: TimeInterval = 0.50,
-        totalTimeout: TimeInterval = 0.60,
+        changeCountTimeout: TimeInterval = 0.55,
+        totalTimeout: TimeInterval = 0.65,
         modifierTimeout: TimeInterval = 0.80,
         cancellation: ReadCancellationToken = ReadCancellationToken()
     ) -> String? {
@@ -257,8 +257,8 @@ enum SelectionReader {
         cancellation: ReadCancellationToken,
         waitModifiers: () -> Bool,
         postCopy: () -> Void,
-        changeCountTimeout: TimeInterval = 0.50,
-        totalTimeout: TimeInterval = 0.60,
+        changeCountTimeout: TimeInterval = 0.55,
+        totalTimeout: TimeInterval = 0.65,
         initialWaitMicroseconds: useconds_t = 20_000,
         pollIntervalMicroseconds: useconds_t = 15_000
     ) -> String? {
@@ -283,8 +283,8 @@ enum SelectionReader {
         postCopy()
 
         // 两段超时：
-        // 1) 无选区紧凑探测窗口（默认 180ms）：若一直没看到 changeCount 变化，快速判空进入框选截图；
-        // 2) 分步写入保护窗口（默认 500ms）：一旦看到 changeCount 变化，继续轮询至总 deadline，
+        // 1) 首变探测窗口（默认 0.55s）：覆盖慢 Electron / WebView / 微信等应用响应 ⌘C；
+        // 2) 分步写入保护窗口（默认 0.65s）：一旦看到 changeCount 变化，继续轮询至总 deadline，
         //    确保延迟落文本的 App 写完后再由 defer 完整还原原剪贴板。
         let started = Date()
         let probeDeadline = started.addingTimeInterval(min(changeCountTimeout, totalTimeout))

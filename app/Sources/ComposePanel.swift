@@ -58,13 +58,13 @@ final class ComposePanel: NSPanel {
             }
             let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
             if mods == [.command] {
-                escTarget.triggerSend(newChat: false)
+                escTarget.triggerSend(newChat: ComposePanelController.resolvedNewChat(isCommandModifier: true))
                 return true
             }
             if mods.isEmpty {
-                // 普通 Enter：焦点在 NSTextView 时交由 doCommandBy 处理；非文本焦点直接新建会话发送。
+                // 普通 Enter：焦点在 NSTextView 时交由 doCommandBy 处理；非文本焦点直接按默认投递方式发送。
                 if !(firstResponder is NSTextView) {
-                    escTarget.triggerSend(newChat: true)
+                    escTarget.triggerSend(newChat: ComposePanelController.resolvedNewChat(isCommandModifier: false))
                     return true
                 }
                 return false
@@ -110,6 +110,8 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
     typealias SendHandler = (_ request: SendRequest, _ completion: @escaping (SendOutcome) -> Void) -> Void
 
     weak var delegate: ComposePanelDelegate?
+    /// 每次发送桥返回结果（成功或失败）时回调，用于自动刷新控制台「历史记录」标签页。
+    var onSendFinished: (() -> Void)?
 
     private let context: ComposeContext
     private let sendHandler: SendHandler
@@ -199,7 +201,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         panel.delegate = self
         buildUI()
         contentTextView.string = context.text
-        statusLabel.stringValue = context.notice ?? "Enter 新建会话 · ⌘Enter 复用入口 · ⇧Enter 换行 · Esc 取消"
+        statusLabel.stringValue = context.notice ?? Self.shortcutHintText()
         statusLabel.textColor = context.notice == nil ? .secondaryLabelColor : .systemOrange
     }
 
@@ -293,7 +295,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         sendButton.bezelStyle = .rounded
         // 不设 keyEquivalent = "\r"：避免 ⇧Enter 或 IME 组字态下回车落入 super.performKeyEquivalent 被按钮劫持误发；
         // 所有 Return/Enter（含非文本焦点 Enter 与 ⌘Enter）均由 ComposePanel.performKeyEquivalent + doCommandBy 精确路由。
-        sendButton.toolTip = "Enter 新建独立会话 · ⌘Enter 复用固定入口会话"
+        sendButton.toolTip = Self.sendButtonToolTip()
         sendButton.translatesAutoresizingMaskIntoConstraints = false
 
         cancelButton.target = self
@@ -405,7 +407,9 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         panel.setFrameOrigin(origin)
 
         if NSApp.activationPolicy() != .prohibited {
-            NSApp.activate(ignoringOtherApps: true)
+            // 仅激活本进程而不携带 .activateAllWindows，避免 Dock 模式下把后台打开的控制台大窗口
+            // 一并拽到前景遮挡用户当前正在使用的 App。
+            NSRunningApplication.current.activate(options: [.activateIgnoringOtherApps])
         }
         panel.makeKeyAndOrderFront(nil)
         panel.orderFrontRegardless()
@@ -455,11 +459,32 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         return event.keyCode == UInt16(kVK_Return) || event.keyCode == UInt16(kVK_ANSI_KeypadEnter)
     }
 
-    static func sendIntent(for event: NSEvent) -> SendShortcutIntent? {
+    static func resolvedNewChat(
+        isCommandModifier: Bool,
+        defaultNewChat: Bool = Settings.defaultNewChat
+    ) -> Bool {
+        isCommandModifier ? !defaultNewChat : defaultNewChat
+    }
+
+    static func shortcutHintText(defaultNewChat: Bool = Settings.defaultNewChat) -> String {
+        if defaultNewChat {
+            return "Enter 新建会话 · ⌘Enter 复用入口 · ⇧Enter 换行 · Esc 取消"
+        }
+        return "Enter 复用入口 · ⌘Enter 新建会话 · ⇧Enter 换行 · Esc 取消"
+    }
+
+    static func sendButtonToolTip(defaultNewChat: Bool = Settings.defaultNewChat) -> String {
+        if defaultNewChat {
+            return "Enter 新建独立会话 · ⌘Enter 复用固定入口会话"
+        }
+        return "Enter 复用固定入口会话 · ⌘Enter 新建独立会话"
+    }
+
+    static func sendIntent(for event: NSEvent, defaultNewChat: Bool = Settings.defaultNewChat) -> SendShortcutIntent? {
         guard isReturnKeyEvent(event) else { return nil }
         let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
-        if mods == [.command] { return .reuseEntry }
-        if mods.isEmpty { return .newChat }
+        if mods == [.command] { return resolvedNewChat(isCommandModifier: true, defaultNewChat: defaultNewChat) ? .newChat : .reuseEntry }
+        if mods.isEmpty { return resolvedNewChat(isCommandModifier: false, defaultNewChat: defaultNewChat) ? .newChat : .reuseEntry }
         return nil
     }
 
@@ -573,7 +598,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
     }
 
     @objc private func sendNow() {
-        attemptSend(newChat: true)
+        attemptSend(newChat: Self.resolvedNewChat(isCommandModifier: false))
     }
 
     @objc private func cancelClicked() {
@@ -616,6 +641,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
     private func finish(_ outcome: SendOutcome) {
         sending = false
         cancelButton.isEnabled = true
+        onSendFinished?()
         // 若已通过其他路径关闭，不再回写界面，也不要把面板弹回来。
         guard !cancelled else { return }
         if outcome.code == 0 {
@@ -648,9 +674,9 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
             // 输入法组字中：回车用于上屏，不发送。
             if textView.hasMarkedText() { return false }
             let mods = NSApp.currentEvent?.modifierFlags.intersection([.command, .shift, .option, .control]) ?? []
-            // ⇧Enter 交回默认行为（换行）；⌘Enter 复用入口；普通 Enter 新建独立会话。
+            // ⇧Enter 交回默认行为（换行）；普通 Enter 按 Settings.defaultNewChat，⌘Enter 走另一种方式。
             if mods.contains(.shift) { return false }
-            attemptSend(newChat: !mods.contains(.command))
+            attemptSend(newChat: Self.resolvedNewChat(isCommandModifier: mods.contains(.command)))
             return true
         }
         if ComposePanelController.shouldTreatCommandAsEscape(commandSelector, currentEvent: NSApp.currentEvent) {

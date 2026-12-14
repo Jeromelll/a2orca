@@ -1,35 +1,73 @@
 import AppKit
 
-/// 用户设置。默认触发方式为双击 ⌥；这里保存默认 bot 与首启状态。
-enum Settings {
-    private static var defaults: UserDefaults { .standard }
-
-    /// 首启引导窗口是否已经出现过。出现过就不在启动时自动弹。
-    static var didOnboard: Bool {
-        get { defaults.bool(forKey: "didOnboard") }
-        set { defaults.set(newValue, forKey: "didOnboard") }
+/// App 元信息（版本号与 Bundle ID）。
+enum AppInfo {
+    /// 直接跑裸二进制（没在 .app 里）时没有 Info.plist，退回 dev。
+    static var version: String {
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "dev"
     }
 
-    /// 面板「发给」的默认选项。nil 表示还没设过，按桥的 config.json 走。
+    static let bundleIdentifier = "com.onorca.entry"
+}
+
+/// 用户设置（支持注入独立 `UserDefaults`，测试绝不污染真实偏好域）。
+enum Settings {
+    static var storage: UserDefaults = .standard
+
+    /// 首启引导/控制台是否已经出现过。
+    static var didOnboard: Bool {
+        get { storage.bool(forKey: "didOnboard") }
+        set { storage.set(newValue, forKey: "didOnboard") }
+    }
+
+    /// 是否在 Dock 显示图标（默认 true，可在控制台设置里随时切换并即时生效）。
+    static var showInDock: Bool {
+        get {
+            if let existing = storage.object(forKey: "showInDock") as? Bool {
+                return existing
+            }
+            return true
+        }
+        set {
+            storage.set(newValue, forKey: "showInDock")
+        }
+    }
+
+    /// 面板内按 Enter（或主发送按钮）时的默认投递方式：
+    /// - true（默认）：新建独立会话（⌘Enter 复用固定入口会话）；
+    /// - false：复用固定入口会话（⌘Enter 新建独立会话）。
+    static var defaultNewChat: Bool {
+        get {
+            if let existing = storage.object(forKey: "defaultNewChat") as? Bool {
+                return existing
+            }
+            return true
+        }
+        set {
+            storage.set(newValue, forKey: "defaultNewChat")
+        }
+    }
+
+    /// 兼容旧版的偏好默认 bot；新版本以桥 config.json 的 targetBot 为主。
     static var defaultBot: String? {
         get {
-            guard let value = defaults.string(forKey: "targetBot") else { return nil }
+            guard let value = storage.string(forKey: "targetBot") else { return nil }
             let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? nil : trimmed
         }
         set {
             if let newValue, !newValue.isEmpty {
-                defaults.set(newValue, forKey: "targetBot")
+                storage.set(newValue, forKey: "targetBot")
             } else {
-                defaults.removeObject(forKey: "targetBot")
+                storage.removeObject(forKey: "targetBot")
             }
         }
     }
 
-    /// 面板里实际选中的 bot：显式设置 → 桥的 targetBot → 列表第一个。
-    /// 设置里那个 bot 已经被删掉时退到列表里存在的，不要拿一个发不出去的名字。
+    /// 面板里实际选中的 bot：优先桥的 config.json targetBot → 兼容旧偏好 defaultBot → 列表第一个。
+    /// 配置里的 bot 已经被删掉时退到列表里存在的，不要拿一个发不出去的名字。
     static func initialBot(bots: [BotInfo], configured: String?) -> String {
-        let candidates = [defaultBot, configured].compactMap { $0 }
+        let candidates = [configured, defaultBot].compactMap { $0 }
         if let hit = candidates.first(where: { candidate in bots.contains { $0.name == candidate } }) {
             return hit
         }
@@ -60,227 +98,5 @@ enum TextMetrics {
 
         let used = layoutManager.usedRect(for: container).height + inset
         return min(max(used, lineHeight + inset), cap)
-    }
-}
-
-final class SettingsWindowController: NSWindowController {
-    private let botPopup = NSPopUpButton(frame: .zero, pullsDown: false)
-    private let noteLabel = NSTextField(labelWithString: "")
-    private(set) var bots: [BotInfo] = []
-    private var onChange: (() -> Void)?
-
-    convenience init(bots: [BotInfo], onChange: @escaping () -> Void) {
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 440, height: 190),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: false
-        )
-        window.title = "A2Orca 设置"
-        window.isReleasedWhenClosed = false
-        window.center()
-        self.init(window: window)
-        self.bots = bots
-        self.onChange = onChange
-        buildUI()
-        reload()
-    }
-
-    private func buildUI() {
-        guard let window else { return }
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 12
-        stack.translatesAutoresizingMaskIntoConstraints = false
-
-        let triggerValue = NSTextField(wrappingLabelWithString: "双击 ⌥（连按两下 Option）：有选字发文字，无选字框选截图")
-        triggerValue.font = NSFont.systemFont(ofSize: 12)
-        triggerValue.preferredMaxLayoutWidth = 280
-        stack.addArrangedSubview(row(title: "主操作", control: triggerValue, width: 280))
-        stack.addArrangedSubview(row(title: "默认发给", control: botPopup, width: 220))
-
-        noteLabel.stringValue = "改完立即生效。面板内 Enter 新建会话，⌘Enter 复用固定入口会话。"
-        noteLabel.font = NSFont.systemFont(ofSize: 11)
-        noteLabel.textColor = .secondaryLabelColor
-        stack.addArrangedSubview(noteLabel)
-
-        let content = NSView()
-        content.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: content.trailingAnchor, constant: -20),
-            stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 20),
-            stack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -20),
-        ])
-        window.contentView = content
-
-        botPopup.target = self
-        botPopup.action = #selector(botChanged)
-    }
-
-    private func row(title: String, control: NSView, width: CGFloat) -> NSView {
-        let label = NSTextField(labelWithString: title)
-        label.font = NSFont.systemFont(ofSize: 12)
-        label.alignment = .right
-        label.widthAnchor.constraint(equalToConstant: 88).isActive = true
-        control.translatesAutoresizingMaskIntoConstraints = false
-        control.widthAnchor.constraint(equalToConstant: width).isActive = true
-        let row = NSStackView(views: [label, control])
-        row.orientation = .horizontal
-        row.spacing = 10
-        row.alignment = .centerY
-        return row
-    }
-
-    private func reload() {
-        botPopup.removeAllItems()
-        let names = bots.map { $0.name }
-        botPopup.addItems(withTitles: names.isEmpty ? ["（没找到 bot）"] : names)
-        if let bot = Settings.defaultBot ?? bots.first?.name {
-            botPopup.selectItem(withTitle: bot)
-        }
-        botPopup.isEnabled = !bots.isEmpty
-    }
-
-    @objc private func botChanged() {
-        guard let title = botPopup.titleOfSelectedItem, bots.contains(where: { $0.name == title }) else { return }
-        Settings.defaultBot = title
-        onChange?()
-    }
-
-    func update(bots: [BotInfo]) {
-        self.bots = bots
-        if window?.isVisible == true { reload() }
-    }
-
-    func show() {
-        reload()
-        NSApp.activate(ignoringOtherApps: true)
-        window?.makeKeyAndOrderFront(nil)
-        window?.orderFrontRegardless()
-    }
-}
-
-final class PermissionsWindowController: NSWindowController {
-    private let accessibilityLabel = NSTextField(labelWithString: "")
-    private let screenLabel = NSTextField(labelWithString: "")
-    private let accessibilityButton = NSButton(title: "打开辅助功能设置", target: nil, action: nil)
-    private let screenButton = NSButton(title: "请求屏幕录制权限", target: nil, action: nil)
-    private var refreshTimer: Timer?
-
-    convenience init() {
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 460, height: 230),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: false
-        )
-        window.title = "A2Orca 权限"
-        window.isReleasedWhenClosed = false
-        window.center()
-        self.init(window: window)
-        buildUI()
-        refresh()
-        refreshTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
-            guard let self, self.window?.isVisible == true else { return }
-            self.refresh()
-        }
-    }
-
-    deinit { refreshTimer?.invalidate() }
-
-    private func buildUI() {
-        guard let window else { return }
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 14
-        stack.translatesAutoresizingMaskIntoConstraints = false
-
-        let intro = NSTextField(labelWithString: "两项权限都由系统授予，A2Orca 自己不写任何系统文件。系统设置里如果还留着旧的 A2Orca 条目，勾了也不生效（换包后签名变了）：先点「−」删掉旧条目，再用本窗口的按钮重新添加。辅助功能加完即时生效；屏幕录制要退出重开一次 A2Orca。")
-        intro.font = NSFont.systemFont(ofSize: 11)
-        intro.textColor = .secondaryLabelColor
-        intro.lineBreakMode = .byWordWrapping
-        intro.preferredMaxLayoutWidth = 400
-        stack.addArrangedSubview(intro)
-
-        accessibilityButton.target = self
-        accessibilityButton.action = #selector(openAccessibility)
-        screenButton.target = self
-        screenButton.action = #selector(requestScreen)
-        accessibilityButton.bezelStyle = .rounded
-        screenButton.bezelStyle = .rounded
-
-        let accessibilityRow = NSStackView(views: [accessibilityLabel, accessibilityButton])
-        accessibilityRow.orientation = .horizontal
-        accessibilityRow.spacing = 12
-        accessibilityRow.alignment = .centerY
-
-        let screenRow = NSStackView(views: [screenLabel, screenButton])
-        screenRow.orientation = .horizontal
-        screenRow.spacing = 12
-        screenRow.alignment = .centerY
-
-        accessibilityLabel.font = NSFont.systemFont(ofSize: 12)
-        screenLabel.font = NSFont.systemFont(ofSize: 12)
-        accessibilityLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 210).isActive = true
-        screenLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 210).isActive = true
-
-        stack.addArrangedSubview(accessibilityRow)
-        stack.addArrangedSubview(screenRow)
-
-        let usage = NSTextField(labelWithString: """
-        辅助功能：外部 App 响应全局「双击 ⌥」及读取选中文字的前提（未授权前仅可从菜单栏点「框选截图」或在本 App 窗口内使用）。
-        屏幕录制：无选字时自动进入框选截图及菜单「框选截图」。macOS 要求退出并重开 A2Orca 才生效。
-
-        列表里旧的 A2Orca 条目是上一个包留下的，勾上也不生效：先删掉，再用上面的按钮重新加。
-        同一个签名身份的包覆盖安装不需要重新授权；退回 ad-hoc 签名时才会每次都要重勾。
-        """)
-        usage.font = NSFont.systemFont(ofSize: 11)
-        usage.textColor = .secondaryLabelColor
-        usage.lineBreakMode = .byWordWrapping
-        usage.preferredMaxLayoutWidth = 400
-        stack.addArrangedSubview(usage)
-
-        let content = NSView()
-        content.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: content.trailingAnchor, constant: -20),
-            stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 18),
-            stack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -18),
-        ])
-        window.contentView = content
-    }
-
-    func refresh() {
-        let accessibility = Permissions.accessibilityTrusted
-        let screen = Permissions.screenCaptureGranted
-        accessibilityLabel.stringValue = accessibility ? "✅ 辅助功能：已授权" : "⚠️ 辅助功能：未授权"
-        screenLabel.stringValue = screen ? "✅ 屏幕录制：已授权" : "⚠️ 屏幕录制：未授权"
-        accessibilityLabel.textColor = accessibility ? .labelColor : .systemOrange
-        screenLabel.textColor = screen ? .labelColor : .systemOrange
-        accessibilityButton.title = accessibility ? "打开辅助功能设置" : "去授权（辅助功能）"
-        screenButton.title = screen ? "打开屏幕录制设置" : "请求屏幕录制权限"
-    }
-
-    @objc private func openAccessibility() {
-        Permissions.promptAccessibilityIfNeeded()
-        Permissions.openPane(accessibility: true)
-        refresh()
-    }
-
-    @objc private func requestScreen() {
-        _ = Permissions.requestScreenCaptureIfNeeded()
-        Permissions.openPane(accessibility: false)
-        refresh()
-    }
-
-    func show() {
-        refresh()
-        NSApp.activate(ignoringOtherApps: true)
-        window?.makeKeyAndOrderFront(nil)
-        window?.orderFrontRegardless()
     }
 }

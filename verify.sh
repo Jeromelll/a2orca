@@ -487,13 +487,15 @@ else
   bad "缺 app/tests/gui-env-send/main.swift（A1 回归测试）"
 fi
 
-# 只读校验 app/install.sh 语法与拉起 App 前全量清理非白名单 ORCA_* 变量（绝不执行 install.sh）
+# 只读校验 app/install.sh 语法、静默后台启动参数与拉起 App 前全量清理非白名单 ORCA_* 变量（绝不执行 install.sh）
 if [ -x "$ROOT/app/install.sh" ] && bash -n "$ROOT/app/install.sh" 2>/dev/null; then
   INSTALL_SRC="$(cat "$ROOT/app/install.sh")"
   expect_contains "app/install.sh 启动前动态清理非白名单 ORCA_* 变量" \
     "$INSTALL_SRC" "compgen -v ORCA_"
   expect_contains "app/install.sh 启动前显式清理 ORCA_PANE_KEY 与 ORCA_ENVIRONMENT" \
     "$INSTALL_SRC" "ORCA_PANE_KEY"
+  expect_contains "app/install.sh 使用 -g 与 --background 静默拉起（不弹主窗不抢焦点）" \
+    "$INSTALL_SRC" "--args --background"
 else
   bad "app/install.sh 缺失或语法错误"
 fi
@@ -515,6 +517,9 @@ if [ -f "$OFFSCREEN_HARNESS_SRC" ]; then
     "$ROOT/app/Sources/ComposePanel.swift" \
     "$ROOT/app/Sources/DoubleTapOptionDetector.swift" \
     "$ROOT/app/Sources/TriggerController.swift" \
+    "$ROOT/app/Sources/HistoryStore.swift" \
+    "$ROOT/app/Sources/LaunchAgentManager.swift" \
+    "$ROOT/app/Sources/DashboardWindowController.swift" \
     "$OFFSCREEN_HARNESS_SRC" -o "$OFFSCREEN_HARNESS" </dev/null >"$TMP/offscreen-build.log" 2>&1
   OFFSCREEN_BUILD_STATUS=$?
   if [ "$OFFSCREEN_BUILD_STATUS" -ne 0 ] || [ ! -x "$OFFSCREEN_HARNESS" ]; then
@@ -555,7 +560,7 @@ fi
 if [ -f "$APP_PLIST" ]; then
   expect_eq "CFBundleIdentifier=com.onorca.entry" \
     "$(plutil -extract CFBundleIdentifier raw -o - "$APP_PLIST" 2>/dev/null)" "com.onorca.entry"
-  expect_eq "LSUIElement=1（纯菜单栏）" \
+  expect_eq "LSUIElement=1（静默启动不抢焦点，运行时由设置控制 Dock 显示）" \
     "$(plutil -extract LSUIElement raw -o - "$APP_PLIST" 2>/dev/null)" "true"
   expect_eq "NSHighResolutionCapable=1" \
     "$(plutil -extract NSHighResolutionCapable raw -o - "$APP_PLIST" 2>/dev/null)" "true"
