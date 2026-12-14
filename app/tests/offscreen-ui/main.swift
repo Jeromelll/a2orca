@@ -2134,6 +2134,133 @@ do {
           termTracker.resolveTargetApp(frontmost: FakeApp(name: "A2Orca", terminated: false)) == nil)
 }
 
+print("")
+
+// =========================================================================
+// [7] A2Orca 2.3.1：强制激活策略 / 五场景自动聚焦指令框 / 移除截图→框选取消保留按钮
+// =========================================================================
+print("[7] 2.3.1 强制跨应用激活 / 五场景自动聚焦指令框 / 移图框选取消边缘修复")
+
+do {
+    check("AppActivation 采用强制跨应用激活策略（.ignoringOtherApps，避免 macOS 14+ 协作式激活被忽略）",
+          AppActivation.mode == .ignoringOtherApps)
+
+    let pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    let focusPngURL = v22TmpDir.appendingPathComponent("focus-test.png")
+    if let pngData = Data(base64Encoded: pngBase64) {
+        try? pngData.write(to: focusPngURL)
+    }
+    let bots = [
+        BotInfo(name: "主", directory: v22TmpDir.appendingPathComponent("fb1")),
+        BotInfo(name: "开发", directory: v22TmpDir.appendingPathComponent("fb2")),
+    ]
+
+    let scenarios: [(label: String, text: String, shot: URL?, instruction: String, keepHeader: Bool, hasContentField: Bool)] = [
+        ("仅 AppShot", "", focusPngURL, "", false, false),
+        ("AppShot + 选中文字", "被强调的一段文字", focusPngURL, "", false, true),
+        ("仅选中文字", "纯选字内容", nil, "", false, true),
+        ("手动打开（无图无字）", "", nil, "", false, true),
+        ("框选返回（带指令草稿）", "保留的选字", focusPngURL, "已有指令草稿", false, true),
+    ]
+
+    for s in scenarios {
+        let ctx = ComposeContext(
+            sourceAppName: "Cursor",
+            sourceAppIcon: nil,
+            text: s.text,
+            screenshot: s.shot,
+            screenshotKind: s.shot == nil ? .regionSelection : .window(title: "Editor"),
+            windowTitle: s.shot == nil ? "" : "Editor",
+            initialInstruction: s.instruction,
+            keepScreenshotHeaderWhenEmpty: s.keepHeader,
+            bots: bots,
+            initialBot: "主",
+            notice: nil,
+            restoreApp: nil
+        )
+        let ctrl = ComposePanelController(context: ctx)
+        ctrl.prepareOffscreenForTesting()
+        let panel = ctrl.testPanel
+        let instr = ctrl.testInstructionTextView
+
+        check("[\(s.label)] becomesKeyOnlyIfNeeded == false 且 initialFirstResponder 为指令输入框",
+              !panel.becomesKeyOnlyIfNeeded && panel.initialFirstResponder === instr)
+
+        // 模拟激活前焦点意外落在非指令控件（例如下拉框），触发首次 windowDidBecomeKey 必须拉回指令输入框且光标在末尾
+        _ = panel.makeFirstResponder(ctrl.testBotPopup)
+        ctrl.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification, object: panel))
+        let expectedEnd = (s.instruction as NSString).length
+        check("[\(s.label)] 首次 windowDidBecomeKey 后自动聚焦指令框且光标在末尾",
+              panel.firstResponder === instr
+                && instr.selectedRange().location == expectedEnd
+                && instr.selectedRange().length == 0,
+              "fr=\(String(describing: panel.firstResponder)) range=\(instr.selectedRange()) expected=\(expectedEnd)")
+
+        // 若内容框可见，用户主动切到内容框编辑后，再次 windowDidBecomeKey 绝不强行抢回焦点
+        if s.hasContentField {
+            _ = panel.makeFirstResponder(ctrl.testContentTextView)
+            ctrl.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification, object: panel))
+            check("[\(s.label)] 用户主动点进选中文字框后，再次 windowDidBecomeKey 不抢回焦点",
+                  panel.firstResponder === ctrl.testContentTextView)
+        }
+    }
+
+    // 边缘修复：点「×」移除截图 → 点「框选」→ 在遮罩中按 Esc 取消返回面板，仍保留「未附截图」与「框选」按钮且聚焦指令框
+    let edgePngURL = v22TmpDir.appendingPathComponent("edge-remove.png")
+    if let pngData = Data(base64Encoded: pngBase64) {
+        try? pngData.write(to: edgePngURL)
+    }
+    var capturedDraft: ComposeDraftSnapshot?
+    let edgePanel1 = ComposePanelController(context: ComposeContext(
+        sourceAppName: "Safari",
+        sourceAppIcon: nil,
+        text: "保留文字",
+        screenshot: edgePngURL,
+        screenshotKind: .window(title: "Doc"),
+        windowTitle: "Doc",
+        initialInstruction: "保留指令",
+        bots: bots,
+        initialBot: "主",
+        notice: nil,
+        restoreApp: nil
+    ))
+    edgePanel1.onRequestRegionCapture = { draft in capturedDraft = draft }
+    edgePanel1.prepareOffscreenForTesting()
+    _ = edgePanel1.testPanel.makeFirstResponder(edgePanel1.testContentTextView)
+    edgePanel1.testRemoveScreenshotButton.performClick(nil)
+    check("点「×」移除截图后光标顺手回到指令输入框",
+          edgePanel1.testPanel.firstResponder === edgePanel1.testInstructionTextView)
+
+    edgePanel1.testRegionCaptureButton.performClick(nil)
+    check("移除截图后再点「框选」：draft 记下 oldScreenshot == nil 且 keepScreenshotHeaderWhenEmpty == true",
+          capturedDraft?.oldScreenshot == nil && capturedDraft?.keepScreenshotHeaderWhenEmpty == true)
+
+    // 模拟遮罩 Esc 取消后重建面板
+    let edgePanel2 = ComposePanelController(context: ComposeContext(
+        sourceAppName: "Safari",
+        sourceAppIcon: nil,
+        text: capturedDraft?.text ?? "",
+        screenshot: capturedDraft?.oldScreenshot,
+        screenshotKind: capturedDraft?.oldScreenshotKind ?? .regionSelection,
+        windowTitle: capturedDraft?.oldWindowTitle ?? "",
+        initialInstruction: capturedDraft?.instruction ?? "",
+        keepScreenshotHeaderWhenEmpty: capturedDraft?.keepScreenshotHeaderWhenEmpty ?? false,
+        bots: bots,
+        initialBot: capturedDraft?.selectedBot ?? "主",
+        notice: nil,
+        restoreApp: nil
+    ))
+    edgePanel2.prepareOffscreenForTesting()
+    check("移除截图→点框选→Esc 取消返回后：仍显示「未附截图」与「框选」按钮，隐藏缩略图与×按钮，且保留指令并聚焦指令框",
+          edgePanel2.testScreenshotSectionVisible
+            && !edgePanel2.testScreenshotPreviewVisible
+            && !edgePanel2.testRemoveScreenshotButtonVisible
+            && edgePanel2.testScreenshotBadgeText == "未附截图"
+            && edgePanel2.testRegionCaptureButtonVisible
+            && edgePanel2.testInstructionTextView.string == "保留指令"
+            && edgePanel2.testPanel.initialFirstResponder === edgePanel2.testInstructionTextView)
+}
+
 cleanupV22Tmp()
 
 print("")

@@ -316,6 +316,10 @@ enum SelfCheck {
                 && SingleInstancePolicy.decide(hasOtherRunningInstance: true, launchInBackground: false) == .notifyExistingAndExit
                 && selfCheckTracker.resolveTargetApp(frontmost: "A2Orca") == "Safari"
         )
+        check(
+            "浮动面板激活策略采用强制跨应用激活（ignoringOtherApps，避免 macOS 14+ 协作式激活被忽略）",
+            AppActivation.mode == .ignoringOtherApps
+        )
         print("")
 
         // 4. 状态项可见性（菜单栏满了会把图标挤到屏幕外）

@@ -1,4 +1,4 @@
-# v2：桌面常驻 App（A2Orca 2.3.0）
+# v2：桌面常驻 App（A2Orca 2.3.1）
 
 *最后更新：2026-12-14*
 
@@ -62,7 +62,7 @@ open app/.build/A2Orca.app            # 只想试一下；不要拖进 /Applicat
 /Applications/A2Orca.app/Contents/MacOS/A2Orca --self-check   # 0 通过 / 1 失败
 ```
 
-`--self-check` 会打印双击 `⌥` 检测器（含 `resetForBlocked`）、热键换算、发送/重发/切换默认 bot argv（含 `--from app:a2orca`、`--new-chat`、`--image`、`--title`、`retry [id]`、`target <bot>` 与 `ORCA_*` 前缀环境变量清理）、截图坐标与刘海屏裁剪、双击 `⌥` 2.3.0 AppShot 分流与 `WindowTargetSelector`、AX 三态、Esc 判定、动态 `defaultNewChat` 路由、HistoryStore 解析、单实例与外部前台应用追踪、状态项可见性、bot 数量（50 项，已移除过时的 Carbon F19 热键探针，全过退出 0）；它不弹窗、不申请权限、不发送任何东西。最后两项权限只打印原始值、标注「仅供参考」，**不计入通过率**——从终端或 CLI 跑时这两个值可能继承调用方的授权（比如终端本身已授权），并不代表 app 本体被授权。`verify.sh` 还会以 `.prohibited` 离屏方式编译并运行 `app/tests/offscreen-ui/main.swift`（覆盖 `WindowTargetSelector` 窗口筛选、2.3.0 并行 AppShot + 选字分流、面板截图/强调选字双展示与「框选」/「×」按钮、控制台主窗口离屏构造/切页/设置联动/重发报错反馈/后台异步加载、HistoryStore 文件名先截断解析、BotCatalog 共享目录锁与坏 JSON 防覆盖保护、LaunchAgentManager 临时目录 plist 读写、ExternalAppTracker 焦点还原（含过滤已退出应用）与单实例策略、双击 `⌥` 状态机含左右键重叠与 `resetForBlocked`、AX 三态严格判定与慢 App 剪贴板回退、面板 Esc 闭环、IME 组字保护、发送中防误关、标准编辑快捷键、Enter/⌘Enter/⇧Enter 动态路由、并发取消剪贴板与多屏坐标，全程零弹窗）。
+`--self-check` 会打印双击 `⌥` 检测器（含 `resetForBlocked`）、热键换算、发送/重发/切换默认 bot argv（含 `--from app:a2orca`、`--new-chat`、`--image`、`--title`、`retry [id]`、`target <bot>` 与 `ORCA_*` 前缀环境变量清理）、截图坐标与刘海屏裁剪、双击 `⌥` 2.3.0 AppShot 分流与 `WindowTargetSelector`、AX 三态、Esc 判定、动态 `defaultNewChat` 路由、HistoryStore 解析、单实例与外部前台应用追踪、强制激活策略、状态项可见性、bot 数量（51 项，已移除过时的 Carbon F19 热键探针，全过退出 0）；它不弹窗、不申请权限、不发送任何东西。最后两项权限只打印原始值、标注「仅供参考」，**不计入通过率**——从终端或 CLI 跑时这两个值可能继承调用方的授权（比如终端本身已授权），并不代表 app 本体被授权。`verify.sh` 还会以 `.prohibited` 离屏方式编译并运行 `app/tests/offscreen-ui/main.swift`（覆盖强制跨应用激活与五场景自动聚焦指令框、`WindowTargetSelector` 窗口筛选与 3.0s 共享预算、2.3.0 并行 AppShot + 选字分流、面板截图/强调选字双展示与「框选」/「×」按钮及移图框选取消保留按钮、控制台主窗口离屏构造/切页/设置联动/重发报错反馈/后台异步加载、HistoryStore 文件名先截断解析、BotCatalog 共享目录锁与坏 JSON 防覆盖保护、LaunchAgentManager 临时目录 plist 读写、ExternalAppTracker 焦点还原（含过滤已退出应用）与单实例策略、双击 `⌥` 状态机含左右键重叠与 `resetForBlocked`、AX 三态严格判定与慢 App 剪贴板回退、面板 Esc 闭环、IME 组字保护、发送中防误关、标准编辑快捷键、Enter/⌘Enter/⇧Enter 动态路由、并发取消剪贴板与多屏坐标，全程零弹窗）。
 
 ## 控制台主窗口、Dock 显示与菜单栏入口
 
@@ -74,7 +74,7 @@ open app/.build/A2Orca.app            # 只想试一下；不要拖进 /Applicat
   - 终端：`/Applications/A2Orca.app/Contents/MacOS/A2Orca --show`（已经在跑的话通知运行实例把控制台叫出来，自己退出 0）
   - 菜单栏图标 →「打开控制台…」「历史记录…」「框选截图」「试着派活」「退出 A2Orca」
 - **关窗不退出**：点控制台红叉或按 `⌘W` 只关闭隐藏窗口（`applicationShouldTerminateAfterLastWindowClosed` 返回 `false`），后台继续监听双击 `⌥`。
-- **单窗激活与焦点归还防打扰**：弹出 `ComposePanel` 或 `CaptureOverlay` 之前，若控制台主窗口正处于可见态，先调用 `orderOut(nil)` 隐藏，再通过 macOS 14+ `NSApp.activate()` 激活，彻底避免把后台控制台大窗口一并拽到前景遮挡用户当前 App；同时 `AppDelegate` 监听 `NSWorkspace.didActivateApplicationNotification` 持续记录最近外部前台应用，从控制台点击「试着派活」或「框选截图」关闭后仍能准确把焦点还回用户原本使用的外部 App。
+- **单窗激活、自动聚焦指令框与焦点归还**：弹出 `ComposePanel` 或 `CaptureOverlay` 之前，若控制台主窗口正处于可见态，先调用 `orderOut(nil)` 隐藏，再通过强制激活 `NSApp.activate(ignoringOtherApps: true)` 接管键盘焦点（macOS 14–26 的无参 `NSApp.activate()` 属协作式激活，Chrome/Cursor/Orca 等前台 App 未主动调用 `yieldActivation` 时会被系统直接忽略，导致面板浮在最前却无法直接打字）。面板设 `becomesKeyOnlyIfNeeded = false`、`initialFirstResponder = instructionTextView`，并在 `show(near:)`、首次 `windowDidBecomeKey` 与下一轮主线程 runloop 自动把光标落进「指令」输入框末尾（零点击直接打字，且用户主动点进上方选字框后绝不抢回焦点）；同时 `AppDelegate` 监听 `NSWorkspace.didActivateApplicationNotification` 持续记录最近外部前台应用，关闭或发送后准确把焦点还回用户原本使用的外部 App。
 - **菜单栏离屏提示**：启动 3 秒后静默探测状态项是否被挤出屏幕（不自动弹窗）；若确实被挤出去，在主动打开控制台时顶部会显示红色提示横幅。
 
 判断「在不在屏幕上」用的是整块屏幕的 `frame`，不是 `visibleFrame`：菜单栏本身就在 `visibleFrame` 之外（visibleFrame 从菜单栏下沿开始），拿它判断会把正常显示的项也判成看不见。要求九成宽高都落在屏幕内才算可见——被挤出去的项实测 frame 是 `{0, -22, 24, 22}`，只与屏幕上沿重叠 0～十几个点。
@@ -166,7 +166,7 @@ h   = appKitH
 
 点 Dock 图标或菜单栏「打开控制台…」进入 `A2Orca 控制台`（约 `680×560`，可缩放，最小 `600×460`）：
 
-1. **顶部常驻状态条**：显示鲸鱼图标、`A2Orca 2.3.0` 与实时运行指示灯（辅助功能已授为绿灯，未授为橙灯），右侧提供「试着派活」「框选截图」「退出 A2Orca」。
+1. **顶部常驻状态条**：显示鲸鱼图标、`A2Orca 2.3.1` 与实时运行指示灯（辅助功能已授为绿灯，未授为橙灯），右侧提供「试着派活」「框选截图」「退出 A2Orca」。
 2. **标签页「状态与设置」**：
    - **系统权限区**：实时检查辅助功能与屏幕录制，提供「去授权」/「打开设置」按钮。
    - **默认目标 Bot**：从 `~/.orca/bots/*/bot.json` 读取，修改后在后台调用 `a2orca target <bot>`（与发送桥共用同一 `config.json.lock` 目录锁写口，失败时自动回滚下拉选中并提示错误；直写工具函数同样持锁且遇到损坏 JSON 绝不覆盖），完整保留 `entryChats`、`defaultInstruction` 等已有字段。

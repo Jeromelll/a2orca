@@ -9,6 +9,9 @@ struct ComposeContext {
     var screenshotKind: AppShotKind = .regionSelection
     var windowTitle: String = ""
     var initialInstruction: String = ""
+    /// 当用户点「×」移除截图后再点「框选」并在遮罩中按 Esc 取消返回时，
+    /// 保留「未附截图」与「框选」按钮行（缩略图与「×」保持隐藏）。
+    var keepScreenshotHeaderWhenEmpty: Bool = false
     var bots: [BotInfo]
     var initialBot: String
     var notice: String?
@@ -24,6 +27,7 @@ struct ComposeDraftSnapshot: Equatable {
     let oldScreenshot: URL?
     let oldScreenshotKind: AppShotKind
     let oldWindowTitle: String
+    let keepScreenshotHeaderWhenEmpty: Bool
 }
 
 protocol ComposePanelDelegate: AnyObject {
@@ -153,6 +157,8 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
     /// 桥返回 exit 2＝已经写进 outbox。这时再发一次就是重复条目，所以禁掉发送。
     private var queued = false
     private var cancelled = false
+    /// 首次成为 Key 窗口时自动把光标落进「指令」输入框的一次性标志（聚焦完成后清零，避免用户主动点进上方选字框时被抢回焦点）。
+    private var needsInitialInstructionFocus = true
     private var selectedBot: String
     private var currentScreenshot: URL?
     private var currentScreenshotKind: AppShotKind
@@ -210,6 +216,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
             defer: false
         )
         panel.isFloatingPanel = true
+        panel.becomesKeyOnlyIfNeeded = false
         panel.level = .floating
         panel.hidesOnDeactivate = false
         panel.isMovableByWindowBackground = true
@@ -351,6 +358,10 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
             shotRow.alignment = .centerY
             screenshotPreviewRow = shotRow
             screenshotSection.addArrangedSubview(shotRow)
+        } else if context.keepScreenshotHeaderWhenEmpty {
+            screenshotBadgeLabel.stringValue = "未附截图"
+            removeScreenshotButton.isHidden = true
+            screenshotSection.isHidden = false
         } else {
             screenshotSection.isHidden = true
         }
@@ -440,6 +451,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         if let title = botPopup.titleOfSelectedItem { selectedBot = title }
 
         panel.contentView = effect
+        panel.initialFirstResponder = instructionTextView
         effect.layoutSubtreeIfNeeded()
         panel.setContentSize(effect.fittingSize)
 
@@ -498,12 +510,16 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         let origin = ScreenGeometry.panelOrigin(near: point, panelSize: size, visibleFrame: visible)
         panel.setFrameOrigin(origin)
 
+        needsInitialInstructionFocus = true
         AppActivation.activateCurrentApp()
         panel.makeKeyAndOrderFront(nil)
         panel.orderFrontRegardless()
-        panel.makeFirstResponder(instructionTextView)
-        if instructionTextView.string.isEmpty {
-            contentTextView.setSelectedRange(NSRange(location: contentTextView.string.count, length: 0))
+        // 立即把焦点先放进指令输入框（光标落末尾），同时保留 needsInitialInstructionFocus=true，
+        // 待 WindowServer 完成跨应用激活触发 windowDidBecomeKey 与下一轮主线程 runloop 时再次兜底确认。
+        placeCursorInInstructionInput()
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.panel.isVisible else { return }
+            self.focusInstructionInputIfNeeded()
         }
         installEscapeMonitor()
     }
@@ -513,7 +529,8 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
     func prepareOffscreenForTesting(origin: CGPoint = CGPoint(x: -10000, y: -10000), installMonitor: Bool = false) {
         panel.layoutIfNeeded()
         panel.setFrameOrigin(origin)
-        panel.makeFirstResponder(instructionTextView)
+        needsInitialInstructionFocus = true
+        placeCursorInInstructionInput()
         if installMonitor {
             installEscapeMonitor(offscreen: true)
         }
@@ -525,8 +542,24 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         panel.close()
     }
 
+    func windowDidBecomeKey(_ notification: Notification) {
+        focusInstructionInputIfNeeded()
+    }
+
     func windowWillClose(_ notification: Notification) {
         removeEscapeMonitor()
+    }
+
+    private func placeCursorInInstructionInput() {
+        _ = panel.makeFirstResponder(instructionTextView)
+        let end = (instructionTextView.string as NSString).length
+        instructionTextView.setSelectedRange(NSRange(location: end, length: 0))
+    }
+
+    private func focusInstructionInputIfNeeded() {
+        guard needsInitialInstructionFocus else { return }
+        needsInitialInstructionFocus = false
+        placeCursorInInstructionInput()
     }
 
     // MARK: Esc 闭环与判定
@@ -694,7 +727,8 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
             selectedBot: selectedBot,
             oldScreenshot: currentScreenshot,
             oldScreenshotKind: currentScreenshotKind,
-            oldWindowTitle: currentWindowTitle
+            oldWindowTitle: currentWindowTitle,
+            keepScreenshotHeaderWhenEmpty: !screenshotSection.isHidden
         )
         onRequestRegionCapture?(snapshot)
     }
@@ -714,9 +748,8 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         contentCaptionLabel.textColor = .secondaryLabelColor
         contentSection.isHidden = false
         refitPanelSize()
-        if contentTextView.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            panel.makeFirstResponder(instructionTextView)
-        }
+        // 移除截图后光标顺手回到指令输入框，方便用户直接输入指令发送。
+        placeCursorInInstructionInput()
     }
 
     private func refitPanelSize() {

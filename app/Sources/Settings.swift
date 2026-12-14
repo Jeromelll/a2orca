@@ -36,16 +36,21 @@ enum AppProcessGuard {
     }
 }
 
-/// 统一的 App 激活辅助：在 macOS 14+ 使用新版 `NSApp.activate()`，旧系统退回 `activate(ignoringOtherApps: true)`；
-/// 离屏测试进程（`.prohibited`）绝不激活。
+/// App 激活策略：全局热键/双击 ⌥ 从外部 App 唤起浮动派活面板或框选遮罩时，
+/// 必须强制激活（`ignoringOtherApps: true`）。
+/// macOS 14–26 的无参 `NSApp.activate()` 是协作式激活，外部前台 App（Chrome/Cursor/Orca 等）
+/// 未主动调用 `yieldActivation` 时会被系统忽略，导致面板浮在最前却拿不到键盘焦点、用户必须多点一次输入框。
+/// （由于弹面板前已先对可见控制台调用 `orderOut(nil)`，强制激活绝不会把控制台大窗口拽到前景。）
+enum AppActivationMode: Equatable {
+    case ignoringOtherApps
+}
+
 enum AppActivation {
+    static let mode: AppActivationMode = .ignoringOtherApps
+
     static func activateCurrentApp() {
         guard !AppProcessGuard.isProhibited else { return }
-        if #available(macOS 14.0, *) {
-            NSApp.activate()
-        } else {
-            NSApp.activate(ignoringOtherApps: true)
-        }
+        NSApp.activate(ignoringOtherApps: true)
     }
 }
 
