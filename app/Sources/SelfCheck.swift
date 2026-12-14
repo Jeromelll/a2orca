@@ -110,8 +110,28 @@ enum SelfCheck {
             twoFiles.joined(separator: " ")
         )
 
+        // GUI 启动（Finder / Launchpad / 登录项）只拿到 PATH=/usr/bin:/bin:/usr/sbin:/sbin，
+        // 而发送桥的 shebang 是 `#!/usr/bin/env node`：不补 PATH 时每次发送都是 exit 127。
+        // 这里用同样极简的 base 环境重建一遍，再真的把 node 拉起来验一次。
+        let home = BotCatalog.homeDirectory().path
+        let guiEnv = Bridge.childEnvironment(base: [
+            "HOME": home,
+            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+        ])
+        let guiDirs = (guiEnv["PATH"] ?? "").split(separator: ":").map(String.init)
+        let requiredDirs = ["/opt/homebrew/bin", "\(home)/.local/bin", "/usr/local/bin"]
+        let pathOK = guiDirs.first == "/opt/homebrew/bin"
+            && requiredDirs.allSatisfy { guiDirs.contains($0) }
+            && ["/usr/bin", "/bin", "/usr/sbin", "/sbin"].allSatisfy { guiDirs.contains($0) }
+
+        let node = spawnNodeVersion(env: guiEnv)
         let bridgePath = Bridge.executableURL()
-        check("发送桥可执行", FileManager.default.isExecutableFile(atPath: bridgePath.path), bridgePath.path)
+        let bridgeOK = FileManager.default.isExecutableFile(atPath: bridgePath.path)
+        check(
+            "发送桥可执行 + GUI 极简 PATH 下能起来 node（exit 127 回归）",
+            bridgeOK && pathOK && node.ok,
+            "\(bridgePath.path) · PATH=\(guiEnv["PATH"] ?? "") · node=\(node.detail)"
+        )
         print("")
 
         // 3. 截图坐标换算
@@ -220,6 +240,28 @@ enum SelfCheck {
         print("汇总：\(total - failed)/\(total) 项通过（权限两项仅供参考，未计入）")
         if failed > 0 { print("有 \(failed) 项失败") }
         return failed == 0
+    }
+
+    /// 用给定的子进程环境把 `env node -v` 拉起来：验证 PATH 里真能找到 node（不是只看字符串）。
+    private static func spawnNodeVersion(env: [String: String]) -> (ok: Bool, detail: String) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["node", "-v"]
+        process.environment = env
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = Pipe()
+        do {
+            try process.run()
+        } catch {
+            return (false, "启动 env 失败：\(error.localizedDescription)")
+        }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        let text = String(decoding: data, as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let ok = process.terminationStatus == 0 && text.hasPrefix("v")
+        return (ok, ok ? text : "exit \(process.terminationStatus) \(text)")
     }
 }
 

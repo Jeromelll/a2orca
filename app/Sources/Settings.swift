@@ -17,10 +17,22 @@ enum Settings {
         set { defaults.set(newValue, forKey: "hotkey.shot") }
     }
 
-    /// 首启引导窗口是否已经出现过。出现过就不再自动弹（图标被挤出去时仍会弹）。
+    /// 首启引导窗口是否已经出现过。出现过就不在启动时自动弹（只有离屏横幅那一次例外）。
     static var didOnboard: Bool {
         get { defaults.bool(forKey: "didOnboard") }
         set { defaults.set(newValue, forKey: "didOnboard") }
+    }
+
+    /// 因「菜单栏图标被挤到屏幕外」自动开窗过没有。只开一次：主人知道这件事以后，
+    /// 每次启动都弹一个窗口就是骚扰（他明说过不要）。之后离屏只在引导窗口里显示红色横幅。
+    /// 老版本没有这个键：`didOnboard` 已经是 true 就当提醒过了（首启那个窗口自己带离屏横幅），
+    /// 升级后的下一次启动不会再补弹一个。
+    static var didWarnOffScreen: Bool {
+        get {
+            if let value = defaults.object(forKey: "didWarnOffScreen") as? Bool { return value }
+            return didOnboard
+        }
+        set { defaults.set(newValue, forKey: "didWarnOffScreen") }
     }
 
     /// 面板「发给」的默认选项。nil 表示还没设过，按桥的 config.json 走。
@@ -244,7 +256,7 @@ final class PermissionsWindowController: NSWindowController {
         stack.spacing = 14
         stack.translatesAutoresizingMaskIntoConstraints = false
 
-        let intro = NSTextField(labelWithString: "两项权限都由系统授予，A2Orca 自己不写任何系统文件。授权后不用重启 App。")
+        let intro = NSTextField(labelWithString: "两项权限都由系统授予，A2Orca 自己不写任何系统文件。系统设置里如果还留着旧的 A2Orca 条目，勾了也不生效（换包后签名变了）：先点「−」删掉旧条目，再用本窗口的按钮重新添加。辅助功能加完即时生效；屏幕录制要退出重开一次 A2Orca。")
         intro.font = NSFont.systemFont(ofSize: 11)
         intro.textColor = .secondaryLabelColor
         intro.lineBreakMode = .byWordWrapping
@@ -278,9 +290,10 @@ final class PermissionsWindowController: NSWindowController {
 
         let usage = NSTextField(labelWithString: """
         辅助功能：读当前选中文字（读不到时退到模拟 ⌘C）。
-        屏幕录制：框选截图（screencapture）。
+        屏幕录制：框选截图（screencapture）。macOS 要求退出并重开 A2Orca 才生效。
 
-        重编译后系统可能把 App 当成新程序，需要在系统设置里把 A2Orca 删掉再重新授权。
+        列表里旧的 A2Orca 条目是上一个包留下的，勾上也不生效：先删掉，再用上面的按钮重新加。
+        同一个签名身份的包覆盖安装不需要重新授权；退回 ad-hoc 签名时才会每次都要重勾。
         """)
         usage.font = NSFont.systemFont(ofSize: 11)
         usage.textColor = .secondaryLabelColor

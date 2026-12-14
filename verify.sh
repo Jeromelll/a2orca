@@ -423,6 +423,62 @@ else
   bad "没有生成 $APP_BIN"
 fi
 
+# A1 回归：GUI（launchd）启动的 App 只继承 PATH=/usr/bin:/bin:/usr/sbin:/sbin，
+# 而发送桥的 shebang 是 `#!/usr/bin/env node`。用 env -i 复现那个环境，
+# 拿真的 Bridge.send 跑一次（stub 的 shebang 故意也是 env node）。
+GUI_HARNESS_SRC="$ROOT/app/tests/gui-env-send/main.swift"
+if [ -f "$GUI_HARNESS_SRC" ]; then
+  GUI_STUB="$TMP/gui-stub-send"
+  cat > "$GUI_STUB" <<'STUB'
+#!/usr/bin/env node
+process.stdout.write(JSON.stringify(process.argv.slice(2)));
+STUB
+  chmod +x "$GUI_STUB"
+  GUI_HARNESS="$TMP/gui-env-send"
+  run_guarded 180 swiftc -swift-version 5 \
+    "$ROOT/app/Sources/BotCatalog.swift" "$ROOT/app/Sources/SendRequest.swift" \
+    "$GUI_HARNESS_SRC" -o "$GUI_HARNESS" </dev/null >"$TMP/gui-harness-build.log" 2>&1
+  HARNESS_STATUS=$?
+  if [ "$HARNESS_STATUS" -ne 0 ] || [ ! -x "$GUI_HARNESS" ]; then
+    bad "A1 回归 harness 编译失败（exit $HARNESS_STATUS）"
+    tail -20 "$TMP/gui-harness-build.log"
+  else
+    GUI_INSTRUCTION=$'--总结\n带 "引号" 的指令\n   缩进行'
+    run_guarded 90 /usr/bin/env -i HOME="$HOME" PATH="/usr/bin:/bin" \
+      A2ORCA_BIN="$GUI_STUB" "$GUI_HARNESS" "$GUI_INSTRUCTION" \
+      </dev/null >"$TMP/gui-env-send.log" 2>&1
+    GUI_STATUS=$?
+    if [ "$GUI_STATUS" -eq 0 ]; then
+      ok "A1 回归：env -i（PATH=/usr/bin:/bin）下发送桥不再是 exit 127"
+      expect_contains "A1 回归：含换行/引号/前导 - 的指令原样到达桥" \
+        "$(cat "$TMP/gui-env-send.log")" "argv 原样到达"
+    else
+      bad "A1 回归：GUI 极简环境下发送失败（exit $GUI_STATUS）"
+      tail -10 "$TMP/gui-env-send.log"
+    fi
+  fi
+else
+  bad "缺 app/tests/gui-env-send/main.swift（A1 回归测试）"
+fi
+
+# 固定签名身份脚本：语法 + 幂等检查（--check 不写任何东西）
+SIGN_SCRIPT="$ROOT/app/make-signing-identity.sh"
+if [ -x "$SIGN_SCRIPT" ] && bash -n "$SIGN_SCRIPT" 2>/dev/null; then
+  ok "app/make-signing-identity.sh 存在、可执行、语法通过"
+  run_guarded 60 "$SIGN_SCRIPT" --check </dev/null >"$TMP/sign-check.log" 2>&1
+  SIGN_STATUS=$?
+  if [ "$SIGN_STATUS" -eq 0 ]; then
+    ok "签名身份已存在可用（--check 退出 0）"
+  elif [ "$SIGN_STATUS" -eq 1 ]; then
+    ok "签名身份还没建（--check 退出 1，构建会退回 ad-hoc 并警告）"
+  else
+    bad "make-signing-identity.sh --check 异常退出 $SIGN_STATUS"
+    tail -10 "$TMP/sign-check.log"
+  fi
+else
+  bad "缺 app/make-signing-identity.sh（或语法错误）"
+fi
+
 if [ -f "$APP_PLIST" ]; then
   expect_eq "CFBundleIdentifier=com.onorca.entry" \
     "$(plutil -extract CFBundleIdentifier raw -o - "$APP_PLIST" 2>/dev/null)" "com.onorca.entry"
@@ -448,6 +504,8 @@ if [ -d "$APP_BUNDLE" ]; then
   fi
   expect_contains "签名标识符是 com.onorca.entry" \
     "$(codesign -dv "$APP_BUNDLE" 2>&1)" "Identifier=com.onorca.entry"
+  SIGN_AUTHORITY="$(codesign -dv --verbose=4 "$APP_BUNDLE" 2>&1 | sed -n 's/^Authority=//p' | head -1)"
+  ok "签名方式：${SIGN_AUTHORITY:-ad-hoc}（固定身份时升级不用重新授权）"
 else
   bad "缺 $APP_BUNDLE"
 fi

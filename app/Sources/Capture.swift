@@ -58,7 +58,11 @@ final class SelectionOverlayController {
         close()
         let callback = completion
         completion = nil
-        callback?(global)
+        // WindowServer 把遮罩窗口从合成里移出去约需一帧；立刻 screencapture
+        // 有概率把 28% 半透明黑遮罩和选区蓝框截进 PNG。等 60ms 再交回调用方。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+            callback?(global)
+        }
     }
 
     fileprivate func cancel() {
@@ -199,6 +203,7 @@ enum Screenshot {
     }
 
     /// 用 `screencapture -x -R` 抓 AppKit 全局选区。返回临时 PNG 路径。
+    /// 会同步等 `screencapture`（最多 5 秒），**不要在主线程调**。
     static func capture(appKitRect: CGRect) -> URL? {
         let screens = NSScreen.screens
         let mainTop = ScreenGeometry.mainScreenTop(screens: screens.map { $0.frame })
