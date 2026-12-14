@@ -169,6 +169,50 @@ enum SelfCheck {
             ) == nil,
             ""
         )
+        let notchVisible = CGRect(x: 0, y: 0, width: 1728, height: 1079)
+        let clampedOrigin = ScreenGeometry.panelOrigin(
+            near: CGPoint(x: 1700, y: 1100),
+            panelSize: CGSize(width: 480, height: 320),
+            visibleFrame: notchVisible
+        )
+        check(
+            "刘海屏右上角面板原点落在 visibleFrame 内",
+            clampedOrigin.x >= notchVisible.minX + 8
+                && clampedOrigin.x + 480 <= notchVisible.maxX - 8
+                && clampedOrigin.y >= notchVisible.minY + 8
+                && clampedOrigin.y + 320 <= notchVisible.maxY - 8,
+            "\(clampedOrigin)"
+        )
+        print("")
+
+        // 3.5 空选区拦截与 Esc 判定纯逻辑
+        print("[3.5] 热键空选区拦截与 Esc 判定")
+        let untrustedHotKey = TextTriggerPolicy.decideBeforeReading(
+            source: .hotKey, accessibilityTrusted: false, hotKeyDisplay: "⌥⌘O"
+        )
+        if case .notifyOnly = untrustedHotKey {
+            check("未授辅助功能按 ⌥⌘O：仅轻量通知、不开空面板", true)
+        } else {
+            check("未授辅助功能按 ⌥⌘O：仅轻量通知、不开空面板", false, "\(String(describing: untrustedHotKey))")
+        }
+        let emptyHotKey = TextTriggerPolicy.decideAfterReading(
+            source: .hotKey, text: "   \n\t ", hotKeyDisplay: "⌥⌘O"
+        )
+        if case .notifyOnly = emptyHotKey {
+            check("已授权按 ⌥⌘O 但选区为空/空白：仅轻量通知、不开空面板", true)
+        } else {
+            check("已授权按 ⌥⌘O 但选区为空/空白：仅轻量通知、不开空面板", false, "\(emptyHotKey)")
+        }
+        let validHotKey = TextTriggerPolicy.decideAfterReading(
+            source: .hotKey, text: "hello", hotKeyDisplay: "⌥⌘O"
+        )
+        check("已授权按 ⌥⌘O 抓到有效文字：允许打开面板", validHotKey == .openPanel(text: "hello", notice: nil))
+        check(
+            "Esc 判定：IME 组字态交给输入法，发送中拦截防丢草稿，正常状态关闭",
+            ComposePanelController.evaluateEscAction(hasMarkedText: true, isSending: false) == .passToInputMethod
+                && ComposePanelController.evaluateEscAction(hasMarkedText: false, isSending: true) == .blockedWhileSending
+                && ComposePanelController.evaluateEscAction(hasMarkedText: false, isSending: false) == .closePanel
+        )
         print("")
 
         // 4. 状态项可见性（菜单栏满了会把图标挤到屏幕外）

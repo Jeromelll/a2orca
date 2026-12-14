@@ -461,6 +461,40 @@ else
   bad "缺 app/tests/gui-env-send/main.swift（A1 回归测试）"
 fi
 
+# 离屏 AppKit / 逻辑回归测试：NSApp.setActivationPolicy(.prohibited)，零可见窗口、零焦点抢占、
+# 独立 test defaults、私有剪贴板；覆盖 Esc 闭环 / IME 组字保护 / 发送中保护 / 空选区拦截 / reading 防卡死 / 多屏裁剪。
+OFFSCREEN_HARNESS_SRC="$ROOT/app/tests/offscreen-ui/main.swift"
+if [ -f "$OFFSCREEN_HARNESS_SRC" ]; then
+  OFFSCREEN_HARNESS="$TMP/offscreen-ui"
+  run_guarded 180 swiftc -swift-version 5 \
+    "$ROOT/app/Sources/BotCatalog.swift" \
+    "$ROOT/app/Sources/SendRequest.swift" \
+    "$ROOT/app/Sources/Settings.swift" \
+    "$ROOT/app/Sources/ScreenGeometry.swift" \
+    "$ROOT/app/Sources/Permissions.swift" \
+    "$ROOT/app/Sources/SelectionReader.swift" \
+    "$ROOT/app/Sources/HotKey.swift" \
+    "$ROOT/app/Sources/ComposePanel.swift" \
+    "$ROOT/app/Sources/TriggerController.swift" \
+    "$OFFSCREEN_HARNESS_SRC" -o "$OFFSCREEN_HARNESS" </dev/null >"$TMP/offscreen-build.log" 2>&1
+  OFFSCREEN_BUILD_STATUS=$?
+  if [ "$OFFSCREEN_BUILD_STATUS" -ne 0 ] || [ ! -x "$OFFSCREEN_HARNESS" ]; then
+    bad "离屏 UI 回归 harness 编译失败（exit $OFFSCREEN_BUILD_STATUS）"
+    tail -20 "$TMP/offscreen-build.log"
+  else
+    run_guarded 90 "$OFFSCREEN_HARNESS" </dev/null >"$TMP/offscreen-ui.log" 2>&1
+    OFFSCREEN_STATUS=$?
+    if [ "$OFFSCREEN_STATUS" -eq 0 ]; then
+      ok "离屏 UI 回归通过（$(grep -c '✓' "$TMP/offscreen-ui.log") 项通过，零弹窗）"
+    else
+      bad "离屏 UI 回归失败（exit $OFFSCREEN_STATUS）"
+      tail -30 "$TMP/offscreen-ui.log"
+    fi
+  fi
+else
+  bad "缺 app/tests/offscreen-ui/main.swift（离屏 UI 回归测试）"
+fi
+
 # 固定签名身份脚本：语法 + 幂等检查（--check 不写任何东西）
 SIGN_SCRIPT="$ROOT/app/make-signing-identity.sh"
 if [ -x "$SIGN_SCRIPT" ] && bash -n "$SIGN_SCRIPT" 2>/dev/null; then

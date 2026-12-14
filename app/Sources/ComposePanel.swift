@@ -17,37 +17,71 @@ protocol ComposePanelDelegate: AnyObject {
     func composePanelDidCancel(_ controller: ComposePanelController)
 }
 
+/// 按 Esc 时的动作决策（纯枚举，便于单测）。
+enum EscAction: Equatable {
+    /// 中文/日文等输入法正在组字或选词：把 Esc 交还给输入法取消候选，绝不关闭面板。
+    case passToInputMethod
+    /// 正在发送中：拦截按键（防误关丢草稿），保留面板与草稿并提示状态。
+    case blockedWhileSending
+    /// 正常关闭面板并归还焦点。
+    case closePanel
+}
+
 final class ComposePanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
-    /// 焦点可能在下拉、按钮或空白区，Esc 不经过 NSTextView 的 doCommandBy；
-    /// 最后一道在窗口这层接住，别让面板一直浮在最上层关不掉。
+    /// 焦点可能在下拉、按钮、输入框或空白区，窗口层与 delegate / monitor 共同形成 Esc 闭环。
     weak var escTarget: ComposePanelController?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if ComposePanelController.isPlainEscapeEvent(event), let escTarget {
+            switch escTarget.handleEscapeKeyEvent() {
+            case .passToInputMethod:
+                // 组字态：绝不继续走 super.performKeyEquivalent，避免按钮快捷键抢走 Esc。
+                return false
+            case .blockedWhileSending, .closePanel:
+                return true
+            }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
 
     override func cancelOperation(_ sender: Any?) {
         if let escTarget {
-            escTarget.cancel()
-            return
+            switch escTarget.handleEscapeCommand(from: nil) {
+            case .passToInputMethod:
+                break
+            case .blockedWhileSending, .closePanel:
+                return
+            }
         }
         super.cancelOperation(sender)
     }
 
     override func keyDown(with event: NSEvent) {
-        if event.keyCode == 53, let escTarget { // Esc
-            escTarget.cancel()
+        if ComposePanelController.isPlainEscapeEvent(event), let escTarget {
+            switch escTarget.handleEscapeKeyEvent() {
+            case .passToInputMethod:
+                super.keyDown(with: event)
+            case .blockedWhileSending, .closePanel:
+                return
+            }
             return
         }
         super.keyDown(with: event)
     }
 }
 
-/// 非激活浮动面板：来源 App、选中文字、截图、目标 bot、指令、状态行。
-/// Enter 发送、⇧Enter 换行、Esc 取消；发送失败时面板和草稿都留着。
-final class ComposePanelController: NSObject, NSTextViewDelegate {
+/// 浮动派活面板：来源 App、选中文字、截图、目标 bot、指令、状态行。
+/// Enter 发送、⇧Enter 换行、Esc 取消（IME 组字态交给输入法，发送中防误关丢草稿）；发送失败时面板和草稿都留着。
+final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
+    typealias SendHandler = (_ request: SendRequest, _ completion: @escaping (SendOutcome) -> Void) -> Void
+
     weak var delegate: ComposePanelDelegate?
 
     private let context: ComposeContext
+    private let sendHandler: SendHandler
     private let panel: ComposePanel
     private let contentTextView: NSTextView
     private let instructionTextView: NSTextView
@@ -57,6 +91,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate {
     private let statusLabel = NSTextField(labelWithString: "")
     private let sendButton = NSButton(title: "发送", target: nil, action: nil)
     private let cancelButton = NSButton(title: "取消", target: nil, action: nil)
+    private var keyMonitor: Any?
     private var sending = false
     /// 桥返回 exit 2＝已经写进 outbox。这时再发一次就是重复条目，所以禁掉发送。
     private var queued = false
@@ -69,17 +104,33 @@ final class ComposePanelController: NSObject, NSTextViewDelegate {
     var isVisible: Bool { panel.isVisible }
     var screenshotURL: URL? { context.screenshot }
     var restoreApp: NSRunningApplication? { context.restoreApp }
-    /// 发送中允许取消（面板关掉，桥在后台跑完就把结果丢掉）；截图这时的取消不删文件，
-    /// 否则桥可能正读到一半。
+    /// 发送中保护（M5/M6）：正在发送时按 Esc / 取消不关面板、不丢草稿。
     var isSending: Bool { sending }
+    var isCancelled: Bool { cancelled }
 
-    init(context: ComposeContext) {
+    // 仅供离屏测试检查状态与派发合成事件使用。
+    var testPanel: ComposePanel { panel }
+    var testInstructionTextView: NSTextView { instructionTextView }
+    var testContentTextView: NSTextView { contentTextView }
+    var testBotPopup: NSPopUpButton { botPopup }
+    var testStatusText: String { statusLabel.stringValue }
+
+    init(context: ComposeContext, sendHandler: SendHandler? = nil) {
         self.context = context
         self.selectedBot = context.initialBot
+        self.sendHandler = sendHandler ?? { request, completion in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let outcome = Bridge.send(request)
+                DispatchQueue.main.async { completion(outcome) }
+            }
+        }
 
+        // 不使用 .nonactivatingPanel：accessory App 弹浮动面板时若不激活，WindowServer 会把
+        // 键盘焦点留在原 App，导致用户按 Esc 根本到不了 A2Orca（关不掉）。
+        // 激活仅发生在真实交互显示时，面板关闭时由 restoreApp 立即把焦点还回来源 App。
         let panel = ComposePanel(
             contentRect: NSRect(x: 0, y: 0, width: ComposePanelController.width, height: 320),
-            styleMask: [.borderless, .nonactivatingPanel],
+            styleMask: [.borderless],
             backing: .buffered,
             defer: false
         )
@@ -111,10 +162,15 @@ final class ComposePanelController: NSObject, NSTextViewDelegate {
 
         super.init()
         panel.escTarget = self
+        panel.delegate = self
         buildUI()
         contentTextView.string = context.text
         statusLabel.stringValue = context.notice ?? "Enter 发送 · ⇧Enter 换行 · Esc 取消"
         statusLabel.textColor = context.notice == nil ? .secondaryLabelColor : .systemOrange
+    }
+
+    deinit {
+        removeEscapeMonitor()
     }
 
     // MARK: 界面
@@ -207,7 +263,8 @@ final class ComposePanelController: NSObject, NSTextViewDelegate {
         cancelButton.target = self
         cancelButton.action = #selector(cancelClicked)
         cancelButton.bezelStyle = .rounded
-        cancelButton.keyEquivalent = "\u{1b}"
+        // 不设 keyEquivalent = "\u{1b}"：Esc 统一走含 IME 组字保护与发送中保护的闭环，
+        // 避免按钮在 super.performKeyEquivalent 里绕过 hasMarkedText() 检查直接关面板。
         cancelButton.translatesAutoresizingMaskIntoConstraints = false
 
         let botCaption = NSTextField(labelWithString: "发给")
@@ -308,23 +365,111 @@ final class ComposePanelController: NSObject, NSTextViewDelegate {
         let screens = NSScreen.screens
         let screen = ScreenGeometry.screenContaining(point: point, in: screens) ?? NSScreen.main
         let visible = screen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
-
-        var origin = CGPoint(x: point.x + 10, y: point.y - size.height - 10)
-        origin.x = min(max(origin.x, visible.minX + 8), visible.maxX - size.width - 8)
-        origin.y = min(max(origin.y, visible.minY + 8), visible.maxY - size.height - 8)
+        let origin = ScreenGeometry.panelOrigin(near: point, panelSize: size, visibleFrame: visible)
         panel.setFrameOrigin(origin)
 
+        if NSApp.activationPolicy() != .prohibited {
+            NSApp.activate(ignoringOtherApps: true)
+        }
         panel.makeKeyAndOrderFront(nil)
         panel.orderFrontRegardless()
         panel.makeFirstResponder(instructionTextView)
         if instructionTextView.string.isEmpty {
             contentTextView.setSelectedRange(NSRange(location: contentTextView.string.count, length: 0))
         }
+        installEscapeMonitor()
+    }
+
+    /// 仅供离屏测试使用：不激活 App、不上屏、不调 orderFront，仅把面板摆到离屏坐标并设好 firstResponder。
+    func prepareOffscreenForTesting(origin: CGPoint = CGPoint(x: -10000, y: -10000)) {
+        panel.layoutIfNeeded()
+        panel.setFrameOrigin(origin)
+        panel.makeFirstResponder(instructionTextView)
     }
 
     /// 关掉并从 NSApp 的窗口列表里摘掉，别让每次派活都留下一个空窗口对象。
     func close() {
+        removeEscapeMonitor()
         panel.close()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        removeEscapeMonitor()
+    }
+
+    // MARK: Esc 闭环与判定
+
+    static func evaluateEscAction(hasMarkedText: Bool, isSending: Bool) -> EscAction {
+        if hasMarkedText { return .passToInputMethod }
+        if isSending { return .blockedWhileSending }
+        return .closePanel
+    }
+
+    static func isPlainEscapeEvent(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, event.keyCode == 53 else { return false }
+        return event.modifierFlags.intersection([.command, .control, .option]).isEmpty
+    }
+
+    private func firstResponderHasMarkedText(explicitTextView: NSTextView? = nil) -> Bool {
+        if let explicitTextView, explicitTextView.hasMarkedText() {
+            return true
+        }
+        if let textClient = panel.firstResponder as? NSTextInputClient, textClient.hasMarkedText() {
+            return true
+        }
+        if let textView = panel.firstResponder as? NSTextView, textView.hasMarkedText() {
+            return true
+        }
+        return false
+    }
+
+    private func installEscapeMonitor() {
+        removeEscapeMonitor()
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, self.panel.isVisible else { return event }
+            guard ComposePanelController.isPlainEscapeEvent(event) else { return event }
+            guard event.window === self.panel || self.panel.isKeyWindow else { return event }
+            switch self.handleEscapeKeyEvent() {
+            case .passToInputMethod:
+                return event
+            case .blockedWhileSending, .closePanel:
+                return nil
+            }
+        }
+    }
+
+    private func removeEscapeMonitor() {
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+            self.keyMonitor = nil
+        }
+    }
+
+    @discardableResult
+    func handleEscapeKeyEvent() -> EscAction {
+        handleEscapeCommand(from: nil)
+    }
+
+    @discardableResult
+    func handleEscapeCommand(from textView: NSTextView?) -> EscAction {
+        let action = ComposePanelController.evaluateEscAction(
+            hasMarkedText: firstResponderHasMarkedText(explicitTextView: textView),
+            isSending: sending
+        )
+        switch action {
+        case .passToInputMethod:
+            return .passToInputMethod
+        case .blockedWhileSending:
+            showSendingEscapeNotice()
+            return .blockedWhileSending
+        case .closePanel:
+            cancel()
+            return .closePanel
+        }
+    }
+
+    private func showSendingEscapeNotice() {
+        setNotice("正在发送中，请稍候（为免丢草稿暂不关闭）")
     }
 
     // MARK: 动作
@@ -367,6 +512,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate {
         if let title = botPopup.titleOfSelectedItem { selectedBot = title }
         sending = true
         sendButton.isEnabled = false
+        cancelButton.isEnabled = false
         setStatus("发送中…", error: false)
 
         let request = SendRequest(
@@ -377,15 +523,15 @@ final class ComposePanelController: NSObject, NSTextViewDelegate {
             sourceApp: context.sourceAppName
         )
 
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let outcome = Bridge.send(request)
+        sendHandler(request) { [weak self] outcome in
             DispatchQueue.main.async { self?.finish(outcome) }
         }
     }
 
     private func finish(_ outcome: SendOutcome) {
         sending = false
-        // 用户在发送中途按了取消：面板已经关掉，结果不再回写，也不要再弹回来。
+        cancelButton.isEnabled = true
+        // 若已通过其他路径关闭，不再回写界面，也不要把面板弹回来。
         guard !cancelled else { return }
         if outcome.code == 0 {
             sendButton.isEnabled = true
@@ -394,38 +540,53 @@ final class ComposePanelController: NSObject, NSTextViewDelegate {
         }
         // 失败：面板留着、草稿留着，状态行给出桥的原因。
         if outcome.code == 2 {
-            // 桥已经把内容写进 outbox：再按 Enter 会多一条重复，禁掉发送，只留「取消」。
+            // 桥已经把内容写进 outbox：再按 Enter 会多一条重复，禁掉发送，只留「关闭」。
             queued = true
             sendButton.isEnabled = false
             sendButton.title = "已入队"
+            cancelButton.title = "关闭"
             setNotice(outcome.message)
         } else {
             sendButton.isEnabled = true
             setStatus(outcome.message, error: true)
         }
-        panel.makeKeyAndOrderFront(nil)
-        panel.makeFirstResponder(instructionTextView)
+        if panel.isVisible {
+            panel.makeKeyAndOrderFront(nil)
+            panel.makeFirstResponder(instructionTextView)
+        }
     }
 
     // MARK: NSTextViewDelegate
 
     func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            // 输入法组字中：回车用于上屏，不发送。
+            if textView.hasMarkedText() { return false }
             // ⇧Enter 交回默认行为（换行），Enter 发送。
             if NSApp.currentEvent?.modifierFlags.contains(.shift) == true { return false }
             attemptSend()
             return true
         }
-        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
-            cancel()
-            return true
+        if commandSelector == #selector(NSResponder.cancelOperation(_:))
+            || commandSelector == #selector(NSResponder.complete(_:)) {
+            switch handleEscapeCommand(from: textView) {
+            case .passToInputMethod:
+                return false
+            case .blockedWhileSending, .closePanel:
+                return true
+            }
         }
         return false
     }
 
     func cancel() {
         guard !cancelled else { return }
+        if sending {
+            showSendingEscapeNotice()
+            return
+        }
         cancelled = true
+        removeEscapeMonitor()
         delegate?.composePanelDidCancel(self)
     }
 }

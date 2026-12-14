@@ -12,11 +12,19 @@ final class SelectionOverlayController {
         self.completion = completion
         finished = false
 
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else {
+            cancel()
+            return
+        }
+
         // 遮罩要盖住全屏 App，鼠标事件也要稳稳落到我们身上，所以这一次主动
         // 激活本 App（accessory 应用不切空桌面）；结束后调用方负责把焦点还给来源 App。
-        NSApp.activate(ignoringOtherApps: true)
+        if NSApp.activationPolicy() != .prohibited {
+            NSApp.activate(ignoringOtherApps: true)
+        }
 
-        for screen in NSScreen.screens {
+        for screen in screens {
             let panel = OverlayPanel(
                 contentRect: screen.frame,
                 styleMask: [.borderless, .nonactivatingPanel],
@@ -31,6 +39,7 @@ final class SelectionOverlayController {
             panel.ignoresMouseEvents = false
             panel.acceptsMouseMovedEvents = true
             panel.isReleasedWhenClosed = false
+            panel.cancelTarget = self
 
             let view = SelectionView(frame: CGRect(origin: .zero, size: screen.frame.size))
             view.controller = self
@@ -82,8 +91,18 @@ final class SelectionOverlayController {
 }
 
 final class OverlayPanel: NSPanel {
+    weak var cancelTarget: SelectionOverlayController?
+
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    override func cancelOperation(_ sender: Any?) {
+        if let cancelTarget {
+            cancelTarget.cancel()
+            return
+        }
+        super.cancelOperation(sender)
+    }
 }
 
 final class SelectionView: NSView {

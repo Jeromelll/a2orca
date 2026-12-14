@@ -107,12 +107,39 @@ extension HotKeySpec {
     static let shotPresets = ["⌥⇧⌘S", "⌥⇧⌘K", "⌃⇧O", "F7"]
 }
 
+/// Carbon 热键注册的细粒度结果，避免失败或冲突被静默吞掉。
+enum HotKeyRegistrationResult: Equatable {
+    case registered
+    case handlerInstallFailed(OSStatus)
+    case conflict(OSStatus)
+    case failed(OSStatus)
+
+    var isRegistered: Bool {
+        if case .registered = self { return true }
+        return false
+    }
+
+    func reasonText(display: String) -> String {
+        switch self {
+        case .registered:
+            return ""
+        case .handlerInstallFailed(let status):
+            return "\(display) 热键事件处理器安装失败（status=\(status)）"
+        case .conflict(let status):
+            return "\(display) 已被其他程序占用（status=\(status)）"
+        case .failed(let status):
+            return "\(display) 注册失败（status=\(status)）"
+        }
+    }
+}
+
 /// Carbon 全局热键注册。`RegisterEventHotKey` 不需要辅助功能权限，
 /// 也不依赖应用是否在前台；这是唯一能绕开 `NSEvent` 全局监听（要辅助功能）的路。
 final class HotKeyCenter {
     static let shared = HotKeyCenter()
 
     private var eventHandler: EventHandlerRef?
+    private(set) var lastHandlerInstallStatus: OSStatus = noErr
     private var refs: [UInt32: EventHotKeyRef] = [:]
     private var actions: [UInt32: () -> Void] = [:]
 
@@ -134,12 +161,20 @@ final class HotKeyCenter {
             nil,
             &eventHandler
         )
-        return status == noErr
+        lastHandlerInstallStatus = status
+        if status != noErr {
+            NSLog("A2Orca InstallEventHandler failed status=%d", status)
+            return false
+        }
+        return true
     }
 
     @discardableResult
-    func register(id: UInt32, spec: HotKeySpec, action: @escaping () -> Void) -> Bool {
+    func registerDetailed(id: UInt32, spec: HotKeySpec, action: @escaping () -> Void) -> HotKeyRegistrationResult {
         unregister(id: id)
+        guard installEventHandler() else {
+            return .handlerInstallFailed(lastHandlerInstallStatus)
+        }
         var ref: EventHotKeyRef?
         let hotKeyID = EventHotKeyID(signature: OSType(0x414F5243), id: id) // 'AORC'
         let status = RegisterEventHotKey(
@@ -150,10 +185,23 @@ final class HotKeyCenter {
             0,
             &ref
         )
-        guard status == noErr, let ref else { return false }
+        if status == OSStatus(eventHotKeyExistsErr) {
+            NSLog("A2Orca hotkey conflict id=%u spec=%@ status=%d", id, spec.display, status)
+            return .conflict(status)
+        }
+        guard status == noErr, let ref else {
+            NSLog("A2Orca hotkey register failed id=%u spec=%@ status=%d", id, spec.display, status)
+            return .failed(status)
+        }
         refs[id] = ref
         actions[id] = action
-        return true
+        NSLog("A2Orca hotkey registered id=%u spec=%@ keyCode=%u mods=%u", id, spec.display, spec.keyCode, spec.carbonModifiers)
+        return .registered
+    }
+
+    @discardableResult
+    func register(id: UInt32, spec: HotKeySpec, action: @escaping () -> Void) -> Bool {
+        registerDetailed(id: id, spec: spec, action: action).isRegistered
     }
 
     func unregister(id: UInt32) {

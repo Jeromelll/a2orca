@@ -44,6 +44,8 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
     var onQuit: (() -> Void)?
     /// 由 AppDelegate 提供：状态项当前是否确定被挤到屏幕外。
     var isStatusItemOffScreen: (() -> Bool)?
+    /// 由 AppDelegate 提供：当前热键注册错误（菜单栏图标被挤出屏幕时也能在引导窗口里看见）。
+    var hotKeyErrorsProvider: (() -> [String])?
     var onRefresh: (() -> Void)?
 
     private let accessibilityLabel = NSTextField(labelWithString: "")
@@ -51,6 +53,8 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
     private let accessibilityButton = NSButton(title: "去授权", target: nil, action: nil)
     private let screenCaptureButton = NSButton(title: "去授权", target: nil, action: nil)
     private let banner = NSStackView()
+    private let hotKeyBanner = NSStackView()
+    private let hotKeyBannerBody = NSTextField(wrappingLabelWithString: "")
     private let keyLine = NSTextField(wrappingLabelWithString: "")
 
     private var reason: OnboardingReason = .firstRun
@@ -141,6 +145,25 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
         banner.isHidden = true
         stack.addArrangedSubview(banner)
 
+        // 热键注册失败提示（平时隐藏）
+        hotKeyBanner.orientation = .vertical
+        hotKeyBanner.alignment = .leading
+        hotKeyBanner.spacing = 4
+        hotKeyBanner.wantsLayer = true
+        hotKeyBanner.layer?.backgroundColor = NSColor.systemOrange.withAlphaComponent(0.12).cgColor
+        hotKeyBanner.layer?.cornerRadius = 8
+        let hotKeyBannerTitle = NSTextField(labelWithString: "部分全局热键注册失败")
+        hotKeyBannerTitle.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        hotKeyBannerTitle.textColor = .systemOrange
+        hotKeyBannerBody.font = NSFont.systemFont(ofSize: 11)
+        hotKeyBannerBody.textColor = .labelColor
+        hotKeyBannerBody.preferredMaxLayoutWidth = 400
+        hotKeyBanner.addArrangedSubview(hotKeyBannerTitle)
+        hotKeyBanner.addArrangedSubview(hotKeyBannerBody)
+        hotKeyBanner.edgeInsets = NSEdgeInsets(top: 8, left: 10, bottom: 8, right: 10)
+        hotKeyBanner.isHidden = true
+        stack.addArrangedSubview(hotKeyBanner)
+
         // 权限
         let permissionTitle = NSTextField(labelWithString: "权限")
         permissionTitle.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
@@ -226,6 +249,13 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
 
         let offScreen = isStatusItemOffScreen?() ?? false
         banner.isHidden = !offScreen
+
+        let hkErrors = hotKeyErrorsProvider?() ?? []
+        hotKeyBanner.isHidden = hkErrors.isEmpty
+        if !hkErrors.isEmpty {
+            hotKeyBannerBody.stringValue = hkErrors.joined(separator: "\n") + "\n请点下方「设置…」更换不冲突的热键。"
+        }
+
         fitToContent()
         if offScreen, window?.isVisible == true {
             window?.makeKeyAndOrderFront(nil)
