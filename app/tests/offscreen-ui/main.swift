@@ -338,23 +338,37 @@ do {
 }
 
 do {
-    var captured: SendRequest?
-    let (controller, _) = makeController(text: "IME 保护测 ⌘Enter") { req, completion in
-        captured = req
+    var sentCount = 0
+    let (controller, _) = makeController(text: "Shift+Enter 与 IME 保护测试") { _, completion in
+        sentCount += 1
         completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
     }
     let panel = controller.testPanel
     let tv = controller.testInstructionTextView
     _ = panel.makeFirstResponder(tv)
+
+    let plainEnter = makeKeyEvent(windowNumber: panel.windowNumber, characters: "\r", keyCode: UInt16(kVK_Return), modifiers: [])
+    let shiftEnter = makeKeyEvent(windowNumber: panel.windowNumber, characters: "\r", keyCode: UInt16(kVK_Return), modifiers: [.shift])
+    let cmdEnter = makeKeyEvent(windowNumber: panel.windowNumber, characters: "\r", keyCode: UInt16(kVK_Return), modifiers: [.command])
+
+    // 1) ⇧Enter（instructionTextView 为 firstResponder）：绝不能被按钮 keyEquivalent 劫持发送
+    let shiftHandled = panel.performKeyEquivalent(with: shiftEnter)
+    check("⇧Enter（普通态）：performKeyEquivalent 返回 false 且不误发", !shiftHandled && sentCount == 0, "handled=\(shiftHandled) sent=\(sentCount)")
+
+    // 2) ⇧Enter + IME 组字态
     tv.setMarkedText("zhong", selectedRange: NSRange(location: 5, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
-    let cmdEnter = makeKeyEvent(
-        windowNumber: panel.windowNumber,
-        characters: "\r",
-        keyCode: UInt16(kVK_Return),
-        modifiers: [.command]
-    )
-    let handled = panel.performKeyEquivalent(with: cmdEnter)
-    check("IME 组字态按 ⌘Enter 不误发", !handled && captured == nil)
+    let shiftImeHandled = panel.performKeyEquivalent(with: shiftEnter)
+    check("⇧Enter（IME 组字态）：performKeyEquivalent 返回 false 且不误发", !shiftImeHandled && sentCount == 0, "handled=\(shiftImeHandled) sent=\(sentCount)")
+
+    // 3) 普通 Enter + IME 组字态
+    tv.setMarkedText("zhong", selectedRange: NSRange(location: 5, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+    let enterImeHandled = panel.performKeyEquivalent(with: plainEnter)
+    check("普通 Enter（IME 组字态）：performKeyEquivalent 返回 false 且不误发", !enterImeHandled && sentCount == 0, "handled=\(enterImeHandled) sent=\(sentCount)")
+
+    // 4) ⌘Enter + IME 组字态
+    tv.setMarkedText("zhong", selectedRange: NSRange(location: 5, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+    let cmdImeHandled = panel.performKeyEquivalent(with: cmdEnter)
+    check("⌘Enter（IME 组字态）：performKeyEquivalent 返回 false 且不误发", !cmdImeHandled && sentCount == 0, "handled=\(cmdImeHandled) sent=\(sentCount)")
 }
 
 do {
@@ -371,7 +385,7 @@ do {
     )
 }
 
-// Bridge.childEnvironment 剔除 ORCA_* 调度身份变量但保留正常配置变量
+// Bridge.childEnvironment 前缀剔除全部非白名单 ORCA_* 变量（含 16 个已知键 + 未来未知键）
 do {
     let polluted: [String: String] = [
         "HOME": "/Users/test",
@@ -383,12 +397,22 @@ do {
         "ORCA_SESSION_ID": "sess_fake",
         "ORCA_AGENT_SESSION_ID": "agent_fake",
         "ORCA_CALLER_HANDLE": "caller_fake",
+        "ORCA_PANE_KEY": "pane_fake",
+        "ORCA_ENVIRONMENT": "remote_fake",
+        "ORCA_PAIRING_CODE": "pair_fake",
+        "ORCA_REMOTE_PAIRING": "1",
+        "ORCA_USER_DATA_PATH": "/tmp/orca-data",
+        "ORCA_STRUCTURED_SESSION": "1",
+        "ORCA_AGENT_SESSION_SPAWN_TOKEN": "spawn_tok",
+        "ORCA_BOT_TOOLS_TOKEN": "bot_tok",
+        "ORCA_MCP_TOKEN": "mcp_tok",
+        "ORCA_FUTURE_TEST_KEY": "future_val",
         "ORCA_CLI_COMMAND": "/opt/custom/orca",
         "ORCA_BIN": "/opt/custom/orca-bin",
     ]
     let cleaned = Bridge.childEnvironment(base: polluted)
-    let allStripped = Bridge.strippedOrcaEnvKeys.allSatisfy { cleaned[$0] == nil }
-    check("Bridge.childEnvironment 剔除全部 ORCA_* 会话/调度身份变量", allStripped)
+    let leaked = cleaned.keys.filter { $0.hasPrefix("ORCA_") && !Bridge.preservedOrcaEnvKeys.contains($0) }
+    check("Bridge.childEnvironment 前缀剔除全部非白名单 ORCA_*（含 16 已知键与 ORCA_FUTURE_TEST_KEY）", leaked.isEmpty, "leaked=\(leaked)")
     check(
         "Bridge.childEnvironment 保留 ORCA_CLI_COMMAND / ORCA_BIN / HOME / PATH",
         cleaned["ORCA_CLI_COMMAND"] == "/opt/custom/orca"

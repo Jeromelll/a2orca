@@ -432,19 +432,10 @@ if [ -f "$GUI_HARNESS_SRC" ]; then
   GUI_STUB="$TMP/gui-stub-send"
   cat > "$GUI_STUB" <<'STUB'
 #!/usr/bin/env node
-const keys = [
-  "ORCA_TERMINAL_HANDLE",
-  "ORCA_RUN_ID",
-  "ORCA_DISPATCH_ID",
-  "ORCA_TASK_ID",
-  "ORCA_SESSION_ID",
-  "ORCA_AGENT_SESSION_ID",
-  "ORCA_CALLER_HANDLE",
-  "ORCA_CLI_COMMAND",
-  "A2ORCA_BIN",
-];
 const envOut = {};
-for (const k of keys) envOut[k] = process.env[k] === undefined ? null : process.env[k];
+for (const [k, v] of Object.entries(process.env)) {
+  if (k.startsWith("ORCA_") || k === "A2ORCA_BIN") envOut[k] = v;
+}
 process.stdout.write(JSON.stringify({ argv: process.argv.slice(2), env: envOut }));
 STUB
   chmod +x "$GUI_STUB"
@@ -466,7 +457,18 @@ STUB
       ORCA_SESSION_ID="sess_fake" \
       ORCA_AGENT_SESSION_ID="agent_fake" \
       ORCA_CALLER_HANDLE="caller_fake" \
+      ORCA_PANE_KEY="pane_fake" \
+      ORCA_ENVIRONMENT="remote_fake" \
+      ORCA_PAIRING_CODE="pair_fake" \
+      ORCA_REMOTE_PAIRING="1" \
+      ORCA_USER_DATA_PATH="/tmp/orca-data" \
+      ORCA_STRUCTURED_SESSION="1" \
+      ORCA_AGENT_SESSION_SPAWN_TOKEN="spawn_tok" \
+      ORCA_BOT_TOOLS_TOKEN="bot_tok" \
+      ORCA_MCP_TOKEN="mcp_tok" \
+      ORCA_FUTURE_TEST_KEY="future_val" \
       ORCA_CLI_COMMAND="/usr/local/bin/orca" \
+      ORCA_BIN="/usr/local/bin/orca-bin" \
       A2ORCA_BIN="$GUI_STUB" "$GUI_HARNESS" "$GUI_INSTRUCTION" \
       </dev/null >"$TMP/gui-env-send.log" 2>&1
     GUI_STATUS=$?
@@ -474,7 +476,7 @@ STUB
       ok "A1 回归：env -i（PATH=/usr/bin:/bin）下发送桥不再是 exit 127"
       expect_contains "A1 回归：含换行/引号/前导 - 的指令原样到达桥" \
         "$(cat "$TMP/gui-env-send.log")" "argv 原样到达"
-      expect_contains "发件人隔离回归：ORCA_* 身份变量已清理且 --from app:a2orca / --new-chat 正确" \
+      expect_contains "发件人隔离回归：全部非白名单 ORCA_*（含 16 已知键与未知键）已清理且 --from app:a2orca / --new-chat 正确" \
         "$(cat "$TMP/gui-env-send.log")" "ORCA_* 身份变量已清理且 --from app:a2orca / --new-chat 均通过"
     else
       bad "A1 / 发件人隔离回归失败（exit $GUI_STATUS）"
@@ -485,10 +487,13 @@ else
   bad "缺 app/tests/gui-env-send/main.swift（A1 回归测试）"
 fi
 
-# 只读校验 app/install.sh 语法与拉起 App 前清理 ORCA_* 身份变量（绝不执行 install.sh）
+# 只读校验 app/install.sh 语法与拉起 App 前全量清理非白名单 ORCA_* 变量（绝不执行 install.sh）
 if [ -x "$ROOT/app/install.sh" ] && bash -n "$ROOT/app/install.sh" 2>/dev/null; then
-  expect_contains "app/install.sh 启动前 env -u 清理 ORCA_TERMINAL_HANDLE" \
-    "$(cat "$ROOT/app/install.sh")" "-u ORCA_TERMINAL_HANDLE"
+  INSTALL_SRC="$(cat "$ROOT/app/install.sh")"
+  expect_contains "app/install.sh 启动前动态清理非白名单 ORCA_* 变量" \
+    "$INSTALL_SRC" "compgen -v ORCA_"
+  expect_contains "app/install.sh 启动前显式清理 ORCA_PANE_KEY 与 ORCA_ENVIRONMENT" \
+    "$INSTALL_SRC" "ORCA_PANE_KEY"
 else
   bad "app/install.sh 缺失或语法错误"
 fi

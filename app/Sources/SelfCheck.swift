@@ -121,19 +121,28 @@ enum SelfCheck {
 
         // GUI 启动（Finder / Launchpad / 登录项）只拿到 PATH=/usr/bin:/bin:/usr/sbin:/sbin，
         // 而发送桥的 shebang 是 `#!/usr/bin/env node`：不补 PATH 时每次发送都是 exit 127。
-        // 同时验证 ORCA_* 调度身份变量会被显式清除、不会冒充 worker。
+        // 同时验证全部非白名单 ORCA_*（含 16 个已知键及任意未来未知键）会被清除、仅保留 ORCA_CLI_COMMAND 与 ORCA_BIN。
         let home = BotCatalog.homeDirectory().path
-        let guiEnv = Bridge.childEnvironment(base: [
+        var pollutedBase: [String: String] = [
             "HOME": home,
             "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
-            "ORCA_TERMINAL_HANDLE": "structworker_fake",
-            "ORCA_RUN_ID": "run_fake",
-            "ORCA_DISPATCH_ID": "ctx_fake",
             "ORCA_CLI_COMMAND": "/usr/local/bin/orca",
-        ])
-        let strippedOK = Bridge.strippedOrcaEnvKeys.allSatisfy { guiEnv[$0] == nil }
+            "ORCA_BIN": "/usr/local/bin/orca-bin",
+            "ORCA_FUTURE_TEST_KEY": "future_val",
+        ]
+        for key in Bridge.knownStrippedOrcaEnvKeys {
+            pollutedBase[key] = "fake_\(key)"
+        }
+        let guiEnv = Bridge.childEnvironment(base: pollutedBase)
+        let leakedOrcaKeys = guiEnv.keys.filter { $0.hasPrefix("ORCA_") && !Bridge.preservedOrcaEnvKeys.contains($0) }
+        let strippedOK = leakedOrcaKeys.isEmpty
             && guiEnv["ORCA_CLI_COMMAND"] == "/usr/local/bin/orca"
-        check("子进程环境剔除 ORCA_* 调度身份变量并保留 ORCA_CLI_COMMAND", strippedOK)
+            && guiEnv["ORCA_BIN"] == "/usr/local/bin/orca-bin"
+        check(
+            "子进程环境按前缀剔除非白名单 ORCA_*（含 16 已知键与未知键）并保留 ORCA_CLI_COMMAND/ORCA_BIN",
+            strippedOK,
+            leakedOrcaKeys.isEmpty ? "" : "leaked=\(leakedOrcaKeys)"
+        )
         let guiDirs = (guiEnv["PATH"] ?? "").split(separator: ":").map(String.init)
         let requiredDirs = ["/opt/homebrew/bin", "\(home)/.local/bin", "/usr/local/bin"]
         let pathOK = guiDirs.first == "/opt/homebrew/bin"

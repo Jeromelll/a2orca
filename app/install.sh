@@ -101,17 +101,35 @@ if ! "$TARGET/Contents/MacOS/$NAME" --self-check >/dev/null 2>&1; then
 fi
 
 echo "4/4 启动"
-# 从任何 Orca 终端或 worker 执行安装时，清理调度/会话身份变量再拉起 App，
-# 防止 A2Orca.app 继承 worker 身份导致发出消息显示为 From: STRUCTWORKER_...。
-env \
-  -u ORCA_TERMINAL_HANDLE \
-  -u ORCA_RUN_ID \
-  -u ORCA_DISPATCH_ID \
-  -u ORCA_TASK_ID \
-  -u ORCA_SESSION_ID \
-  -u ORCA_AGENT_SESSION_ID \
-  -u ORCA_CALLER_HANDLE \
-  open "$TARGET"
+# 从任何 Orca 终端或 worker 执行安装时，在子 shell 里彻底清除全部非白名单 ORCA_* 变量
+# （含调度/会话/配对/pane/token 等全部已知及未来新增键，只保留 ORCA_CLI_COMMAND 与 ORCA_BIN）
+# 再拉起 App，防止 A2Orca.app 继承 worker 身份或远程环境配置。
+(
+  unset \
+    ORCA_TERMINAL_HANDLE \
+    ORCA_RUN_ID \
+    ORCA_DISPATCH_ID \
+    ORCA_TASK_ID \
+    ORCA_SESSION_ID \
+    ORCA_AGENT_SESSION_ID \
+    ORCA_CALLER_HANDLE \
+    ORCA_PANE_KEY \
+    ORCA_ENVIRONMENT \
+    ORCA_PAIRING_CODE \
+    ORCA_REMOTE_PAIRING \
+    ORCA_USER_DATA_PATH \
+    ORCA_STRUCTURED_SESSION \
+    ORCA_AGENT_SESSION_SPAWN_TOKEN \
+    ORCA_BOT_TOOLS_TOKEN \
+    ORCA_MCP_TOKEN
+  for var in $(compgen -v ORCA_ 2>/dev/null || true); do
+    case "$var" in
+      ORCA_CLI_COMMAND|ORCA_BIN) ;;
+      *) unset "$var" ;;
+    esac
+  done
+  exec open "$TARGET"
+)
 
 cat <<'TXT'
 

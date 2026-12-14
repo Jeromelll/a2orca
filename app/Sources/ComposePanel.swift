@@ -51,20 +51,26 @@ final class ComposePanel: NSPanel {
                 return true
             }
         }
-        if let intent = ComposePanelController.sendIntent(for: event), let escTarget {
-            // 输入法组字中：回车用于上屏，绝不误发，也绝不继续走 sendButton.keyEquivalent。
+        if ComposePanelController.isReturnKeyEvent(event), let escTarget {
+            // 输入法组字中：无论普通 Enter / ⇧Enter / ⌘Enter，一律交还输入法上屏，绝不误发。
             if escTarget.hasMarkedTextInFirstResponder() {
                 return false
             }
-            if intent == .reuseEntry {
+            let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
+            if mods == [.command] {
                 escTarget.triggerSend(newChat: false)
                 return true
             }
-            // 普通 Enter：焦点在 NSTextView 时交由 doCommandBy 处理；否则直接触发新建会话发送。
-            if !(firstResponder is NSTextView) {
-                escTarget.triggerSend(newChat: true)
-                return true
+            if mods.isEmpty {
+                // 普通 Enter：焦点在 NSTextView 时交由 doCommandBy 处理；非文本焦点直接新建会话发送。
+                if !(firstResponder is NSTextView) {
+                    escTarget.triggerSend(newChat: true)
+                    return true
+                }
+                return false
             }
+            // ⇧Enter（换行）或带 Option/Control 的回车：绝不落到任何按钮快捷键，直接交回输入框。
+            return false
         }
         if AppMainMenu.performEditKeyEquivalent(event, in: self) {
             return true
@@ -285,7 +291,8 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         sendButton.target = self
         sendButton.action = #selector(sendNow)
         sendButton.bezelStyle = .rounded
-        sendButton.keyEquivalent = "\r"
+        // 不设 keyEquivalent = "\r"：避免 ⇧Enter 或 IME 组字态下回车落入 super.performKeyEquivalent 被按钮劫持误发；
+        // 所有 Return/Enter（含非文本焦点 Enter 与 ⌘Enter）均由 ComposePanel.performKeyEquivalent + doCommandBy 精确路由。
         sendButton.toolTip = "Enter 新建独立会话 · ⌘Enter 复用固定入口会话"
         sendButton.translatesAutoresizingMaskIntoConstraints = false
 
@@ -443,10 +450,13 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         return event.modifierFlags.intersection([.command, .control, .option]).isEmpty
     }
 
+    static func isReturnKeyEvent(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown else { return false }
+        return event.keyCode == UInt16(kVK_Return) || event.keyCode == UInt16(kVK_ANSI_KeypadEnter)
+    }
+
     static func sendIntent(for event: NSEvent) -> SendShortcutIntent? {
-        guard event.type == .keyDown else { return nil }
-        let isReturn = event.keyCode == UInt16(kVK_Return) || event.keyCode == UInt16(kVK_ANSI_KeypadEnter)
-        guard isReturn else { return nil }
+        guard isReturnKeyEvent(event) else { return nil }
         let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
         if mods == [.command] { return .reuseEntry }
         if mods.isEmpty { return .newChat }

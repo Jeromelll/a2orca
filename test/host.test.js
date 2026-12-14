@@ -88,6 +88,8 @@ test("host：v0.1.2 旧请求没有 type 时按 ask 原样转发，argv 与旧�
   assert.deepEqual(sendArgv({ bot: opts.bot, chat: "new", subject: opts.subject, from: opts.from }), [
     "orchestration",
     "send",
+    "--environment",
+    "local",
     "--to",
     "bot:主",
     "--chat",

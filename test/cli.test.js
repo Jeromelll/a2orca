@@ -130,10 +130,37 @@ test("send --new-chat：每次建新会话、不带 [入口] 前缀、不覆盖 
   const sends = calls.filter((c) => c[0] === "orchestration" && c[1] === "send");
   const lastSend = sends[sends.length - 1];
   assert.equal(argValue(lastSend, "--chat"), "new");
+  assert.equal(argValue(lastSend, "--environment"), "local");
   assert.equal(argValue(lastSend, "--from"), "app:a2orca");
   assert.equal(argValue(lastSend, "--subject"), "帮我提炼三条结论");
   assert.equal(t.config().entryChats["主"], "chat-entry-1");
-  assert.equal(calls.filter((c) => c[0] === "chat" && c[1] === "rename").length, 1);
+  const renames = calls.filter((c) => c[0] === "chat" && c[1] === "rename");
+  assert.equal(renames.length, 1);
+  assert.equal(argValue(renames[0], "--environment"), "local");
+});
+
+test("retry：chatMode=new 且 outbox 已有非空 chatId 时优先复用该 chatId，不再重复 --chat new", () => {
+  const t = setup();
+  const outboxMod = require("../bridge/lib/outbox");
+  const entry = outboxMod.createEntry(t.outboxDir, {
+    bot: "主",
+    subject: "独立任务标题",
+    body: "任务正文",
+    from: "app:a2orca",
+    chatMode: "new",
+    chatId: "chat-new-existing-42",
+  });
+  outboxMod.updateEntry(t.outboxDir, entry.id, { status: "failed", error: "temporary timeout", attempts: 1 });
+
+  const r = t.run(["retry"], { A2ORCA_STUB_CHAT_ID: "chat-should-not-create" });
+  assert.equal(r.status, 0, r.stderr);
+
+  const sends = t.calls().filter((c) => c[0] === "orchestration" && c[1] === "send");
+  assert.equal(sends.length, 1);
+  assert.equal(argValue(sends[0], "--chat"), "chat-new-existing-42");
+  assert.equal(argValue(sends[0], "--environment"), "local");
+  assert.equal(t.outbox()[0].status, "sent");
+  assert.equal(t.outbox()[0].chatId, "chat-new-existing-42");
 });
 
 test("send：复用到入口会话仍保持 [入口] 前缀与 entryChats 复用", () => {

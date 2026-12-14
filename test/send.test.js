@@ -33,10 +33,12 @@ test("isStaleSessionError：只有明确的会话失效才算失效", () => {
   for (const msg of transient) assert.equal(isStaleSessionError(msg), false, msg);
 });
 
-test("sendArgv：入口会话固定 id 与 new 的 argv 形状不变", () => {
+test("sendArgv：入口会话固定 id 与 new 的 argv 形状含 --environment local", () => {
   assert.deepEqual(sendArgv({ bot: "主", chat: "chat-1", subject: "s", from: "a2orca" }), [
     "orchestration",
     "send",
+    "--environment",
+    "local",
     "--to",
     "bot:主",
     "--chat",

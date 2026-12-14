@@ -52,16 +52,21 @@ func verifyCase(label: String, request: SendRequest, expectNewChat: Bool) -> Boo
         print("失败[\(label)]：缺少 --from app:a2orca")
     }
 
-    for key in Bridge.strippedOrcaEnvKeys.sorted() {
-        if !(echoedEnv[key] is NSNull) && echoedEnv[key] != nil {
+    for (key, value) in echoedEnv where key.hasPrefix("ORCA_") && !Bridge.preservedOrcaEnvKeys.contains(key) {
+        if !(value is NSNull) {
             ok = false
-            print("失败[\(label)]：子进程仍继承了 \(key)=\(String(describing: echoedEnv[key]))")
+            print("失败[\(label)]：子进程仍继承了 \(key)=\(value)")
         }
     }
     if let expectedCli = ProcessInfo.processInfo.environment["ORCA_CLI_COMMAND"],
        (echoedEnv["ORCA_CLI_COMMAND"] as? String) != expectedCli {
         ok = false
         print("失败[\(label)]：ORCA_CLI_COMMAND 未保留")
+    }
+    if let expectedBin = ProcessInfo.processInfo.environment["ORCA_BIN"],
+       (echoedEnv["ORCA_BIN"] as? String) != expectedBin {
+        ok = false
+        print("失败[\(label)]：ORCA_BIN 未保留")
     }
     return ok
 }

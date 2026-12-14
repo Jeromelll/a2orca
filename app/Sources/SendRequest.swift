@@ -43,10 +43,16 @@ enum Bridge {
     /// 发送桥默认发件人句柄（与 CLI 的 `a2orca`、Chrome 扩展的 `ext:orca-select` 区分）。
     static let defaultFrom = "app:a2orca"
 
-    /// 从子进程环境里剔除的 Orca 会话/调度身份变量：
-    /// 若 App 由 Orca 终端或 worker 拉起，进程会继承这些变量，导致发送消息被 Orca 记成
-    /// `From: STRUCTWORKER_...` 或因冒充调用方而被拒。这里显式清理，同时保留 ORCA_CLI_COMMAND / ORCA_BIN 等配置变量。
-    static let strippedOrcaEnvKeys: Set<String> = [
+    /// 唯一白名单保留的 `ORCA_*` 环境变量（用于定位 orca 可执行文件）；
+    /// 其余所有 `ORCA_*`（含调度/会话/配对/pane/token 以及未来新增键）一律剔除，
+    /// 避免从 worker/终端拉起时泄漏身份、误路由远程环境或污染 senderPaneKey。
+    static let preservedOrcaEnvKeys: Set<String> = [
+        "ORCA_CLI_COMMAND",
+        "ORCA_BIN",
+    ]
+
+    /// 已知会被清理的常见 `ORCA_*` 变量清单（供文档与测试覆盖核对；实际逻辑按 `ORCA_` 前缀全量剔除）。
+    static let knownStrippedOrcaEnvKeys: [String] = [
         "ORCA_TERMINAL_HANDLE",
         "ORCA_RUN_ID",
         "ORCA_DISPATCH_ID",
@@ -54,6 +60,15 @@ enum Bridge {
         "ORCA_SESSION_ID",
         "ORCA_AGENT_SESSION_ID",
         "ORCA_CALLER_HANDLE",
+        "ORCA_PANE_KEY",
+        "ORCA_ENVIRONMENT",
+        "ORCA_PAIRING_CODE",
+        "ORCA_REMOTE_PAIRING",
+        "ORCA_USER_DATA_PATH",
+        "ORCA_STRUCTURED_SESSION",
+        "ORCA_AGENT_SESSION_SPAWN_TOKEN",
+        "ORCA_BOT_TOOLS_TOKEN",
+        "ORCA_MCP_TOKEN",
     ]
 
     /// GUI 启动（Finder / Launchpad / 登录项）的进程只拿到
@@ -62,10 +77,10 @@ enum Bridge {
     /// 顺序照 native/host.sh、workflows/gen.mjs 的做法：homebrew → ~/.local/bin → /usr/local/bin。
     static let pathPrefixes = ["/opt/homebrew/bin", "~/.local/bin", "/usr/local/bin"]
 
-    /// 给子进程用的环境：剔除 Orca 调度/会话身份变量，并在继承值的基础上把 node 所在目录补到 PATH 前面。
+    /// 给子进程用的环境：剔除全部非白名单 `ORCA_*` 环境变量，并在继承值的基础上把 node 所在目录补到 PATH 前面。
     static func childEnvironment(base: [String: String] = environment()) -> [String: String] {
         var env = base
-        for key in strippedOrcaEnvKeys {
+        for key in Array(env.keys) where key.hasPrefix("ORCA_") && !preservedOrcaEnvKeys.contains(key) {
             env.removeValue(forKey: key)
         }
         let home = BotCatalog.homeDirectory(env: base).path

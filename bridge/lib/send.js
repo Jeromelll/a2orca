@@ -54,6 +54,8 @@ function sendArgv({ bot, chat, subject, from }) {
   const argv = [
     "orchestration",
     "send",
+    "--environment",
+    "local",
     "--to",
     `bot:${bot}`,
     "--chat",
@@ -112,7 +114,7 @@ function attemptDelivery(opts) {
 
   sleepSync(RETRY_DELAY_MS);
   attempts += 1;
-  const staleEntry = opts.chatMode === "entry" && Boolean(opts.chat) && isStaleSessionError(firstError);
+  const staleEntry = Boolean(opts.chat) && isStaleSessionError(firstError);
   run = sendOnce({ ...opts, chat: staleEntry ? null : opts.chat });
   if (run.ok) return { ...run, attempts };
   return { ok: false, error: run.error || firstError, attempts };
@@ -121,10 +123,14 @@ function attemptDelivery(opts) {
 function rememberEntry({ bin, bot, sessionId, env }) {
   // 整段读-改-写持锁：并发给不同 bot 建入口会话时不会互相覆盖 entryChats。
   updateConfig((cfg) => withEntry(cfg, bot, sessionId), { env });
-  const rename = runOrca(bin, ["chat", "rename", "--session", sessionId, "--name", entryName(bot), "--json"], {
-    timeoutMs: RENAME_TIMEOUT_MS,
-    env,
-  });
+  const rename = runOrca(
+    bin,
+    ["chat", "rename", "--environment", "local", "--session", sessionId, "--name", entryName(bot), "--json"],
+    {
+      timeoutMs: RENAME_TIMEOUT_MS,
+      env,
+    }
+  );
   return { ok: !rename.error && rename.status === 0, error: compactError(rename.stderr) };
 }
 
@@ -267,9 +273,12 @@ function resendEntry(entry, opts = {}) {
   const intent = entry.chatMode === "new" ? "new" : "entry";
   if (!ctx.bin) return { ok: false, error: "找不到 orca 命令", outboxId: entry.id };
 
-  // 用配置里最新的 entryChats[bot]，而不是条目里可能过期的 chatId：
-  // 失败条目的 chatId 可能是 null，拿它去发会新建会话并覆盖已建立的入口。
-  let resolved = resolveChat({ config, bot, mode: intent });
+  // entry 模式用配置里最新的 entryChats[bot]；
+  // new 模式若 outbox 已有非空 chatId 则优先复用它，避免重发时重复建出多余的空会话。
+  const existingNewChat = intent === "new" ? String(entry.chatId || "").trim() : "";
+  let resolved = existingNewChat
+    ? { chat: existingNewChat, mode: "new" }
+    : resolveChat({ config, bot, mode: intent });
   const release = resolved.chat ? null : lockEntrySession({ ctx, bot, mode: intent });
   if (release) {
     try {
