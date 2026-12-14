@@ -231,8 +231,8 @@ final class PermissionsWindowController: NSWindowController {
         stack.addArrangedSubview(screenRow)
 
         let usage = NSTextField(labelWithString: """
-        辅助功能：全局监听双击 ⌥ 并读取当前选中文字（读不到时紧凑回退模拟 ⌘C）。
-        屏幕录制：无选字时双击 ⌥ 自动进入框选截图。macOS 要求退出并重开 A2Orca 才生效。
+        辅助功能：外部 App 响应全局「双击 ⌥」及读取选中文字的前提（未授权前仅可从菜单栏点「框选截图」或在本 App 窗口内使用）。
+        屏幕录制：无选字时自动进入框选截图及菜单「框选截图」。macOS 要求退出并重开 A2Orca 才生效。
 
         列表里旧的 A2Orca 条目是上一个包留下的，勾上也不生效：先删掉，再用上面的按钮重新加。
         同一个签名身份的包覆盖安装不需要重新授权；退回 ad-hoc 签名时才会每次都要重勾。

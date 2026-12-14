@@ -70,6 +70,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         return true
     }
 
+    /// 每次 App 激活时同步刷新辅助功能授权状态（覆盖运行中被撤销或新授予权限的场景）。
+    func applicationDidBecomeActive(_ notification: Notification) {
+        optionMonitor?.refreshPermissionAndReinstallIfNeeded()
+    }
+
     private func startOptionMonitor() {
         let monitor = OptionDoubleTapMonitor(
             isBlocked: { [weak self] in

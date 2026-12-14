@@ -29,6 +29,10 @@ struct DoubleTapOptionDetector {
 
     private(set) var state: State = .idle
     private var lastTriggeredAt: TimeInterval = -.infinity
+    /// 按 keyCode（58 / 61）跟踪当前按下的 Option 键集合，防止左右 Option 重叠按误触。
+    private var pressedOptionKeyCodes: Set<UInt16> = []
+    /// 若本次按压期间出现过双 Option 同时按下或被其他键打断，则在全部松开前禁止记作有效松开。
+    private var pressInvalidated = false
 
     init(
         maxHoldDuration: TimeInterval = 0.35,
@@ -50,47 +54,62 @@ struct DoubleTapOptionDetector {
         modifierFlags: NSEvent.ModifierFlags,
         timestamp: TimeInterval
     ) -> Bool {
+        let optionStillDown = modifierFlags.contains(.option)
+
         // 出现任何非 Option 的实质修饰键（⌘/⌃/⇧/fn），或者事件来自非 Option 修饰键：立刻重置。
         if !modifierFlags.intersection(Self.forbiddenModifiers).isEmpty {
+            if !optionStillDown {
+                pressedOptionKeyCodes.removeAll()
+                pressInvalidated = false
+            } else {
+                pressInvalidated = true
+            }
             reset()
             return false
         }
         guard Self.isOptionKeyCode(keyCode) else {
+            if !optionStillDown {
+                pressedOptionKeyCodes.removeAll()
+                pressInvalidated = false
+            } else {
+                pressInvalidated = true
+            }
+            reset()
+            return false
+        }
+
+        let prevCount = pressedOptionKeyCodes.count
+        if !optionStillDown {
+            pressedOptionKeyCodes.removeAll()
+        } else if pressedOptionKeyCodes.contains(keyCode) {
+            // 另一颗 Option 仍按着，当前这颗松开
+            pressedOptionKeyCodes.remove(keyCode)
+        } else {
+            pressedOptionKeyCodes.insert(keyCode)
+        }
+        let newCount = pressedOptionKeyCodes.count
+
+        // 左右 Option 同时按下（count > 1）：立刻重置并标记本次按压作废，全部松开前绝不计入双击。
+        if newCount > 1 {
+            pressInvalidated = true
             reset()
             return false
         }
 
         // 冷却期内忽略所有敲击，防三击/抖动连发两次。
         if timestamp >= lastTriggeredAt && (timestamp - lastTriggeredAt) < cooldownDuration {
+            if newCount == 0 { pressInvalidated = false }
             reset()
             return false
         }
 
-        let optionPressed = modifierFlags.contains(.option)
-
-        switch state {
-        case .idle:
-            if optionPressed {
+        // 仅 0 -> 1 记作有效按下，1 -> 0（且未被重叠/打断作废）记作有效松开。
+        if prevCount == 0 && newCount == 1 {
+            pressInvalidated = false
+            switch state {
+            case .idle:
                 state = .firstDown(downAt: timestamp, keyCode: keyCode)
-            }
-            return false
-
-        case .firstDown(let downAt, _):
-            if !optionPressed {
-                let hold = timestamp - downAt
-                if hold >= 0 && hold <= maxHoldDuration {
-                    state = .firstUp(upAt: timestamp)
-                } else {
-                    state = .idle
-                }
-            } else {
-                // 左右 Option 同时按下不算双击。
-                state = .idle
-            }
-            return false
-
-        case .firstUp(let upAt):
-            if optionPressed {
+            case .firstUp(let upAt):
                 let gap = timestamp - upAt
                 if gap >= 0 && gap <= maxTapInterval {
                     state = .secondDown(downAt: timestamp, keyCode: keyCode)
@@ -98,31 +117,58 @@ struct DoubleTapOptionDetector {
                     // 间隔超时：把这一次按下直接当作新序列的第一次按下，手感自然。
                     state = .firstDown(downAt: timestamp, keyCode: keyCode)
                 }
-            } else {
+            case .firstDown, .secondDown:
                 state = .idle
             }
             return false
+        }
 
-        case .secondDown(let downAt, _):
-            state = .idle
-            if !optionPressed {
+        if prevCount == 1 && newCount == 0 {
+            if pressInvalidated {
+                pressInvalidated = false
+                state = .idle
+                return false
+            }
+            switch state {
+            case .firstDown(let downAt, _):
+                let hold = timestamp - downAt
+                if hold >= 0 && hold <= maxHoldDuration {
+                    state = .firstUp(upAt: timestamp)
+                } else {
+                    state = .idle
+                }
+                return false
+            case .secondDown(let downAt, _):
+                state = .idle
                 let hold = timestamp - downAt
                 if hold >= 0 && hold <= maxHoldDuration {
                     lastTriggeredAt = timestamp
                     return true
                 }
+                return false
+            case .idle, .firstUp:
+                state = .idle
+                return false
             }
-            return false
         }
+
+        // 例如 2 -> 1（松开双 Option 中的一颗）：保持重置，等待全部松开。
+        if newCount == 0 {
+            pressInvalidated = false
+        }
+        state = .idle
+        return false
     }
 
     /// 任意普通按键按下（如 ⌥+←、⌥+e、正常打字）：立刻重置，防止误触发。
     mutating func handleKeyDown() {
+        if !pressedOptionKeyCodes.isEmpty { pressInvalidated = true }
         reset()
     }
 
     /// 任意鼠标点击/拖拽按下（如 ⌥+拖拽复制文件或缩放画布）：立刻重置，防止误触发。
     mutating func handleMouseDown() {
+        if !pressedOptionKeyCodes.isEmpty { pressInvalidated = true }
         reset()
     }
 

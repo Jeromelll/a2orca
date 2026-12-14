@@ -37,14 +37,14 @@ enum TextTriggerPolicy {
         switch source {
         case .doubleTapOption:
             if screenCaptureGranted {
-                // 已授录屏权限时优先保证能用不卡住：直接进入框选截图，同时轻量提示补授辅助功能即可自动抓选字。
+                // 本 App 窗口内本地监听仍可触发；若已授录屏权限先切入框选截图，并提醒开启辅助功能后才可在外部 App 全局双击 ⌥ 与抓选字。
                 return .startScreenshot(
-                    notice: "未授辅助功能权限，已切入框选截图；如需双击 ⌥ 自动抓选字，请到「系统设置 → 隐私与安全性 → 辅助功能」勾选 A2Orca。"
+                    notice: "未授辅助功能权限，已切入框选截图；外部 App 响应双击 ⌥ 与抓取选中文字需先开启「辅助功能」。"
                 )
             }
             return .notifyOnly(
-                title: "A2Orca 需要系统权限",
-                message: "双击 ⌥ 抓选字需开启「辅助功能」，框选截图需开启「屏幕录制」（系统设置 → 隐私与安全性）。"
+                title: "A2Orca 需要辅助功能权限",
+                message: "外部 App 响应双击 ⌥ 与读取选中文字需开启「辅助功能」，框选截图需开启「屏幕录制」（系统设置 → 隐私与安全性）。"
             )
         case .manual:
             return .openPanel(

@@ -74,10 +74,38 @@ enum SelectionReader {
         )
     }
 
+    /// 唯一允许触发 `.confirmedEmpty` 的原生单一文本控件角色集合。
+    /// 绝不包括 `AXWebArea` / `AXGroup` / `AXScrollArea` 等容器角色，避免 Chrome/Electron/WebView
+    /// 焦点落在外层容器时把 iframe/子节点里的选字误判为空并跳过 ⌘C。
+    static let singleTextControlRoles: Set<String> = [
+        "AXTextField",
+        "AXTextArea",
+        "AXComboBox",
+    ]
+
+    /// 纯判定：当 AX 未读到有效选中文字时，是否可以确信当前确实为空选区（跳过 ⌘C）。
+    /// 必须同时满足：
+    /// 1) 焦点元素角色属于原生单一文本控件（`AXTextField` / `AXTextArea` / `AXComboBox`）；
+    /// 2) `kAXSelectedTextAttribute` 查询明确成功（`.success`）且返回空字符串 `""`；
+    /// 3) `kAXSelectedTextRangeAttribute` 查询明确成功（`.success`）且 `length == 0`。
+    /// 其余任意情况一律返回 `.unavailable`，老实走 `⌘C` 回退。
+    static func classifyEmptyAXSelection(
+        role: String?,
+        selectedTextStatus: AXError,
+        selectedText: String?,
+        selectedRangeStatus: AXError,
+        selectedRangeLength: Int?
+    ) -> AXSelectionResult {
+        guard let role, singleTextControlRoles.contains(role) else { return .unavailable }
+        guard selectedTextStatus == .success, selectedText == "" else { return .unavailable }
+        guard selectedRangeStatus == .success, selectedRangeLength == 0 else { return .unavailable }
+        return .confirmedEmpty
+    }
+
     /// 1) 三态无障碍选区探测：
     /// - 读到非空选中文字 → `.text`
-    /// - 明确支持 `kAXSelectedTextRangeAttribute` 且 `range.length == 0` → `.confirmedEmpty`（跳过 ⌘C）
-    /// - 不支持 / 报错 / 无法判定 → `.unavailable`（允许回退 ⌘C）
+    /// - 满足 `classifyEmptyAXSelection` 全部三条严格条件 → `.confirmedEmpty`（跳过 ⌘C）
+    /// - 其他任意情况（容器角色 / 不支持 / 报错 / 无法判定）→ `.unavailable`（回退 ⌘C）
     static func probeSelectionViaAccessibility(
         frontmostPID: pid_t? = nil,
         cancellation: ReadCancellationToken = ReadCancellationToken(),
@@ -98,11 +126,11 @@ enum SelectionReader {
             &value
         )
         guard !cancellation.isCancelled else { return .unavailable }
-        if textStatus == .success, let text = value as? String, isValidSelection(text) {
+        let selectedText = value as? String
+        if textStatus == .success, let text = selectedText, isValidSelection(text) {
             return .text(text)
         }
 
-        // 检查 SelectedTextRange：若明确支持且 length == 0，确认当前确实没选字，直接跳过 ⌘C 回退。
         var rangeRef: CFTypeRef?
         let rangeStatus = AXUIElementCopyAttributeValue(
             element,
@@ -110,14 +138,14 @@ enum SelectionReader {
             &rangeRef
         )
         guard !cancellation.isCancelled else { return .unavailable }
+
+        var parsedRangeLength: Int?
         if rangeStatus == .success,
            let rangeVal = rangeRef,
            CFGetTypeID(rangeVal) == AXValueGetTypeID() {
             var range = CFRange(location: 0, length: 0)
             if AXValueGetValue(rangeVal as! AXValue, .cfRange, &range) {
-                if range.length == 0 {
-                    return .confirmedEmpty
-                }
+                parsedRangeLength = range.length
                 if range.length > 0 {
                     var rangedText: CFTypeRef?
                     if AXUIElementCopyParameterizedAttributeValue(
@@ -131,14 +159,22 @@ enum SelectionReader {
                        isValidSelection(text) {
                         return .text(text)
                     }
-                    // range.length > 0 且 SelectedText 已返回成功但全为空白（如只选中空格/换行）：也判空跳过 ⌘C。
-                    if textStatus == .success, let text = value as? String, !text.isEmpty, !isValidSelection(text) {
-                        return .confirmedEmpty
-                    }
                 }
             }
         }
-        return .unavailable
+
+        guard !cancellation.isCancelled else { return .unavailable }
+        var roleRef: CFTypeRef?
+        let roleStatus = AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &roleRef)
+        let role = (roleStatus == .success) ? (roleRef as? String) : nil
+
+        return classifyEmptyAXSelection(
+            role: role,
+            selectedTextStatus: textStatus,
+            selectedText: selectedText,
+            selectedRangeStatus: rangeStatus,
+            selectedRangeLength: parsedRangeLength
+        )
     }
 
     /// 便捷包装：只取 AX 读到的有效选中文字。
@@ -188,12 +224,12 @@ enum SelectionReader {
     }
 
     /// 2) 模拟 ⌘C → 读剪贴板 → 把原剪贴板内容还原。
-    /// 首次等待 `changeCount` 变化使用紧凑窗口（默认 180ms），一旦看到变化则继续等到总 deadline（500ms）
-    /// 保障分步写剪贴板的 App 完成写入后再还原。
+    /// 等待 `changeCount` 变化使用稳健窗口（默认 0.50s），总 deadline 0.60s，
+    /// 避免 Electron / WebView / 微信等慢应用（~250ms 才响应复制）被过早判空误跳截图或反过来覆盖已还原的用户剪贴板。
     /// **不要在主线程调**：调用方放到后台队列，别用 usleep 冻住 App。
     static func selectedTextViaCopy(
-        changeCountTimeout: TimeInterval = 0.18,
-        totalTimeout: TimeInterval = 0.50,
+        changeCountTimeout: TimeInterval = 0.50,
+        totalTimeout: TimeInterval = 0.60,
         modifierTimeout: TimeInterval = 0.80,
         cancellation: ReadCancellationToken = ReadCancellationToken()
     ) -> String? {
@@ -221,8 +257,8 @@ enum SelectionReader {
         cancellation: ReadCancellationToken,
         waitModifiers: () -> Bool,
         postCopy: () -> Void,
-        changeCountTimeout: TimeInterval = 0.18,
-        totalTimeout: TimeInterval = 0.50,
+        changeCountTimeout: TimeInterval = 0.50,
+        totalTimeout: TimeInterval = 0.60,
         initialWaitMicroseconds: useconds_t = 20_000,
         pollIntervalMicroseconds: useconds_t = 15_000
     ) -> String? {

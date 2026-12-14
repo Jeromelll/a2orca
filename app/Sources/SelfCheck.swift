@@ -258,6 +258,15 @@ enum SelfCheck {
         let emptyAX = SelectionReader.readSelection(probeAX: { .confirmedEmpty }, copyFallback: { skippedCopy = false; return "bad" })
         check("AX 明确空选区（range.length==0）跳过 ⌘C 回退", emptyAX == nil && skippedCopy)
         check(
+            "AX confirmedEmpty 仅限原生单一文本控件双确认空，容器角色 AXWebArea 退回 .unavailable",
+            SelectionReader.classifyEmptyAXSelection(
+                role: "AXTextField", selectedTextStatus: .success, selectedText: "", selectedRangeStatus: .success, selectedRangeLength: 0
+            ) == .confirmedEmpty
+                && SelectionReader.classifyEmptyAXSelection(
+                    role: "AXWebArea", selectedTextStatus: .success, selectedText: "", selectedRangeStatus: .success, selectedRangeLength: 0
+                ) == .unavailable
+        )
+        check(
             "Esc 判定：IME 组字态交给输入法，发送中拦截防丢草稿，正常状态关闭",
             ComposePanelController.evaluateEscAction(hasMarkedText: true, isSending: false) == .passToInputMethod
                 && ComposePanelController.evaluateEscAction(hasMarkedText: false, isSending: true) == .blockedWhileSending

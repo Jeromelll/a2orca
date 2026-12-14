@@ -660,6 +660,15 @@ do {
     _ = dMouse.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 50.10)
     _ = dMouse.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 50.20)
     check("夹杂鼠标按下（⌥+拖拽）：重置状态机绝不误触发", !dMouse.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 50.28))
+
+    // 左右 Option 重叠按防误触：左 down → 右 down → 右 up → 左 up → 再单按一次 绝不误触发
+    var dOverlap = DoubleTapOptionDetector()
+    check("重叠按：左 ⌥ down", !dOverlap.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 60.00))
+    check("重叠按：右 ⌥ down（双键同时按下立即重置）", !dOverlap.handleFlagsChanged(keyCode: 61, modifierFlags: [.option], timestamp: 60.05))
+    check("重叠按：右 ⌥ up（左键仍按着，仍带 .option）", !dOverlap.handleFlagsChanged(keyCode: 61, modifierFlags: [.option], timestamp: 60.10))
+    check("重叠按：左 ⌥ up（全部松开，不记作有效首击）", !dOverlap.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 60.15))
+    check("重叠按后再单按一次左 ⌥ down", !dOverlap.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 60.22))
+    check("重叠按后再单按一次左 ⌥ up：绝不误触发双击", !dOverlap.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 60.28))
 }
 
 // 2.1 未授辅助功能 + 未授录屏：绝不弹面板也不进截图，仅轻量通知
@@ -944,6 +953,79 @@ do {
         copyFallback: { fallbackCalls += 1; return "⌘C 读到的选区" }
     )
     check("AX 返回 .unavailable：回退执行 ⌘C 读选区", fallback == "⌘C 读到的选区" && fallbackCalls == 1)
+
+    // 收紧 .confirmedEmpty 判定：仅原生单一文本控件（AXTextField / AXTextArea / AXComboBox）
+    // 且 kAXSelectedTextAttribute=.success 返回空串 + kAXSelectedTextRangeAttribute=.success 且 length==0
+    check(
+        "confirmedEmpty 判定：AXTextField 双确认空 → .confirmedEmpty",
+        SelectionReader.classifyEmptyAXSelection(
+            role: "AXTextField",
+            selectedTextStatus: .success,
+            selectedText: "",
+            selectedRangeStatus: .success,
+            selectedRangeLength: 0
+        ) == .confirmedEmpty
+    )
+    check(
+        "confirmedEmpty 判定：AXTextArea 双确认空 → .confirmedEmpty",
+        SelectionReader.classifyEmptyAXSelection(
+            role: "AXTextArea",
+            selectedTextStatus: .success,
+            selectedText: "",
+            selectedRangeStatus: .success,
+            selectedRangeLength: 0
+        ) == .confirmedEmpty
+    )
+    check(
+        "confirmedEmpty 判定：AXComboBox 双确认空 → .confirmedEmpty",
+        SelectionReader.classifyEmptyAXSelection(
+            role: "AXComboBox",
+            selectedTextStatus: .success,
+            selectedText: "",
+            selectedRangeStatus: .success,
+            selectedRangeLength: 0
+        ) == .confirmedEmpty
+    )
+    check(
+        "confirmedEmpty 判定：AXWebArea 即使 range==0 也必须返回 .unavailable（走 ⌘C 回退）",
+        SelectionReader.classifyEmptyAXSelection(
+            role: "AXWebArea",
+            selectedTextStatus: .success,
+            selectedText: "",
+            selectedRangeStatus: .success,
+            selectedRangeLength: 0
+        ) == .unavailable
+    )
+    check(
+        "confirmedEmpty 判定：AXGroup 即使 range==0 也必须返回 .unavailable（走 ⌘C 回退）",
+        SelectionReader.classifyEmptyAXSelection(
+            role: "AXGroup",
+            selectedTextStatus: .success,
+            selectedText: "",
+            selectedRangeStatus: .success,
+            selectedRangeLength: 0
+        ) == .unavailable
+    )
+    check(
+        "confirmedEmpty 判定：AXTextField 但 AXSelectedText 失败/不支持 → .unavailable",
+        SelectionReader.classifyEmptyAXSelection(
+            role: "AXTextField",
+            selectedTextStatus: .attributeUnsupported,
+            selectedText: nil,
+            selectedRangeStatus: .success,
+            selectedRangeLength: 0
+        ) == .unavailable
+    )
+    check(
+        "confirmedEmpty 判定：AXTextField 但 range.length > 0 → .unavailable",
+        SelectionReader.classifyEmptyAXSelection(
+            role: "AXTextField",
+            selectedTextStatus: .success,
+            selectedText: "",
+            selectedRangeStatus: .success,
+            selectedRangeLength: 5
+        ) == .unavailable
+    )
 }
 
 do {
@@ -1044,7 +1126,26 @@ do {
           stagedResult == "分步写入的选中文字" && pb.string(forType: .string) == "原剪贴板内容-分步测",
           "got=\(String(describing: stagedResult)) pb=\(String(describing: pb.string(forType: .string)))")
 
-    // 无选区紧凑探测：changeCount 一直不变时在 changeCountTimeout（120ms）快速结束，不白等 500ms
+    // 慢应用延迟 250ms 才改 changeCount 并写入选区（模拟 Electron / WebView / 微信）：
+    // 使用默认 0.50s 探测窗口与 0.60s 总 deadline，必须成功读出选区且最终原剪贴板完整还原。
+    pb.clearContents()
+    pb.setString("慢应用原始剪贴板", forType: .string)
+    let slowAppResult = SelectionReader.copySelectionUsingPasteboard(
+        pb,
+        cancellation: ReadCancellationToken(),
+        waitModifiers: { true },
+        postCopy: {
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.25) {
+                pb.clearContents()
+                pb.setString("慢应用 250ms 后的选区", forType: .string)
+            }
+        }
+    )
+    check("慢应用延迟 250ms 改 changeCount 并写选区：默认窗口（0.50s/0.60s）成功读出且原剪贴板完好",
+          slowAppResult == "慢应用 250ms 后的选区" && pb.string(forType: .string) == "慢应用原始剪贴板",
+          "got=\(String(describing: slowAppResult)) pb=\(String(describing: pb.string(forType: .string)))")
+
+    // 无选区探测：验证自定义较短 changeCountTimeout 能提前退出并还原剪贴板
     pb.clearContents()
     pb.setString("紧凑探测原始剪贴板", forType: .string)
     let probeStart = Date()
@@ -1057,7 +1158,7 @@ do {
         totalTimeout: 0.50
     )
     let probeElapsed = Date().timeIntervalSince(probeStart)
-    check("紧凑探测（无选区 changeCount 不变）：在 ~120ms 提前退出（< 320ms）并还原剪贴板",
+    check("自定义探测窗口（无选区 changeCount 不变）：按 changeCountTimeout 退出并还原剪贴板",
           probeNone == nil && probeElapsed < 0.32 && pb.string(forType: .string) == "紧凑探测原始剪贴板",
           String(format: "elapsed=%.3fs pb=%@", probeElapsed, String(describing: pb.string(forType: .string))))
 
