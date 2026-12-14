@@ -21,8 +21,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
     private lazy var triggerCoordinator: TextTriggerCoordinator = makeTriggerCoordinator()
     /// 正在后台跑 screencapture 期间阻止重入。
     private var capturingScreenshot = false
-    /// nil = 还没查过；true = 确认被挤出屏幕。
-    private var statusItemOffScreen: Bool?
     private let launchShowsDashboard: Bool
     private let launchInBackground: Bool
 
@@ -57,12 +55,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         } else if !launchInBackground {
             let reason: OnboardingReason = Settings.didOnboard ? .requested : .firstRun
             showDashboard(reason: reason)
-        }
-
-        // 菜单栏满了以后 macOS 会把状态项摆到屏幕外。启动 3 秒后静默探测一次，
-        // 仅记录状态并在控制台窗口展示提示，绝不自动弹窗打扰。
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
-            self?.checkStatusItemVisibility()
         }
     }
 
@@ -152,26 +144,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         statusItem = item
     }
 
-    /// 状态项是否确定被挤到屏幕外。查不到状态项窗口时算「不可见」。
-    private func statusItemIsOffScreen() -> Bool? {
-        guard let window = statusItem?.button?.window else { return false }
-        let screens = NSScreen.screens.map { $0.frame }
-        return !StatusItemVisibility.isVisible(itemFrame: window.frame, screenFrames: screens)
-    }
-
-    private func checkStatusItemVisibility() {
-        let offScreen = statusItemIsOffScreen()
-        statusItemOffScreen = offScreen
-        let frame = statusItem?.button?.window.map { NSStringFromRect($0.frame) } ?? "nil"
-        let screenText = NSScreen.screens.map { NSStringFromRect($0.frame) }.joined(separator: " ")
-        NSLog(
-            "A2Orca status item frame=%@ offScreen=%@ screens=[%@]",
-            frame,
-            offScreen == true ? "yes" : "no",
-            screenText
-        )
-    }
-
     private func ensureDashboard() -> DashboardWindowController {
         if let dashboard { return dashboard }
         let controller = DashboardWindowController()
@@ -187,17 +159,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         controller.onDockVisibilityChanged = { [weak self] showInDock in
             self?.applyDockVisibilityPolicy(showInDock: showInDock)
         }
-        controller.isStatusItemOffScreen = { [weak self] in
-            guard let self else { return false }
-            if let known = self.statusItemOffScreen { return known }
-            return self.statusItemIsOffScreen() ?? false
-        }
         controller.onRefresh = { [weak self] in
-            guard let self else { return }
-            self.optionMonitor?.refreshPermissionAndReinstallIfNeeded()
-            if self.statusItemOffScreen == nil {
-                self.statusItemOffScreen = self.statusItemIsOffScreen()
-            }
+            self?.optionMonitor?.refreshPermissionAndReinstallIfNeeded()
         }
         dashboard = controller
         return controller

@@ -312,7 +312,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         regionCaptureButton.bezelStyle = .rounded
         regionCaptureButton.controlSize = .small
         regionCaptureButton.font = NSFont.systemFont(ofSize: 11)
-        regionCaptureButton.toolTip = "改用局部框选截图替换当前整窗截图（保留已输指令与选中文字）"
+        updateRegionCaptureButtonToolTip()
 
         removeScreenshotButton.target = self
         removeScreenshotButton.action = #selector(removeScreenshotClicked)
@@ -743,6 +743,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         screenshotPreviewRow?.isHidden = true
         removeScreenshotButton.isHidden = true
         screenshotBadgeLabel.stringValue = "未附截图"
+        updateRegionCaptureButtonToolTip()
         contentCaptionLabel.stringValue = "选中文字"
         contentCaptionLabel.font = NSFont.systemFont(ofSize: 11)
         contentCaptionLabel.textColor = .secondaryLabelColor
@@ -750,6 +751,12 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         refitPanelSize()
         // 移除截图后光标顺手回到指令输入框，方便用户直接输入指令发送。
         placeCursorInInstructionInput()
+    }
+
+    private func updateRegionCaptureButtonToolTip() {
+        regionCaptureButton.toolTip = currentScreenshot != nil
+            ? "改用局部框选截图替换当前整窗截图（保留已输指令与选中文字）"
+            : "框选局部区域截图"
     }
 
     private func refitPanelSize() {

@@ -46,8 +46,6 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
     var onTriggerShot: (() -> Void)?
     var onQuit: (() -> Void)?
     var onDockVisibilityChanged: ((Bool) -> Void)?
-    /// 由 AppDelegate 提供：状态项当前是否确定被挤到屏幕外。
-    var isStatusItemOffScreen: (() -> Bool)?
     var onRefresh: (() -> Void)?
 
     private let historyStore: HistoryStore
@@ -63,7 +61,6 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
     // 顶部常驻状态条
     private let statusDot = NSTextField(labelWithString: "●")
     private let statusLineLabel = NSTextField(wrappingLabelWithString: "")
-    private let offScreenBanner = NSStackView()
 
     // 标签页切换
     private let tabControl = NSSegmentedControl(labels: ["状态与设置", "历史记录"], trackingMode: .selectOne, target: nil, action: nil)
@@ -219,7 +216,6 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
         root.translatesAutoresizingMaskIntoConstraints = false
 
         let headerBar = buildHeaderBar()
-        let banner = buildOffScreenBanner()
 
         tabControl.selectedSegment = 0
         tabControl.segmentStyle = .rounded
@@ -245,7 +241,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
         divider.boxType = .separator
         divider.translatesAutoresizingMaskIntoConstraints = false
 
-        let mainStack = NSStackView(views: [headerBar, banner, divider, tabControl, tabView])
+        let mainStack = NSStackView(views: [headerBar, divider, tabControl, tabView])
         mainStack.orientation = .vertical
         mainStack.alignment = .leading
         mainStack.spacing = 12
@@ -259,7 +255,6 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
             mainStack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
 
             headerBar.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
-            banner.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             divider.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             tabView.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
         ])
@@ -317,30 +312,6 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
         bar.spacing = 12
         bar.translatesAutoresizingMaskIntoConstraints = false
         return bar
-    }
-
-    private func buildOffScreenBanner() -> NSView {
-        offScreenBanner.orientation = .vertical
-        offScreenBanner.alignment = .leading
-        offScreenBanner.spacing = 3
-        offScreenBanner.wantsLayer = true
-        offScreenBanner.layer?.backgroundColor = NSColor.systemRed.withAlphaComponent(0.10).cgColor
-        offScreenBanner.layer?.cornerRadius = 8
-        offScreenBanner.edgeInsets = NSEdgeInsets(top: 8, left: 10, bottom: 8, right: 10)
-
-        let title = NSTextField(labelWithString: "菜单栏图标被挤到屏幕外了")
-        title.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
-        title.textColor = .systemRed
-
-        let body = NSTextField(wrappingLabelWithString: "菜单栏太满时 macOS 会隐藏右侧图标；可以保持开启「在 Dock 显示图标」，直接点 Dock 图标、双击 ⌥ 或运行 A2Orca --show 随时打开本控制台。")
-        body.font = NSFont.systemFont(ofSize: 11)
-        body.textColor = .systemRed
-        body.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        offScreenBanner.addArrangedSubview(title)
-        offScreenBanner.addArrangedSubview(body)
-        offScreenBanner.isHidden = true
-        return offScreenBanner
     }
 
     private func buildStatusAndSettingsTab() -> NSView {
@@ -688,9 +659,6 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
             : "⚠️ 屏幕录制：未授权（框选截图需开启，首次授权后需退出重开生效）"
         screenCaptureLabel.textColor = screen ? .labelColor : .systemOrange
         screenCaptureButton.title = screen ? "打开设置" : "去授权"
-
-        let offScreen = isStatusItemOffScreen?() ?? false
-        offScreenBanner.isHidden = !offScreen
     }
 
     func refreshSettingsControls() {

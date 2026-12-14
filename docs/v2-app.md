@@ -1,4 +1,4 @@
-# v2：桌面常驻 App（A2Orca 2.3.1）
+# v2：桌面常驻 App（A2Orca 2.3.2）
 
 *最后更新：2026-12-14*
 
@@ -75,7 +75,7 @@ open app/.build/A2Orca.app            # 只想试一下；不要拖进 /Applicat
   - 菜单栏图标 →「打开控制台…」「历史记录…」「框选截图」「试着派活」「退出 A2Orca」
 - **关窗不退出**：点控制台红叉或按 `⌘W` 只关闭隐藏窗口（`applicationShouldTerminateAfterLastWindowClosed` 返回 `false`），后台继续监听双击 `⌥`。
 - **单窗激活、自动聚焦指令框与焦点归还**：弹出 `ComposePanel` 或 `CaptureOverlay` 之前，若控制台主窗口正处于可见态，先调用 `orderOut(nil)` 隐藏，再通过强制激活 `NSApp.activate(ignoringOtherApps: true)` 接管键盘焦点（macOS 14–26 的无参 `NSApp.activate()` 属协作式激活，Chrome/Cursor/Orca 等前台 App 未主动调用 `yieldActivation` 时会被系统直接忽略，导致面板浮在最前却无法直接打字）。面板设 `becomesKeyOnlyIfNeeded = false`、`initialFirstResponder = instructionTextView`，并在 `show(near:)`、首次 `windowDidBecomeKey` 与下一轮主线程 runloop 自动把光标落进「指令」输入框末尾（零点击直接打字，且用户主动点进上方选字框后绝不抢回焦点）；同时 `AppDelegate` 监听 `NSWorkspace.didActivateApplicationNotification` 持续记录最近外部前台应用，关闭或发送后准确把焦点还回用户原本使用的外部 App。
-- **菜单栏离屏提示**：启动 3 秒后静默探测状态项是否被挤出屏幕（不自动弹窗）；若确实被挤出去，在主动打开控制台时顶部会显示红色提示横幅。
+- **清爽无噪音**：菜单栏图标在有空位时照常可用；控制台不再展示「菜单栏图标被挤到屏幕外了」红色横幅，避免冗余干扰（Dock 图标与 `--show` 已提供稳定入口）。
 
 判断「在不在屏幕上」用的是整块屏幕的 `frame`，不是 `visibleFrame`：菜单栏本身就在 `visibleFrame` 之外（visibleFrame 从菜单栏下沿开始），拿它判断会把正常显示的项也判成看不见。要求九成宽高都落在屏幕内才算可见——被挤出去的项实测 frame 是 `{0, -22, 24, 22}`，只与屏幕上沿重叠 0～十几个点。
 
@@ -156,7 +156,7 @@ h   = appKitH
 |---|---|
 | 没给辅助功能 | **「辅助功能」是外部 App 响应全局「双击 `⌥`」与读取选中文字的前提**（未授权前 `NSEvent` 全局监听在外部 App 收不到键盘事件，仅可从菜单栏点「框选截图」或在本 App 窗口内点「试着派活」/ 本地触发）；本 App 窗口内触发若已授录屏会切入框选截图并提示补授辅助功能，双权限缺失则仅发轻量通知绝不弹空面板 |
 | 给了辅助功能但没选中文字 | 原生单一文本控件（`AXTextField`/`AXTextArea`/`AXComboBox`）经 `AXSelectedText==""` 与 `AXSelectedTextRange.length==0` 双确认空时直接跳过 `⌘C`（~15ms 内秒切框选截图且不碰剪贴板）；其余容器/WebArea 或不支持 AX 的 App 走 `0.55s`/`0.65s` 稳健 `⌘C` 探测并原样还原剪贴板（带 `TransientType`）。确认无选字后：有录屏自动进入框选截图，无录屏发轻量通知，绝不弹空面板 |
-| 菜单栏图标看不到（被挤出去） | 静默记录离屏状态（不自动弹窗打扰），随时用 `--show` / `open -a A2Orca` 叫回引导窗口并展示红色横幅 |
+| 菜单栏图标看不到（被挤出去） | Dock 图标默认开启，随时点 Dock 图标或运行 `--show` / `open -a A2Orca` 打开控制台（不再弹红色横幅打扰） |
 | 面板打开时桥失败 | 面板和草稿都留着，状态行红字给出原因，可原地重试；发送中拦截 Esc 防误关丢草稿 |
 | 找不到 `~/.orca/bots` 下的任何 bot | 发轻量通知指出检查目录（不弹阻塞弹窗），不发送 |
 | `~/.local/bin/a2orca` 不存在 | 状态行红字提示先按 v1 文档建软链，不静默失败 |
@@ -166,7 +166,7 @@ h   = appKitH
 
 点 Dock 图标或菜单栏「打开控制台…」进入 `A2Orca 控制台`（约 `680×560`，可缩放，最小 `600×460`）：
 
-1. **顶部常驻状态条**：显示鲸鱼图标、`A2Orca 2.3.1` 与实时运行指示灯（辅助功能已授为绿灯，未授为橙灯），右侧提供「试着派活」「框选截图」「退出 A2Orca」。
+1. **顶部常驻状态条**：显示鲸鱼图标、`A2Orca 2.3.2` 与实时运行指示灯（辅助功能已授为绿灯，未授为橙灯），右侧提供「试着派活」「框选截图」「退出 A2Orca」。
 2. **标签页「状态与设置」**：
    - **系统权限区**：实时检查辅助功能与屏幕录制，提供「去授权」/「打开设置」按钮。
    - **默认目标 Bot**：从 `~/.orca/bots/*/bot.json` 读取，修改后在后台调用 `a2orca target <bot>`（与发送桥共用同一 `config.json.lock` 目录锁写口，失败时自动回滚下拉选中并提示错误；直写工具函数同样持锁且遇到损坏 JSON 绝不覆盖），完整保留 `entryChats`、`defaultInstruction` 等已有字段。

@@ -2259,6 +2259,33 @@ do {
             && edgePanel2.testRegionCaptureButtonVisible
             && edgePanel2.testInstructionTextView.string == "保留指令"
             && edgePanel2.testPanel.initialFirstResponder === edgePanel2.testInstructionTextView)
+    check("ComposePanel 有图时「框选」按钮 toolTip 说明替换，无图（移除后及移图框选取消返回）时为「框选局部区域截图」",
+          edgePanel1.testRegionCaptureButton.toolTip == "框选局部区域截图"
+            && edgePanel2.testRegionCaptureButton.toolTip == "框选局部区域截图",
+          "p1=\(edgePanel1.testRegionCaptureButton.toolTip ?? "nil") p2=\(edgePanel2.testRegionCaptureButton.toolTip ?? "nil")")
+
+    // 2.3.2：控制台主窗口彻底移除「菜单栏图标被挤到屏幕外了」红色横幅
+    func collectAllLabels(in view: NSView?) -> [String] {
+        guard let view else { return [] }
+        var out: [String] = []
+        if let tf = view as? NSTextField { out.append(tf.stringValue) }
+        for child in view.subviews { out.append(contentsOf: collectAllLabels(in: child)) }
+        return out
+    }
+    let cleanDash = DashboardWindowController(
+        historyStore: HistoryStore(directory: v22TmpDir.appendingPathComponent("dash-232/outbox")),
+        launchAgentManager: LaunchAgentManager(agentsDirectory: v22TmpDir.appendingPathComponent("dash-232/LaunchAgents")),
+        configURL: v22TmpDir.appendingPathComponent("dash-232/config.json"),
+        botsProvider: { bots },
+        accessibilityProvider: { true },
+        screenCaptureProvider: { true },
+        historyLoadQueue: nil
+    )
+    cleanDash.prepareOffscreenForTesting()
+    let allDashLabels = collectAllLabels(in: cleanDash.window?.contentView)
+    check("2.3.2 控制台主窗口不包含「菜单栏图标被挤到屏幕外了」红色横幅",
+          !allDashLabels.contains(where: { $0.contains("被挤到屏幕外") || $0.contains("菜单栏图标被挤") }),
+          "matched=\(allDashLabels.filter { $0.contains("被挤") })")
 }
 
 cleanupV22Tmp()
