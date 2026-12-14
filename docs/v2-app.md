@@ -1,12 +1,17 @@
-# v2：桌面常驻 App（A2Orca 2.3.2）
+# v2 / v3：桌面常驻 Helper App（A2Orca 3.0.0）
 
-*最后更新：2026-12-14*
+*最后更新：2026-12-15*
 
-v1 的四个入口（Chrome 划词、Automator 服务、终端、管道）继续照旧可用。v2 是同一套发送桥上的另一个入口：一个后台常驻、默认在 Dock 显示图标并保留菜单栏入口的原生 macOS App——在任意 App 里双击 `⌥`，默认静默抓取当前前台窗口截图（AppShot），若同时选中了文字也会并行抓出并标为「选中内容（重点强调）」一并附带 → 在鼠标边弹出浮动面板（先隐藏后台控制台、不把大窗口拉到前景，关闭或发送后自动把焦点还给来源 App）→ Enter 派活。
+v1 的四个入口（Chrome 划词、Automator 服务、终端、管道）继续照旧可用。v2/v3 是同一套发送桥上的原生 macOS Helper App——3.0.0 起默认无感后台驻留（`Settings.showInDock` 默认 `false`，隐藏 Dock 图标，由仓库内 Orca 原生插件 `orca-plugin/` 接管底部状态栏与右侧栏控制台；用户先前已开启过 Dock 图标的继续保留偏好，也可在插件或控制台里随时切换）。在任意 App 里双击 `⌥`，默认静默抓取当前前台窗口截图（AppShot），若同时选中了文字也会并行抓出并标为「选中内容（重点强调）」一并附带 → 在鼠标边弹出浮动面板（先隐藏后台控制台、不把大窗口拉到前景，关闭或发送后自动把焦点还给来源 App）→ Enter 派活。
 
-两者共用一个发送桥 `~/.local/bin/a2orca`，所以 outbox、入口会话、失败重试、bot 列表全部一致，不存在第二套发送逻辑。v2 也不装服务、不写 `~/Library/Services`、不改 Chrome 扩展。
+两者共用一个发送桥 `~/.local/bin/a2orca`，所以 outbox、入口会话、失败重试、bot 列表全部一致，不存在第二套发送逻辑。v2/v3 也不装服务、不写 `~/Library/Services`、不改 Chrome 扩展。
 
-- Bundle ID：`com.onorca.entry`，显示名 `A2Orca`，Info.plist 保留 `LSUIElement=1`（确保静默启动不抢焦点），启动后按 `Settings.showInDock`（默认 `true`）动态切换 `NSApp.setActivationPolicy(.regular / .accessory)`，默认在 Dock 显示图标，也可在控制台里随时关掉
+- Bundle ID：`com.onorca.entry`，显示名 `A2Orca`，Info.plist 保留 `LSUIElement=1`（确保静默启动不抢焦点），启动后按 `Settings.showInDock`（3.0.0 起默认 `false`）动态切换 `NSApp.setActivationPolicy(.regular / .accessory)`，默认无感隐藏 Dock 图标，也可在 Orca 插件面板或控制台里随时开启/关闭
+- 3.0.0 纯 CLI 协议（`app/Sources/HelperCLI.swift`）：在 `NSApplication` 启动前执行完直接 `exit`，零窗口、零激活，支持 `--defaults-suite` / `--config-path` / `--launch-agent-dir`（及对应环境变量）注入测试隔离路径：
+  - `A2Orca --status-json`：单行 JSON 输出 `version`、`bundleIdentifier`、`helperRunning`、`helperPids`、`accessibilityTrusted`、`screenCaptureGranted` 及 `settings`（`defaultNewChat`、`autoAppShot`、`showInDock`、`launchAtLogin`、`targetBot`）
+  - `A2Orca --set-pref <defaultNewChat|autoAppShot|showInDock|launchAtLogin> <true|false>`：持久化后广播 `com.onorca.entry.prefsChanged` 分布式通知，运行中的 Helper 即时热刷新内存设置与 Dock 激活策略，无需重启（`launchAtLogin` 走 `LaunchAgentManager`）
+  - `A2Orca --open-privacy <accessibility|screen>`：打开对应 macOS 隐私设置页（仅由用户操作触发）
+  - `A2Orca --trigger <compose|shot>`：通过 `com.onorca.entry.triggerCompose` / `triggerShot` 通知运行中的 Helper 触发派活或框选截图（未运行则返回非 0 与清晰报错）
 - 自带图标：`app/make-icon.sh` 用一段内置的 CoreGraphics 画图代码出 1024 PNG，再 `sips` + `iconutil` 打包成 `.icns`，`build.sh` 自动调用（没有第三方依赖）
 - 唯一主操作：**双击 `⌥`（连按两下 Option）**——默认自动附带当前前台窗口截图（AppShot），有选字一并附带作为重点强调（面板内提供「框选」一键换局部截图与「×」一键移除截图；控制台可关闭「默认附带窗口截图」回退到无选字手动框选模式）
 - 控制台主窗口（`DashboardWindowController`）：点 Dock 图标 / Spotlight / 菜单栏「打开控制台…」/ `A2Orca --show` 打开，统一承载顶部状态条 + 「状态与设置」/「历史记录」双标签页；点红叉或 `⌘W` 仅隐藏窗口，绝不退出后台进程
@@ -66,7 +71,7 @@ open app/.build/A2Orca.app            # 只想试一下；不要拖进 /Applicat
 
 ## 控制台主窗口、Dock 显示与菜单栏入口
 
-默认开启「在 Dock 显示图标」（可在控制台随时关闭），一眼就能确认 A2Orca 是否正在运行，且即使菜单栏挤满把状态项挤到屏幕外也随时能点开界面：
+3.0.0 起默认关闭「在 Dock 显示图标」（无感后台驻留，由 Orca 原生插件 `orca-plugin/` 在 Orca 底部状态栏与右侧栏提供统一控制入口；用户可在插件面板或控制台随时开启 Dock 图标），且无论菜单栏是否拥挤都随时能通过 Orca 插件或 `--show` 控制：
 
 - **静默后台启动（`--background`）与单实例保护**：`app/install.sh` 与开机自动启动 LaunchAgent 均传 `--background`，仅在后台常驻（Dock 图标有运行点、绝不弹主窗口、不抢焦点）。`open -g -a ... --args --background` 仅在 App 未运行时生效；启动时检查同 Bundle ID 是否已有运行实例，有则 `--background` 静默退出、普通启动则通过分布式通知唤起已有实例控制台并退出，杜绝双进程。
 - **随时打开「A2Orca 控制台」**：
@@ -166,13 +171,13 @@ h   = appKitH
 
 点 Dock 图标或菜单栏「打开控制台…」进入 `A2Orca 控制台`（约 `680×560`，可缩放，最小 `600×460`）：
 
-1. **顶部常驻状态条**：显示鲸鱼图标、`A2Orca 2.3.2` 与实时运行指示灯（辅助功能已授为绿灯，未授为橙灯），右侧提供「试着派活」「框选截图」「退出 A2Orca」。
+1. **顶部常驻状态条**：显示鲸鱼图标、`A2Orca 3.0.0` 与实时运行指示灯（辅助功能已授为绿灯，未授为橙灯），右侧提供「试着派活」「框选截图」「退出 A2Orca」。
 2. **标签页「状态与设置」**：
    - **系统权限区**：实时检查辅助功能与屏幕录制，提供「去授权」/「打开设置」按钮。
    - **默认目标 Bot**：从 `~/.orca/bots/*/bot.json` 读取，修改后在后台调用 `a2orca target <bot>`（与发送桥共用同一 `config.json.lock` 目录锁写口，失败时自动回滚下拉选中并提示错误；直写工具函数同样持锁且遇到损坏 JSON 绝不覆盖），完整保留 `entryChats`、`defaultInstruction` 等已有字段。
    - **默认 `Enter` 投递方式**：可在「新建独立会话」与「复用固定入口会话」间切换（持久化至 `Settings.defaultNewChat`，默认「新建独立会话」）；修改后，下次打开 `ComposePanel` 时按新设置映射 `Enter`/`⌘Enter` 并显示对应底部提示文案。
    - **默认附带窗口截图（AppShot）**：开关默认开启（`Settings.autoAppShot`），开启后双击 `⌥` 自动附带当前前台窗口截图并并行附带选中文字（重点强调）；关闭后回退到无选字时手动框选截图。
-   - **在 Dock 显示图标**：开关默认开启（`Settings.showInDock`），切换即时生效。
+   - **在 Dock 显示图标**：开关 3.0.0 起默认关闭（`Settings.showInDock`），切换即时生效（通过 `--set-pref` 修改也会通过分布式通知热刷新，无需重启）。
    - **开机自动启动**：由 `LaunchAgentManager` 管理 `~/Library/LaunchAgents/com.onorca.entry.plist`（`ProgramArguments = ["/Applications/A2Orca.app/Contents/MacOS/A2Orca", "--background"]`、`RunAtLoad = true`、`KeepAlive = false`，不调用外部进程）。
 3. **标签页「历史记录」**：
    - 由 `HistoryStore.loadRecent` 先按文件名倒序截断再解析 `~/Library/Application Support/a2orca/outbox/*.json`（取最近 100 条，坏 JSON 容错），并在后台队列异步刷新（带递增 generation 防过期结果覆盖；App 重新激活仅刷新权限与运行状态，不触发全量历史解析）。顶部展示总计/已送达/失败统计、「刷新」、「重发全部失败」（走干净环境调用 `a2orca retry`）与「在访达中显示台账」；重发失败或超时时在历史页状态区明确给出错误提示。

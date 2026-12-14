@@ -1,0 +1,130 @@
+import { defineCheck } from 'orca/testing'
+import type { A2OrcaSnapshot, HistoryResult } from './protocol.ts'
+
+const baseSnapshot: A2OrcaSnapshot = {
+  installed: true,
+  cliSupported: true,
+  appPath: '/Applications/A2Orca.app',
+  version: '3.0.0',
+  bundleIdentifier: 'com.onorca.entry',
+  helperRunning: true,
+  helperPids: [4102],
+  accessibilityTrusted: true,
+  screenCaptureGranted: true,
+  settings: {
+    defaultNewChat: true,
+    autoAppShot: true,
+    showInDock: false,
+    launchAtLogin: true,
+    targetBot: '主'
+  },
+  bots: ['主', '开发', '投研｜周会'],
+  targetBot: '主',
+  checkedAt: 1797264000000,
+  error: null
+}
+
+const cleanHistory: HistoryResult = {
+  entries: [
+    {
+      id: '20261215T010000000Z-ok1',
+      status: 'sent',
+      createdAt: '2026-12-15T01:00:00.000Z',
+      updatedAt: '2026-12-15T01:00:01.000Z',
+      attempts: 1,
+      bot: '主',
+      subject: '分析这份季度指标',
+      body: '来源：Safari\n\n指令：分析这份季度指标\n\n> 营收同比增长 24%',
+      source: 'Safari',
+      summary: '分析这份季度指标',
+      chatMode: 'new',
+      chatId: 'chat-ok-1',
+      messageId: 'msg-ok-1',
+      error: null
+    }
+  ],
+  stats: { total: 1, sent: 1, failed: 0, pending: 0 },
+  inspectedFiles: 1,
+  outboxDir: '/Users/example/Library/Application Support/a2orca/outbox'
+}
+
+const failedHistory: HistoryResult = {
+  entries: [
+    {
+      id: '20261215T010500000Z-fail1',
+      status: 'failed',
+      createdAt: '2026-12-15T01:05:00.000Z',
+      updatedAt: '2026-12-15T01:05:03.000Z',
+      attempts: 2,
+      bot: '开发',
+      subject: '排查日志超时',
+      body: '来源：Cursor\n\n指令：帮我看这段报错',
+      source: 'Cursor',
+      summary: '排查日志超时',
+      chatMode: 'entry',
+      chatId: 'chat-dev-1',
+      messageId: null,
+      error: 'orca runtime unreachable'
+    },
+    ...cleanHistory.entries
+  ],
+  stats: { total: 2, sent: 1, failed: 1, pending: 0 },
+  inspectedFiles: 2,
+  outboxDir: '/Users/example/Library/Application Support/a2orca/outbox'
+}
+
+const emptyHistory: HistoryResult = {
+  entries: [],
+  stats: { total: 0, sent: 0, failed: 0, pending: 0 },
+  inspectedFiles: 0,
+  outboxDir: '/Users/example/Library/Application Support/a2orca/outbox'
+}
+
+export default defineCheck({
+  runningHealthy: {
+    requests: {
+      'a2orca.getSnapshot': baseSnapshot,
+      'a2orca.listHistory': cleanHistory
+    }
+  },
+  needsPermissions: {
+    requests: {
+      'a2orca.getSnapshot': {
+        ...baseSnapshot,
+        accessibilityTrusted: false,
+        screenCaptureGranted: false
+      },
+      'a2orca.listHistory': emptyHistory
+    }
+  },
+  withFailedHistory: {
+    requests: {
+      'a2orca.getSnapshot': baseSnapshot,
+      'a2orca.listHistory': failedHistory
+    }
+  },
+  uninstalled: {
+    requests: {
+      'a2orca.getSnapshot': {
+        ...baseSnapshot,
+        installed: false,
+        cliSupported: false,
+        version: null,
+        helperRunning: false,
+        helperPids: [],
+        accessibilityTrusted: false,
+        screenCaptureGranted: false,
+        settings: {
+          defaultNewChat: true,
+          autoAppShot: true,
+          showInDock: false,
+          launchAtLogin: false,
+          targetBot: null
+        },
+        bots: [],
+        targetBot: null
+      },
+      'a2orca.listHistory': emptyHistory
+    }
+  }
+})

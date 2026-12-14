@@ -10,6 +10,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
     private var lastSuccessAt: Date?
     private var dashboard: DashboardWindowController?
     private var showObserver: NSObjectProtocol?
+    private var prefsSyncObserver: HelperPrefsSyncObserver?
+    private var triggerComposeObserver: NSObjectProtocol?
+    private var triggerShotObserver: NSObjectProtocol?
     private var workspaceActivationObserver: NSObjectProtocol?
     private var optionMonitor: OptionDoubleTapMonitor?
     /// 持续追踪最近激活的非本 App 外部前台应用，供控制台内「试着派活 / 框选截图」关闭后还原焦点。
@@ -65,6 +68,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         if let showObserver {
             DistributedNotificationCenter.default().removeObserver(showObserver)
         }
+        prefsSyncObserver?.stop()
+        prefsSyncObserver = nil
+        if let triggerComposeObserver {
+            DistributedNotificationCenter.default().removeObserver(triggerComposeObserver)
+        }
+        if let triggerShotObserver {
+            DistributedNotificationCenter.default().removeObserver(triggerShotObserver)
+        }
         if let workspaceActivationObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(workspaceActivationObserver)
         }
@@ -119,13 +130,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
     }
 
     private func observeShowRequests() {
-        showObserver = DistributedNotificationCenter.default().addObserver(
+        let center = DistributedNotificationCenter.default()
+        showObserver = center.addObserver(
             forName: Notification.Name(A2OrcaNotification.show),
             object: nil,
             queue: .main
         ) { [weak self] _ in
             self?.optionMonitor?.refreshPermissionAndReinstallIfNeeded()
             self?.showDashboard(reason: .requested)
+        }
+
+        prefsSyncObserver = HelperPrefsSyncObserver(center: center) { [weak self] showInDock in
+            guard let self else { return }
+            self.applyDockVisibilityPolicy(showInDock: showInDock)
+            self.dashboard?.refreshStatusAndPermissions()
+            self.dashboard?.refreshSettingsControls()
+        }
+
+        triggerComposeObserver = center.addObserver(
+            forName: Notification.Name(A2OrcaNotification.triggerCompose),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.triggerUnified(source: .manual)
+        }
+
+        triggerShotObserver = center.addObserver(
+            forName: Notification.Name(A2OrcaNotification.triggerShot),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.triggerManualShot()
         }
     }
 
@@ -640,6 +675,10 @@ if arguments.contains("--version") {
     print("A2Orca \(AppInfo.version)")
     exit(0)
 }
+
+// 3.0.0 纯 CLI 协议（--status-json / --set-pref / --open-privacy / --trigger）：
+// 在单实例判断与 NSApplication 初始化之前执行完直接退出，零窗口、零激活。
+HelperCLI.handleAndExitIfMatched(arguments: arguments)
 
 // --show：已经在跑就把控制台窗口叫出来（跨进程通知），不然就带着窗口启动。
 // --background：后台静默常驻（app/install.sh 与开机 LaunchAgent 使用），不弹主窗口不抢焦点。

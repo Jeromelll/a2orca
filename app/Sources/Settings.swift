@@ -121,13 +121,13 @@ enum Settings {
         set { storage.set(newValue, forKey: "didOnboard") }
     }
 
-    /// 是否在 Dock 显示图标（默认 true，可在控制台设置里随时切换并即时生效）。
+    /// 是否在 Dock 显示图标（3.0.0 起默认 false，由 Orca 插件接管入口；用户已设过值的保持用户偏好，也可随时切换并即时生效）。
     static var showInDock: Bool {
         get {
             if let existing = storage.object(forKey: "showInDock") as? Bool {
                 return existing
             }
-            return true
+            return false
         }
         set {
             storage.set(newValue, forKey: "showInDock")

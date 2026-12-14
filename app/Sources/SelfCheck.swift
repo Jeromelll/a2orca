@@ -320,6 +320,98 @@ enum SelfCheck {
             "浮动面板激活策略采用强制跨应用激活（ignoringOtherApps，避免 macOS 14+ 协作式激活被忽略）",
             AppActivation.mode == .ignoringOtherApps
         )
+
+        // 3.0.0：showInDock 默认 false + HelperCLI 纯逻辑（隔离临时 suite，不触碰真实偏好与进程）
+        let scSuite = "com.onorca.entry.selfcheck.\(ProcessInfo.processInfo.processIdentifier).\(UUID().uuidString)"
+        if let scDefaults = UserDefaults(suiteName: scSuite) {
+            scDefaults.removePersistentDomain(forName: scSuite)
+            let prevStorage = Settings.storage
+            Settings.storage = scDefaults
+            let defaultDockIsFalse = (Settings.showInDock == false)
+            Settings.storage = prevStorage
+
+            var postedNotifications: [String] = []
+            var openedPrivacy: [Bool] = []
+            let mockDeps = HelperCLIDependencies(
+                versionProvider: { AppInfo.version },
+                bundleIdentifierProvider: { AppInfo.bundleIdentifier },
+                runningPidsProvider: { _ in [4242] },
+                accessibilityProvider: { true },
+                screenCaptureProvider: { false },
+                postDistributedNotification: { name in postedNotifications.append(name) },
+                openPrivacyPane: { acc in openedPrivacy.append(acc) }
+            )
+            let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("a2orca-sc-\(UUID().uuidString)")
+            defer {
+                scDefaults.removePersistentDomain(forName: scSuite)
+                try? FileManager.default.removeItem(at: tmpDir)
+            }
+            let statusRes = HelperCLI.execute(
+                command: .statusJSON,
+                options: HelperCLIOptions(
+                    defaultsSuite: scSuite,
+                    configPath: tmpDir.appendingPathComponent("config.json").path,
+                    launchAgentDir: tmpDir.appendingPathComponent("LaunchAgents").path
+                ),
+                dependencies: mockDeps
+            )
+            let statusLine = statusRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+            let parsedObj = (try? JSONSerialization.jsonObject(with: Data(statusLine.utf8))) as? [String: Any]
+            let parsedSettings = parsedObj?["settings"] as? [String: Any]
+            let statusOK = statusRes.exitCode == 0
+                && !statusLine.contains("\n")
+                && (parsedObj?["helperRunning"] as? Bool) == true
+                && (parsedObj?["accessibilityTrusted"] as? Bool) == true
+                && (parsedObj?["screenCaptureGranted"] as? Bool) == false
+                && (parsedSettings?["showInDock"] as? Bool) == false
+                && (parsedSettings?["defaultNewChat"] as? Bool) == true
+                && (parsedSettings?["autoAppShot"] as? Bool) == true
+                && (parsedSettings?["launchAtLogin"] as? Bool) == false
+                && parsedSettings?.keys.contains("targetBot") == true
+            check("3.0.0 Settings.showInDock 默认 false 且 --status-json 输出单行完整 JSON", defaultDockIsFalse && statusOK, statusLine)
+
+            let badKey = HelperCLI.execute(
+                command: .setPref(keyRaw: "unknownKey", valueRaw: "true"),
+                options: HelperCLIOptions(defaultsSuite: scSuite, launchAgentDir: tmpDir.appendingPathComponent("LaunchAgents").path),
+                dependencies: mockDeps
+            )
+            let badVal = HelperCLI.execute(
+                command: .setPref(keyRaw: "showInDock", valueRaw: "yes"),
+                options: HelperCLIOptions(defaultsSuite: scSuite, launchAgentDir: tmpDir.appendingPathComponent("LaunchAgents").path),
+                dependencies: mockDeps
+            )
+            let goodSet = HelperCLI.execute(
+                command: .setPref(keyRaw: "showInDock", valueRaw: "true"),
+                options: HelperCLIOptions(
+                    defaultsSuite: scSuite,
+                    launchAgentDir: tmpDir.appendingPathComponent("LaunchAgents").path,
+                    notifyNameOverride: "com.onorca.entry.selfcheck.prefs"
+                ),
+                dependencies: mockDeps
+            )
+            let trigOK = HelperCLI.execute(
+                command: .trigger(kindRaw: "shot"),
+                options: HelperCLIOptions(notifyNameOverride: "com.onorca.entry.selfcheck.shot"),
+                dependencies: mockDeps
+            )
+            let privOK = HelperCLI.execute(
+                command: .openPrivacy(kindRaw: "accessibility"),
+                dependencies: mockDeps
+            )
+            check(
+                "3.0.0 HelperCLI --set-pref / --trigger / --open-privacy 校验与错误码正确",
+                badKey.exitCode != 0
+                    && badVal.exitCode != 0
+                    && goodSet.exitCode == 0
+                    && scDefaults.bool(forKey: "showInDock") == true
+                    && trigOK.exitCode == 0
+                    && privOK.exitCode == 0
+                    && postedNotifications == ["com.onorca.entry.selfcheck.prefs", "com.onorca.entry.selfcheck.shot"]
+                    && openedPrivacy == [true]
+            )
+        } else {
+            check("3.0.0 HelperCLI 隔离自检", false, "无法创建临时 UserDefaults suite")
+        }
         print("")
 
         // 4. 状态项可见性（菜单栏满了会把图标挤到屏幕外）

@@ -1,0 +1,311 @@
+import { assert, test } from 'orca/testing'
+import {
+  buildCleanChildEnv,
+  createA2OrcaService,
+  isCliSupportedVersion,
+  parseBundleShortVersionFromPlist,
+  type ExecResult
+} from './a2orcaService.ts'
+
+const PLIST_V3 = `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>CFBundleShortVersionString</key>
+  <string>3.0.0</string>
+</dict></plist>`
+
+const PLIST_V2 = `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>CFBundleShortVersionString</key>
+  <string>2.3.2</string>
+</dict></plist>`
+
+test('buildCleanChildEnv strips all non-whitelisted ORCA_* vars and preserves ORCA_CLI_COMMAND / ORCA_BIN', () => {
+  const env = buildCleanChildEnv(
+    {
+      HOME: '/Users/tester',
+      PATH: '/usr/bin:/bin',
+      ORCA_CLI_COMMAND: '/usr/local/bin/orca',
+      ORCA_BIN: '/usr/local/bin/orca-bin',
+      ORCA_SESSION_ID: 'sess-secret',
+      ORCA_DISPATCH_ID: 'ctx-secret',
+      ORCA_PANE_KEY: 'pane-secret',
+      ORCA_ENVIRONMENT: 'remote',
+      ORCA_PAIRING_CODE: 'pair-123',
+      ORCA_MCP_TOKEN: 'tok-xyz',
+      ORCA_FUTURE_UNKNOWN: 'future-leak',
+      USER: 'tester'
+    },
+    '/Users/tester'
+  )
+
+  assert.equal(env.ORCA_CLI_COMMAND, '/usr/local/bin/orca')
+  assert.equal(env.ORCA_BIN, '/usr/local/bin/orca-bin')
+  assert.equal(env.USER, 'tester')
+  const leaked = Object.keys(env).filter(
+    (k) => k.startsWith('ORCA_') && k !== 'ORCA_CLI_COMMAND' && k !== 'ORCA_BIN'
+  )
+  assert.deepEqual(leaked, [])
+  assert.ok(env.PATH.startsWith('/opt/homebrew/bin:/Users/tester/.local/bin:/usr/local/bin:'))
+})
+
+test('plist version parsing and >=3.0.0 CLI support gate', () => {
+  assert.equal(parseBundleShortVersionFromPlist(PLIST_V3), '3.0.0')
+  assert.equal(parseBundleShortVersionFromPlist(PLIST_V2), '2.3.2')
+  assert.equal(isCliSupportedVersion('3.0.0'), true)
+  assert.equal(isCliSupportedVersion('3.1.2'), true)
+  assert.equal(isCliSupportedVersion('2.3.2'), false)
+  assert.equal(isCliSupportedVersion(null), false)
+})
+
+test('getSnapshot degrades gracefully when uninstalled or older than 3.0.0 without spawning old binary', async () => {
+  let execCalls = 0
+  const uninstalledSvc = createA2OrcaService({
+    homeDir: '/Users/tester',
+    isExecutable: async () => false,
+    readDir: async () => ['b1'],
+    readTextFile: async (p) => {
+      if (p.endsWith('bot.json')) return JSON.stringify({ name: '主' })
+      if (p.endsWith('config.json')) return JSON.stringify({ targetBot: '主' })
+      throw new Error('ENOENT')
+    },
+    execFile: async () => {
+      execCalls += 1
+      return { code: 0, stdout: '', stderr: '', timedOut: false }
+    }
+  })
+  const snapUninstalled = await uninstalledSvc.getSnapshot()
+  assert.equal(snapUninstalled.installed, false)
+  assert.equal(snapUninstalled.cliSupported, false)
+  assert.deepEqual(snapUninstalled.bots, ['主'])
+  assert.equal(snapUninstalled.targetBot, '主')
+  assert.equal(execCalls, 0)
+
+  const oldSvc = createA2OrcaService({
+    homeDir: '/Users/tester',
+    isExecutable: async () => true,
+    readDir: async () => [],
+    readTextFile: async (p) => {
+      if (p.endsWith('Info.plist')) return PLIST_V2
+      throw new Error('ENOENT')
+    },
+    execFile: async () => {
+      execCalls += 1
+      return { code: 0, stdout: '', stderr: '', timedOut: false }
+    }
+  })
+  const snapOld = await oldSvc.getSnapshot()
+  assert.equal(snapOld.installed, true)
+  assert.equal(snapOld.cliSupported, false)
+  assert.equal(snapOld.version, '2.3.2')
+  assert.match(snapOld.error ?? '', /3\.0\.0/)
+  assert.equal(execCalls, 0)
+})
+
+test('getSnapshot parses 3.0.0 --status-json, startHelper sanitizes ORCA_* env, stopHelper only SIGTERMs installed Helper', async () => {
+  const execLog: { file: string; args: readonly string[]; env: Record<string, string> }[] = []
+  const killed: { pid: number; signal: NodeJS.Signals }[] = []
+  let running = false
+
+  const svc = createA2OrcaService({
+    homeDir: '/Users/tester',
+    env: {
+      HOME: '/Users/tester',
+      PATH: '/usr/bin:/bin',
+      ORCA_CLI_COMMAND: '/usr/local/bin/orca',
+      ORCA_SESSION_ID: 'must-strip',
+      ORCA_PANE_KEY: 'must-strip'
+    },
+    sleep: async () => {},
+    isExecutable: async () => true,
+    readDir: async (dir) => (dir.endsWith('bots') ? ['b1', 'b2'] : []),
+    readTextFile: async (p) => {
+      if (p.endsWith('Info.plist')) return PLIST_V3
+      if (p.endsWith('b1/bot.json')) return JSON.stringify({ name: '开发' })
+      if (p.endsWith('b2/bot.json')) return JSON.stringify({ name: '主' })
+      if (p.endsWith('config.json')) return JSON.stringify({ targetBot: '主' })
+      throw new Error('ENOENT')
+    },
+    execFile: async (file, args, opts): Promise<ExecResult> => {
+      execLog.push({ file, args, env: opts.env })
+      if (args[0] === '--status-json') {
+        return {
+          code: 0,
+          stdout: `${JSON.stringify({
+            version: '3.0.0',
+            bundleIdentifier: 'com.onorca.entry',
+            helperRunning: running,
+            helperPids: running ? [5001] : [],
+            accessibilityTrusted: true,
+            screenCaptureGranted: true,
+            settings: {
+              defaultNewChat: true,
+              autoAppShot: true,
+              showInDock: false,
+              launchAtLogin: false,
+              targetBot: '主'
+            }
+          })}\n`,
+          stderr: '',
+          timedOut: false
+        }
+      }
+      if (file === '/usr/bin/open') {
+        running = true
+        return { code: 0, stdout: '', stderr: '', timedOut: false }
+      }
+      if (file === '/bin/ps') {
+        return {
+          code: 0,
+          stdout: [
+            ' 5001 /Applications/A2Orca.app/Contents/MacOS/A2Orca --background',
+            ' 5002 /Users/tester/a2orca/app/.build/A2Orca.app/Contents/MacOS/A2Orca --background',
+            ' 5003 /usr/bin/other'
+          ].join('\n'),
+          stderr: '',
+          timedOut: false
+        }
+      }
+      return { code: 0, stdout: '', stderr: '', timedOut: false }
+    },
+    killProcess: (pid, signal) => {
+      killed.push({ pid, signal })
+      if (pid === 5001) running = false
+    }
+  })
+
+  const startRes = await svc.startHelper()
+  assert.equal(startRes.ok, true)
+  assert.equal(startRes.snapshot?.helperRunning, true)
+  const openCall = execLog.find((c) => c.file === '/usr/bin/open')
+  assert.ok(openCall)
+  assert.deepEqual(openCall.args, ['-g', '-a', '/Applications/A2Orca.app', '--args', '--background'])
+  assert.equal(openCall.env.ORCA_SESSION_ID, undefined)
+  assert.equal(openCall.env.ORCA_PANE_KEY, undefined)
+  assert.equal(openCall.env.ORCA_CLI_COMMAND, '/usr/local/bin/orca')
+
+  const stopRes = await svc.stopHelper()
+  assert.equal(stopRes.ok, true)
+  assert.equal(stopRes.snapshot?.helperRunning, false)
+  // Must ONLY signal PID 5001 (/Applications/A2Orca.app), never PID 5002 (.build copy) or 5003
+  assert.deepEqual(killed, [{ pid: 5001, signal: 'SIGTERM' }])
+})
+
+test('setTargetBot, setPref, openPrivacy, triggerHelper and retryHistory pass clean env and validate args', async () => {
+  const calls: { file: string; args: readonly string[]; env: Record<string, string> }[] = []
+  const svc = createA2OrcaService({
+    homeDir: '/Users/tester',
+    env: { HOME: '/Users/tester', ORCA_DISPATCH_ID: 'strip-me', ORCA_BIN: '/usr/local/bin/orca' },
+    isExecutable: async () => true,
+    pathExists: async () => false,
+    readDir: async () => [],
+    readTextFile: async (p) => {
+      if (p.endsWith('Info.plist')) return PLIST_V3
+      throw new Error('ENOENT')
+    },
+    execFile: async (file, args, opts) => {
+      calls.push({ file, args, env: opts.env })
+      if (args[0] === '--status-json') {
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            version: '3.0.0',
+            bundleIdentifier: 'com.onorca.entry',
+            helperRunning: true,
+            helperPids: [999],
+            accessibilityTrusted: true,
+            screenCaptureGranted: true,
+            settings: {
+              defaultNewChat: false,
+              autoAppShot: true,
+              showInDock: false,
+              launchAtLogin: false,
+              targetBot: '开发'
+            }
+          }),
+          stderr: '',
+          timedOut: false
+        }
+      }
+      return { code: 0, stdout: 'ok', stderr: '', timedOut: false }
+    }
+  })
+
+  const botRes = await svc.setTargetBot('开发')
+  assert.equal(botRes.ok, true)
+  const prefRes = await svc.setPref('defaultNewChat', false)
+  assert.equal(prefRes.ok, true)
+  const privRes = await svc.openPrivacy('accessibility')
+  assert.equal(privRes.ok, true)
+  const trigRes = await svc.triggerHelper('shot')
+  assert.equal(trigRes.ok, true)
+  const retryRes = await svc.retryHistory('entry-42')
+  assert.equal(retryRes.ok, true)
+
+  assert.ok(calls.some((c) => c.file.endsWith('/.local/bin/a2orca') && c.args[0] === 'target' && c.args[1] === '开发'))
+  assert.ok(calls.some((c) => c.args[0] === '--set-pref' && c.args[1] === 'defaultNewChat' && c.args[2] === 'false'))
+  assert.ok(calls.some((c) => c.args[0] === '--open-privacy' && c.args[1] === 'accessibility'))
+  assert.ok(calls.some((c) => c.args[0] === '--trigger' && c.args[1] === 'shot'))
+  assert.ok(calls.some((c) => c.file.endsWith('/.local/bin/a2orca') && c.args[0] === 'retry' && c.args[1] === 'entry-42'))
+  for (const call of calls) {
+    assert.equal(call.env.ORCA_DISPATCH_ID, undefined)
+    assert.equal(call.env.ORCA_BIN, '/usr/local/bin/orca')
+  }
+})
+
+test('listHistory sorts descending by filename, truncates before parsing, and skips corrupt JSON', async () => {
+  const files: Record<string, string> = {
+    '20261215T010300000Z-a.json': JSON.stringify({
+      id: '20261215T010300000Z-a',
+      status: 'failed',
+      createdAt: '2026-12-15T01:03:00.000Z',
+      attempts: 2,
+      bot: '开发',
+      subject: '',
+      body: '来源：Cursor\n\n指令：检查报错',
+      chatMode: 'new',
+      error: 'timeout'
+    }),
+    '20261215T010200000Z-corrupt.json': '{not-valid-json',
+    '20261215T010100000Z-b.json': JSON.stringify({
+      id: '20261215T010100000Z-b',
+      status: 'sent',
+      createdAt: '2026-12-15T01:01:00.000Z',
+      attempts: 1,
+      bot: '主',
+      subject: '日报总结',
+      body: '来源：Safari\n\n> 正文',
+      chatMode: 'entry'
+    }),
+    '20261215T010000000Z-old.json': JSON.stringify({
+      id: '20261215T010000000Z-old',
+      status: 'sent',
+      createdAt: '2026-12-15T01:00:00.000Z',
+      attempts: 1,
+      bot: '主',
+      subject: '不应被读到',
+      body: ''
+    })
+  }
+  const readPaths: string[] = []
+  const svc = createA2OrcaService({
+    homeDir: '/Users/tester',
+    pathExists: async () => true,
+    readDir: async () => Object.keys(files),
+    readTextFile: async (p) => {
+      const name = p.split('/').pop() ?? ''
+      readPaths.push(name)
+      return files[name]
+    }
+  })
+
+  const res = await svc.listHistory(2)
+  assert.equal(res.entries.length, 2)
+  assert.equal(res.entries[0].id, '20261215T010300000Z-a')
+  assert.equal(res.entries[0].source, 'Cursor')
+  assert.equal(res.entries[0].summary, '检查报错')
+  assert.equal(res.entries[0].error, 'timeout')
+  assert.equal(res.entries[1].id, '20261215T010100000Z-b')
+  assert.deepEqual(res.stats, { total: 2, sent: 1, failed: 1, pending: 0 })
+  assert.equal(res.inspectedFiles, 3)
+  assert.equal(readPaths.includes('20261215T010000000Z-old.json'), false)
+})

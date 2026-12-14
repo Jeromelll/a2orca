@@ -1540,11 +1540,14 @@ do {
           disableOK && !manager.isEnabled && !fm.fileExists(atPath: manager.plistURL.path))
 }
 
-// 5.4 Settings + ComposePanel：showInDock 默认 true；defaultNewChat 切换反转 Enter / ⌘Enter 映射与提示文案
+// 5.4 Settings + ComposePanel：3.0.0 showInDock 默认 false（且保留已设偏好）；defaultNewChat 切换反转 Enter / ⌘Enter 映射与提示文案
 do {
     testDefaults.removeObject(forKey: "showInDock")
     testDefaults.removeObject(forKey: "defaultNewChat")
-    check("Settings.showInDock 默认 true", Settings.showInDock == true)
+    check("Settings.showInDock 3.0.0 默认 false", Settings.showInDock == false)
+    Settings.showInDock = true
+    check("Settings.showInDock 已设偏好 true 持久化保留", Settings.showInDock == true)
+    testDefaults.removeObject(forKey: "showInDock")
     check("Settings.defaultNewChat 默认 true", Settings.defaultNewChat == true)
 
     Settings.defaultNewChat = false
@@ -2286,6 +2289,198 @@ do {
     check("2.3.2 控制台主窗口不包含「菜单栏图标被挤到屏幕外了」红色横幅",
           !allDashLabels.contains(where: { $0.contains("被挤到屏幕外") || $0.contains("菜单栏图标被挤") }),
           "matched=\(allDashLabels.filter { $0.contains("被挤") })")
+}
+
+print("")
+
+// =========================================================================
+// [7] A2Orca 3.0.0：纯 CLI 协议（--status-json / --set-pref / --open-privacy / --trigger）与分布式通知热更新
+// =========================================================================
+print("[7] 3.0.0 Helper CLI 协议与分布式通知热更新")
+
+do {
+    let cliTmpDir = v22TmpDir.appendingPathComponent("cli-300")
+    let cliAgentsDir = cliTmpDir.appendingPathComponent("LaunchAgents")
+    let cliConfigURL = cliTmpDir.appendingPathComponent("config.json")
+    try? fm.createDirectory(at: cliTmpDir, withIntermediateDirectories: true)
+    try? #"{"targetBot":"开发","entryChats":{"开发":"chat-dev"}}"#.write(to: cliConfigURL, atomically: true, encoding: .utf8)
+
+    let cliSuite = "com.onorca.entry.test.cli300.\(ProcessInfo.processInfo.processIdentifier).\(UUID().uuidString)"
+    let cliDefaults = UserDefaults(suiteName: cliSuite)!
+    cliDefaults.removePersistentDomain(forName: cliSuite)
+    defer { cliDefaults.removePersistentDomain(forName: cliSuite) }
+
+    // 7.1 解析命令行参数与环境变量注入
+    let parsedStatus = HelperCLI.parse(
+        arguments: ["A2Orca", "--status-json", "--defaults-suite", cliSuite, "--config-path", cliConfigURL.path, "--launch-agent-dir", cliAgentsDir.path]
+    )
+    check(
+        "HelperCLI.parse 正确解析 --status-json 与隔离路径参数",
+        parsedStatus?.command == .statusJSON
+            && parsedStatus?.options.defaultsSuite == cliSuite
+            && parsedStatus?.options.configPath == cliConfigURL.path
+            && parsedStatus?.options.launchAgentDir == cliAgentsDir.path
+    )
+    let parsedSet = HelperCLI.parse(
+        arguments: ["A2Orca", "--set-pref", "autoAppShot", "false"],
+        env: ["A2ORCA_DEFAULTS_SUITE": cliSuite, "A2ORCA_LAUNCH_AGENT_DIR": cliAgentsDir.path]
+    )
+    check(
+        "HelperCLI.parse 支持环境变量注入 A2ORCA_DEFAULTS_SUITE / A2ORCA_LAUNCH_AGENT_DIR",
+        parsedSet?.command == .setPref(keyRaw: "autoAppShot", valueRaw: "false")
+            && parsedSet?.options.defaultsSuite == cliSuite
+            && parsedSet?.options.launchAgentDir == cliAgentsDir.path
+    )
+    check(
+        "HelperCLI.parse 普通启动参数返回 nil（不拦截 GUI 启动）",
+        HelperCLI.parse(arguments: ["A2Orca", "--background"]) == nil
+    )
+
+    // 7.2 --status-json 单行 JSON 完整字段核验
+    var notifications: [String] = []
+    var privacyOpened: [Bool] = []
+    var runningPids: [Int32] = [1001, 2002]
+    let deps = HelperCLIDependencies(
+        versionProvider: { "3.0.0" },
+        bundleIdentifierProvider: { "com.onorca.entry" },
+        runningPidsProvider: { _ in runningPids },
+        accessibilityProvider: { true },
+        screenCaptureProvider: { true },
+        postDistributedNotification: { notifications.append($0) },
+        openPrivacyPane: { privacyOpened.append($0) }
+    )
+    let isoOptions = HelperCLIOptions(
+        defaultsSuite: cliSuite,
+        configPath: cliConfigURL.path,
+        launchAgentDir: cliAgentsDir.path
+    )
+    let stRes = HelperCLI.execute(command: .statusJSON, options: isoOptions, dependencies: deps)
+    let stLine = stRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+    let stObj = (try? JSONSerialization.jsonObject(with: Data(stLine.utf8))) as? [String: Any]
+    let stSet = stObj?["settings"] as? [String: Any]
+    check(
+        "--status-json 输出单行合法 JSON 且包含 version/bundleIdentifier/helperRunning/helperPids/权限/settings 全字段",
+        stRes.exitCode == 0
+            && !stLine.contains("\n")
+            && (stObj?["version"] as? String) == "3.0.0"
+            && (stObj?["bundleIdentifier"] as? String) == "com.onorca.entry"
+            && (stObj?["helperRunning"] as? Bool) == true
+            && ((stObj?["helperPids"] as? [Int]) == [1001, 2002])
+            && (stObj?["accessibilityTrusted"] as? Bool) == true
+            && (stObj?["screenCaptureGranted"] as? Bool) == true
+            && (stSet?["defaultNewChat"] as? Bool) == true
+            && (stSet?["autoAppShot"] as? Bool) == true
+            && (stSet?["showInDock"] as? Bool) == false
+            && (stSet?["launchAtLogin"] as? Bool) == false
+            && (stSet?["targetBot"] as? String) == "开发",
+        stLine
+    )
+
+    // 7.3 --set-pref 四项读写 + launchAtLogin 走 LaunchAgentManager + 隔离不惊动生产通知 + 非法参数拒绝
+    let rNewChat = HelperCLI.execute(command: .setPref(keyRaw: "defaultNewChat", valueRaw: "false"), options: isoOptions, dependencies: deps)
+    let rAppShot = HelperCLI.execute(command: .setPref(keyRaw: "autoAppShot", valueRaw: "false"), options: isoOptions, dependencies: deps)
+    let rDock = HelperCLI.execute(command: .setPref(keyRaw: "showInDock", valueRaw: "true"), options: isoOptions, dependencies: deps)
+    let rLaunchOn = HelperCLI.execute(command: .setPref(keyRaw: "launchAtLogin", valueRaw: "true"), options: isoOptions, dependencies: deps)
+    check(
+        "--set-pref 写入四项全部退出 0 且隔离模式下不广播生产 prefsChanged 通知",
+        rNewChat.exitCode == 0 && rAppShot.exitCode == 0 && rDock.exitCode == 0 && rLaunchOn.exitCode == 0
+            && notifications.isEmpty
+    )
+
+    let stAfter = HelperCLI.execute(command: .statusJSON, options: isoOptions, dependencies: deps)
+    let afterObj = (try? JSONSerialization.jsonObject(with: Data(stAfter.stdout.utf8))) as? [String: Any]
+    let afterSet = afterObj?["settings"] as? [String: Any]
+    check(
+        "--set-pref 持久化后 --status-json 即时反映全部 4 项新值（含 LaunchAgent plist）",
+        (afterSet?["defaultNewChat"] as? Bool) == false
+            && (afterSet?["autoAppShot"] as? Bool) == false
+            && (afterSet?["showInDock"] as? Bool) == true
+            && (afterSet?["launchAtLogin"] as? Bool) == true
+            && LaunchAgentManager(agentsDirectory: cliAgentsDir).isEnabled
+    )
+
+    let rLaunchOff = HelperCLI.execute(command: .setPref(keyRaw: "launchAtLogin", valueRaw: "false"), options: isoOptions, dependencies: deps)
+    check(
+        "--set-pref launchAtLogin false 清理临时 LaunchAgent plist",
+        rLaunchOff.exitCode == 0 && !LaunchAgentManager(agentsDirectory: cliAgentsDir).isEnabled
+    )
+
+    // 非隔离（生产默认）下广播 com.onorca.entry.prefsChanged
+    let prodNotifyOpts = HelperCLIOptions(
+        defaultsSuite: cliSuite,
+        launchAgentDir: cliAgentsDir.path,
+        notifyNameOverride: A2OrcaNotification.prefsChanged
+    )
+    _ = HelperCLI.execute(command: .setPref(keyRaw: "showInDock", valueRaw: "false"), options: prodNotifyOpts, dependencies: deps)
+    check(
+        "--set-pref 持久化后发送 prefsChanged 分布式通知",
+        notifications == [A2OrcaNotification.prefsChanged]
+    )
+
+    let badKeyRes = HelperCLI.execute(command: .setPref(keyRaw: "invalidPref", valueRaw: "true"), options: isoOptions, dependencies: deps)
+    let badValRes = HelperCLI.execute(command: .setPref(keyRaw: "showInDock", valueRaw: "1"), options: isoOptions, dependencies: deps)
+    let missingValRes = HelperCLI.execute(command: .setPref(keyRaw: "showInDock", valueRaw: nil), options: isoOptions, dependencies: deps)
+    check(
+        "--set-pref 非法 key / 非法布尔值 / 缺参数均返回非 0 退出码并写 stderr",
+        badKeyRes.exitCode != 0 && !badKeyRes.stderr.isEmpty
+            && badValRes.exitCode != 0 && !badValRes.stderr.isEmpty
+            && missingValRes.exitCode != 0 && !missingValRes.stderr.isEmpty
+    )
+
+    // 7.4 --open-privacy 合法与非法参数（全程用 mock 闭包，绝不打开系统设置）
+    let privAcc = HelperCLI.execute(command: .openPrivacy(kindRaw: "accessibility"), dependencies: deps)
+    let privScr = HelperCLI.execute(command: .openPrivacy(kindRaw: "screen"), dependencies: deps)
+    let privBad = HelperCLI.execute(command: .openPrivacy(kindRaw: "camera"), dependencies: deps)
+    check(
+        "--open-privacy accessibility/screen 调用对应面板，非法参数返回非 0",
+        privAcc.exitCode == 0 && privScr.exitCode == 0 && privBad.exitCode != 0 && privacyOpened == [true, false]
+    )
+
+    // 7.5 --trigger compose/shot：运行中发对应通知，未运行报清晰错误非 0，非法参数非 0
+    notifications.removeAll()
+    let trigCompose = HelperCLI.execute(command: .trigger(kindRaw: "compose"), dependencies: deps)
+    let trigShot = HelperCLI.execute(command: .trigger(kindRaw: "shot"), dependencies: deps)
+    let trigBad = HelperCLI.execute(command: .trigger(kindRaw: "unknown"), dependencies: deps)
+    runningPids = []
+    let trigStopped = HelperCLI.execute(command: .trigger(kindRaw: "compose"), dependencies: deps)
+    check(
+        "--trigger compose/shot 运行中发通知，未运行清晰报错非 0，非法动作非 0",
+        trigCompose.exitCode == 0
+            && trigShot.exitCode == 0
+            && notifications == [A2OrcaNotification.triggerCompose, A2OrcaNotification.triggerShot]
+            && trigBad.exitCode != 0
+            && trigStopped.exitCode != 0
+            && trigStopped.stderr.contains("未运行")
+    )
+
+    // 7.6 真实 DistributedNotificationCenter 热更新验证（使用独立测试通知名，绝不广播生产名）
+    let testNotifyName = "com.onorca.entry.test.hotreload.\(ProcessInfo.processInfo.processIdentifier).\(UUID().uuidString)"
+    var observedShowInDock: [Bool] = []
+    let observer = HelperPrefsSyncObserver(
+        notificationName: testNotifyName,
+        defaultsProvider: { cliDefaults },
+        onPrefsChanged: { showInDock in
+            observedShowInDock.append(showInDock)
+        }
+    )
+    cliDefaults.set(true, forKey: "showInDock")
+    cliDefaults.synchronize()
+    DistributedNotificationCenter.default().postNotificationName(
+        Notification.Name(testNotifyName),
+        object: nil,
+        userInfo: nil,
+        deliverImmediately: true
+    )
+    let syncDeadline = Date().addingTimeInterval(1.0)
+    while observedShowInDock.isEmpty && Date() < syncDeadline {
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+    }
+    observer.stop()
+    check(
+        "HelperPrefsSyncObserver 收到分布式通知后主线程热刷新 showInDock == true（无需重启）",
+        observedShowInDock == [true],
+        "observed=\(observedShowInDock)"
+    )
 }
 
 cleanupV22Tmp()

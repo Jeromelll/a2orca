@@ -1,0 +1,537 @@
+import {
+  atom,
+  Badge,
+  Button,
+  Callout,
+  Card,
+  Code,
+  EmptyState,
+  Heading,
+  IconButton,
+  KeyValue,
+  List,
+  ListItem,
+  plugin,
+  read,
+  Row,
+  Select,
+  Separator,
+  set,
+  Spinner,
+  Stack,
+  Switch,
+  Text,
+  type IconName,
+  type PanelContext,
+  type Tone
+} from 'orca'
+import type {
+  A2OrcaSnapshot,
+  HelperPrefKey,
+  HistoryEntryItem,
+  HistoryResult,
+  PrivacyKind,
+  TriggerKind
+} from './protocol.ts'
+
+type FeedbackState = { tone: Tone; text: string } | null
+
+const snapshotAtom = atom<A2OrcaSnapshot | null>(null)
+const historyAtom = atom<HistoryResult | null>(null)
+const selectedHistoryIdAtom = atom<string | null>(null)
+const loadingAtom = atom<boolean>(true)
+const busyActionAtom = atom<string | null>(null)
+const feedbackAtom = atom<FeedbackState>(null)
+
+function formatStatusBadge(snapshot: A2OrcaSnapshot): { label: string; tone: Tone } {
+  if (!snapshot.installed) return { label: '未安装', tone: 'warning' }
+  if (!snapshot.cliSupported) return { label: '需升级', tone: 'warning' }
+  if (!snapshot.helperRunning) return { label: '未启动', tone: 'neutral' }
+  if (snapshot.accessibilityTrusted && snapshot.screenCaptureGranted) {
+    return { label: '运行中', tone: 'success' }
+  }
+  return { label: '待授权', tone: 'warning' }
+}
+
+function formatEntryStatus(status: HistoryEntryItem['status']): { label: string; icon: IconName; tone: Tone } {
+  switch (status) {
+    case 'sent':
+      return { label: '已送达', icon: 'check', tone: 'success' }
+    case 'failed':
+      return { label: '失败', icon: 'error', tone: 'danger' }
+    case 'pending':
+      return { label: '待发', icon: 'activity', tone: 'warning' }
+    default:
+      return { label: '未知', icon: 'info', tone: 'neutral' }
+  }
+}
+
+function formatShortTime(iso: string): string {
+  if (!iso) return '—'
+  return iso.replace('T', ' ').replace(/\.\d+Z$/, 'Z').slice(0, 19)
+}
+
+function clipForDisplay(text: string, maxChars = 4000): string {
+  if (!text) return '（无正文）'
+  if (text.length <= maxChars) return text
+  return `${text.slice(0, maxChars)}\n…（内容较长已截断）`
+}
+
+async function refreshSnapshot(signal?: AbortSignal): Promise<void> {
+  try {
+    const snap = await plugin.request('a2orca.getSnapshot', { refresh: true }, { signal })
+    if (signal?.aborted) return
+    set(snapshotAtom, snap)
+  } catch (err) {
+    if (signal?.aborted) return
+    set(feedbackAtom, { tone: 'danger', text: `获取状态失败：${(err as Error).message}` })
+  }
+}
+
+async function refreshHistory(signal?: AbortSignal): Promise<void> {
+  try {
+    const history = await plugin.request('a2orca.listHistory', { limit: 50 }, { signal })
+    if (signal?.aborted) return
+    set(historyAtom, history)
+  } catch (err) {
+    if (signal?.aborted) return
+    set(feedbackAtom, { tone: 'danger', text: `读取历史台账失败：${(err as Error).message}` })
+  }
+}
+
+async function refreshAll(signal?: AbortSignal): Promise<void> {
+  set(busyActionAtom, 'refresh')
+  try {
+    await Promise.all([refreshSnapshot(signal), refreshHistory(signal)])
+  } finally {
+    if (!signal?.aborted) {
+      set(loadingAtom, false)
+      set(busyActionAtom, null)
+    }
+  }
+}
+
+async function runAction(
+  tag: string,
+  fn: () => Promise<{ ok: boolean; message: string; snapshot?: A2OrcaSnapshot }>
+): Promise<void> {
+  set(busyActionAtom, tag)
+  set(feedbackAtom, null)
+  try {
+    const res = await fn()
+    if (res.snapshot) set(snapshotAtom, res.snapshot)
+    set(feedbackAtom, { tone: res.ok ? 'success' : 'danger', text: res.message })
+  } catch (err) {
+    set(feedbackAtom, { tone: 'danger', text: (err as Error).message || '操作失败' })
+  } finally {
+    set(busyActionAtom, null)
+  }
+}
+
+async function onStartHelper(): Promise<void> {
+  await runAction('start', () => plugin.request('a2orca.startHelper'))
+}
+
+async function onRestartHelper(): Promise<void> {
+  await runAction('restart', () => plugin.request('a2orca.restartHelper'))
+}
+
+async function onStopHelper(): Promise<void> {
+  await runAction('stop', () => plugin.request('a2orca.stopHelper'))
+}
+
+async function onTrigger(kind: TriggerKind): Promise<void> {
+  await runAction(`trigger:${kind}`, () => plugin.request('a2orca.triggerHelper', { kind }))
+}
+
+async function onOpenPrivacy(kind: PrivacyKind): Promise<void> {
+  await runAction(`privacy:${kind}`, () => plugin.request('a2orca.openPrivacy', { kind }))
+}
+
+async function onTargetBotChange(bot: string): Promise<void> {
+  if (!bot || bot === '__none__') return
+  await runAction('targetBot', () => plugin.request('a2orca.setTargetBot', { bot }))
+}
+
+async function onPrefChange(key: HelperPrefKey, value: boolean): Promise<void> {
+  await runAction(`pref:${key}`, () => plugin.request('a2orca.setPref', { key, value }))
+}
+
+async function onRetryHistory(id?: string): Promise<void> {
+  set(busyActionAtom, id ? `retry:${id}` : 'retry:all')
+  set(feedbackAtom, null)
+  try {
+    const res = await plugin.request('a2orca.retryHistory', id ? { id } : {})
+    set(historyAtom, res.history)
+    set(feedbackAtom, { tone: res.ok ? 'success' : 'danger', text: res.message })
+  } catch (err) {
+    set(feedbackAtom, { tone: 'danger', text: `重发失败：${(err as Error).message}` })
+  } finally {
+    set(busyActionAtom, null)
+  }
+}
+
+export function setup(ctx: PanelContext): void {
+  ctx.subscriptions.push(
+    plugin.on('a2orca.snapshot', (nextSnapshot) => {
+      set(snapshotAtom, nextSnapshot)
+    }),
+    plugin.on('a2orca.historyChanged', (nextHistory) => {
+      set(historyAtom, nextHistory)
+    })
+  )
+  void refreshAll(ctx.signal)
+}
+
+export default function A2OrcaControlPanel() {
+  const snapshot = read(snapshotAtom)
+  const history = read(historyAtom)
+  const selectedId = read(selectedHistoryIdAtom)
+  const loading = read(loadingAtom)
+  const busy = read(busyActionAtom) !== null
+  const feedback = read(feedbackAtom)
+
+  if (loading && !snapshot) {
+    return (
+      <Stack gap="md">
+        <Row justify="between" align="center">
+          <Heading level={2}>A2Orca</Heading>
+          <Badge tone="neutral">加载中</Badge>
+        </Row>
+        <Spinner label="正在读取 A2Orca 状态与历史台账" />
+      </Stack>
+    )
+  }
+
+  const snap: A2OrcaSnapshot = snapshot ?? {
+    installed: false,
+    cliSupported: false,
+    appPath: '/Applications/A2Orca.app',
+    version: null,
+    bundleIdentifier: 'com.onorca.entry',
+    helperRunning: false,
+    helperPids: [],
+    accessibilityTrusted: false,
+    screenCaptureGranted: false,
+    settings: {
+      defaultNewChat: true,
+      autoAppShot: true,
+      showInDock: false,
+      launchAtLogin: false,
+      targetBot: null
+    },
+    bots: [],
+    targetBot: null,
+    checkedAt: 0,
+    error: null
+  }
+
+  const badge = formatStatusBadge(snap)
+  const canControlHelper = snap.installed && snap.cliSupported
+  const canTrigger = canControlHelper && snap.helperRunning
+
+  const botOptions =
+    snap.bots.length > 0
+      ? snap.bots.map((name) => ({ value: name, label: name }))
+      : [{ value: '__none__', label: '未找到 Bot', disabled: true }]
+  const selectedBot =
+    snap.targetBot && snap.bots.includes(snap.targetBot)
+      ? snap.targetBot
+      : (snap.bots[0] ?? '__none__')
+
+  const entries = history?.entries ?? []
+  const stats = history?.stats ?? { total: 0, sent: 0, failed: 0, pending: 0 }
+  const visibleEntries = entries.slice(0, 20)
+  const activeEntry: HistoryEntryItem | null =
+    (selectedId ? entries.find((item) => item.id === selectedId) : null) ?? visibleEntries[0] ?? null
+
+  const pidLabel = snap.helperPids.length > 0 ? `PID ${snap.helperPids.join(', ')}` : '未运行'
+  const versionLabel = snap.version ? `v${snap.version}` : '未安装'
+  const statsText =
+    stats.total === 0
+      ? '暂无记录'
+      : stats.pending > 0
+        ? `共 ${stats.total} 条 · 已送达 ${stats.sent} · 失败 ${stats.failed} · 待发 ${stats.pending}`
+        : `共 ${stats.total} 条 · 已送达 ${stats.sent} · 失败 ${stats.failed}`
+
+  return (
+    <Stack gap="md">
+      <Row justify="between" align="center">
+        <Row gap="xs" align="center">
+          <Heading level={2}>A2Orca</Heading>
+          <Badge tone={badge.tone}>{badge.label}</Badge>
+        </Row>
+        <IconButton
+          icon="refresh"
+          label="刷新全部状态"
+          variant="ghost"
+          size="sm"
+          disabled={busy}
+          onPress={() => void refreshAll()}
+        />
+      </Row>
+
+      {feedback ? (
+        <Callout tone={feedback.tone} title={feedback.tone === 'danger' ? '操作提示' : '已完成'}>
+          <Text size="xs">{feedback.text}</Text>
+        </Callout>
+      ) : null}
+
+      {!snap.installed ? (
+        <Callout tone="warning" title="未检测到 A2Orca.app" icon="warning">
+          <Text size="xs">
+            请先在仓库目录运行 ./app/install.sh 将 A2Orca 安装至 {snap.appPath}，安装完成后点击右上角刷新。
+          </Text>
+        </Callout>
+      ) : null}
+
+      {snap.installed && snap.error ? (
+        <Callout tone="warning" title="Helper 状态异常" icon="warning">
+          <Text size="xs">{snap.error}</Text>
+        </Callout>
+      ) : null}
+
+      <Card
+        title="状态与快捷控制"
+        description={`${versionLabel} · ${pidLabel} · 主操作：双击 ⌥ 派活`}
+      >
+        <Stack gap="sm">
+          <Text size="xs" muted>
+            {snap.settings.autoAppShot
+              ? '双击 ⌥ 默认附带前台窗口截图（AppShot）并并行附带选中文字重点强调。'
+              : '双击 ⌥ 当前为经典模式：有选字发文字，无选字自动进入框选截图。'}
+          </Text>
+          <Row gap="xs" wrap>
+            {snap.helperRunning ? (
+              <Button
+                size="sm"
+                variant="outline"
+                icon="refresh"
+                disabled={!snap.installed || busy}
+                onPress={onRestartHelper}
+              >
+                重启
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                tone="accent"
+                icon="play"
+                disabled={!snap.installed || busy}
+                onPress={onStartHelper}
+              >
+                启动 Helper
+              </Button>
+            )}
+            <Button
+              size="sm"
+              variant="outline"
+              tone="danger"
+              icon="stop"
+              disabled={!snap.helperRunning || busy}
+              onPress={onStopHelper}
+            >
+              停止
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!canTrigger || busy}
+              onPress={() => void onTrigger('shot')}
+            >
+              框选截图
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!canTrigger || busy}
+              onPress={() => void onTrigger('compose')}
+            >
+              试着派活
+            </Button>
+          </Row>
+        </Stack>
+      </Card>
+
+      <Card title="系统权限" description="辅助功能决定全局双击 ⌥，屏幕录制决定 AppShot 与框选截图">
+        <Stack gap="sm">
+          <Row justify="between" align="center" gap="xs">
+            <Row gap="xs" align="center">
+              <Text size="sm" weight="medium">
+                辅助功能
+              </Text>
+              <Badge tone={snap.accessibilityTrusted ? 'success' : 'warning'}>
+                {snap.accessibilityTrusted ? '已授权' : '未授权'}
+              </Badge>
+            </Row>
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={!canControlHelper || busy}
+              onPress={() => void onOpenPrivacy('accessibility')}
+            >
+              {snap.accessibilityTrusted ? '打开设置' : '去授权'}
+            </Button>
+          </Row>
+
+          <Row justify="between" align="center" gap="xs">
+            <Row gap="xs" align="center">
+              <Text size="sm" weight="medium">
+                屏幕录制
+              </Text>
+              <Badge tone={snap.screenCaptureGranted ? 'success' : 'warning'}>
+                {snap.screenCaptureGranted ? '已授权' : '未授权'}
+              </Badge>
+            </Row>
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={!canControlHelper || busy}
+              onPress={() => void onOpenPrivacy('screen')}
+            >
+              {snap.screenCaptureGranted ? '打开设置' : '去授权'}
+            </Button>
+          </Row>
+
+          <Text size="xs" muted>
+            辅助功能授权后自动生效；屏幕录制首次授权后请点上方「重启」使 Helper 生效。
+          </Text>
+        </Stack>
+      </Card>
+
+      <Card title="常规设置" description="修改实时同步至后台 Helper，无需重启">
+        <Stack gap="sm">
+          <Select
+            label="默认目标 Bot"
+            value={selectedBot}
+            options={botOptions}
+            disabled={snap.bots.length === 0 || busy}
+            onChange={(value) => void onTargetBotChange(value)}
+          />
+          <Select
+            label="默认 Enter 投递方式"
+            value={snap.settings.defaultNewChat ? 'new' : 'entry'}
+            options={[
+              { value: 'new', label: '新建独立会话' },
+              { value: 'entry', label: '复用固定入口会话' }
+            ]}
+            disabled={!canControlHelper || busy}
+            onChange={(value) => void onPrefChange('defaultNewChat', value === 'new')}
+          />
+          <Switch
+            label="默认附带窗口截图（AppShot）"
+            checked={snap.settings.autoAppShot}
+            disabled={!canControlHelper || busy}
+            onChange={(checked) => void onPrefChange('autoAppShot', checked)}
+          />
+          <Switch
+            label="开机自动启动"
+            checked={snap.settings.launchAtLogin}
+            disabled={!canControlHelper || busy}
+            onChange={(checked) => void onPrefChange('launchAtLogin', checked)}
+          />
+          <Switch
+            label="在 Dock 显示图标"
+            checked={snap.settings.showInDock}
+            disabled={!canControlHelper || busy}
+            onChange={(checked) => void onPrefChange('showInDock', checked)}
+          />
+        </Stack>
+      </Card>
+
+      <Card title="历史运行台账" description={statsText}>
+        <Stack gap="sm">
+          <Row gap="xs" wrap>
+            <Button
+              size="xs"
+              variant="outline"
+              icon="refresh"
+              disabled={busy}
+              onPress={() => void refreshHistory()}
+            >
+              刷新
+            </Button>
+            <Button
+              size="xs"
+              tone="accent"
+              disabled={stats.failed === 0 || busy}
+              onPress={() => void onRetryHistory()}
+            >
+              重发全部失败
+            </Button>
+          </Row>
+
+          {visibleEntries.length === 0 ? (
+            <EmptyState
+              title="暂无发送记录"
+              description="通过双击 ⌥ 或快捷派活发送任务后，历史台账会展示在这里。"
+              icon="file-text"
+            />
+          ) : (
+            <Stack gap="sm">
+              <List label="最近发送记录">
+                {visibleEntries.map((entry) => {
+                  const st = formatEntryStatus(entry.status)
+                  const modeLabel = entry.chatMode === 'new' ? '新建会话' : '固定入口'
+                  return (
+                    <ListItem
+                      key={entry.id}
+                      title={entry.summary}
+                      description={`${st.label} · ${entry.bot}（${modeLabel}）· ${formatShortTime(entry.createdAt)}`}
+                      icon={st.icon}
+                      current={activeEntry?.id === entry.id}
+                      onPress={() => set(selectedHistoryIdAtom, entry.id)}
+                    />
+                  )
+                })}
+              </List>
+
+              {activeEntry ? (
+                <Stack gap="xs">
+                  <Separator />
+                  <Row justify="between" align="center" gap="xs">
+                    <Heading level={3}>记录详情</Heading>
+                    {activeEntry.status === 'failed' ? (
+                      <Button
+                        size="xs"
+                        tone="accent"
+                        disabled={busy}
+                        onPress={() => void onRetryHistory(activeEntry.id)}
+                      >
+                        重发此条
+                      </Button>
+                    ) : null}
+                  </Row>
+                  <KeyValue
+                    label="记录元信息"
+                    items={[
+                      { label: '记录 ID', value: activeEntry.id, code: true },
+                      {
+                        label: '状态',
+                        value: formatEntryStatus(activeEntry.status).label,
+                        tone: formatEntryStatus(activeEntry.status).tone
+                      },
+                      {
+                        label: '目标与模式',
+                        value: `${activeEntry.bot} · ${activeEntry.chatMode === 'new' ? '新建会话' : '固定入口'}`
+                      },
+                      { label: '来源', value: activeEntry.source || '—' },
+                      { label: '时间', value: formatShortTime(activeEntry.createdAt) },
+                      { label: '尝试次数', value: activeEntry.attempts }
+                    ]}
+                  />
+                  {activeEntry.error ? (
+                    <Callout tone="danger" title="失败原因" icon="error">
+                      <Text size="xs">{activeEntry.error}</Text>
+                    </Callout>
+                  ) : null}
+                  <Code block>{clipForDisplay(activeEntry.body)}</Code>
+                </Stack>
+              ) : null}
+            </Stack>
+          )}
+        </Stack>
+      </Card>
+    </Stack>
+  )
+}
