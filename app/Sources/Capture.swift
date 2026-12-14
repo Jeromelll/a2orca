@@ -19,10 +19,8 @@ final class SelectionOverlayController {
         }
 
         // 遮罩要盖住全屏 App，鼠标事件也要稳稳落到我们身上，所以这一次主动
-        // 激活本 App（accessory 应用不切空桌面）；结束后调用方负责把焦点还给来源 App。
-        if NSApp.activationPolicy() != .prohibited {
-            NSApp.activate(ignoringOtherApps: true)
-        }
+        // 激活本 App；结束后调用方负责把焦点还给来源 App。
+        AppActivation.activateCurrentApp()
 
         for screen in screens {
             let panel = OverlayPanel(
@@ -222,8 +220,13 @@ enum Screenshot {
     }
 
     /// 用 `screencapture -x -R` 抓 AppKit 全局选区。返回临时 PNG 路径。
-    /// 会同步等 `screencapture`（最多 5 秒），**不要在主线程调**。
-    static func capture(appKitRect: CGRect) -> URL? {
+    /// 会同步等 `screencapture`（默认最多 5 秒），**不要在主线程调**。
+    static func capture(
+        appKitRect: CGRect,
+        timeout: TimeInterval = 5.0,
+        cancellation: ReadCancellationToken? = nil
+    ) -> URL? {
+        if cancellation?.isCancelled == true { return nil }
         let screens = NSScreen.screens
         let mainTop = ScreenGeometry.mainScreenTop(screens: screens.map { $0.frame })
         let screenFrame = ScreenGeometry.screenContaining(point: CGPoint(x: appKitRect.midX, y: appKitRect.midY), in: screens)?.frame
@@ -234,14 +237,43 @@ enum Screenshot {
             mainTop: mainTop
         ) else { return nil }
 
+        return runScreenCapture(
+            prefix: "shot",
+            arguments: ["-x", "-R", region],
+            timeout: timeout,
+            cancellation: cancellation
+        )
+    }
+
+    /// 用 `screencapture -x -o -l <windowID>` 静默截取指定窗口（去多余阴影）。
+    /// **不要在主线程调**。
+    static func captureWindow(
+        windowID: CGWindowID,
+        timeout: TimeInterval = 3.0,
+        cancellation: ReadCancellationToken? = nil
+    ) -> URL? {
+        if cancellation?.isCancelled == true { return nil }
+        return runScreenCapture(
+            prefix: "appshot",
+            arguments: ["-x", "-o", "-l", "\(windowID)"],
+            timeout: timeout,
+            cancellation: cancellation
+        )
+    }
+
+    private static func runScreenCapture(
+        prefix: String,
+        arguments: [String],
+        timeout: TimeInterval,
+        cancellation: ReadCancellationToken?
+    ) -> URL? {
         let output = temporaryDirectory()
-            .appendingPathComponent("shot-\(Int(Date().timeIntervalSince1970))-\(UInt32.random(in: 1000...9999)).png")
+            .appendingPathComponent("\(prefix)-\(Int(Date().timeIntervalSince1970))-\(UInt32.random(in: 1000...9999)).png")
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-        process.arguments = ["-x", "-R", region, output.path]
-        let errorPipe = Pipe()
-        process.standardError = errorPipe
+        process.arguments = arguments + [output.path]
+        process.standardError = Pipe()
         process.standardOutput = Pipe()
 
         do {
@@ -249,22 +281,42 @@ enum Screenshot {
         } catch {
             return nil
         }
-        var waited = 0
-        while process.isRunning && waited < 100 {
-            usleep(50_000)
-            waited += 1
+
+        let deadline = Date().addingTimeInterval(max(0.2, timeout))
+        while process.isRunning && Date() < deadline {
+            if cancellation?.isCancelled == true {
+                terminateProcess(process)
+                try? FileManager.default.removeItem(at: output)
+                return nil
+            }
+            usleep(30_000)
         }
         if process.isRunning {
-            process.terminate()
-            usleep(200_000)
-            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+            terminateProcess(process)
+            try? FileManager.default.removeItem(at: output)
             return nil
         }
         process.waitUntilExit()
-        guard process.terminationStatus == 0 else { return nil }
+        if cancellation?.isCancelled == true {
+            try? FileManager.default.removeItem(at: output)
+            return nil
+        }
+        guard process.terminationStatus == 0 else {
+            try? FileManager.default.removeItem(at: output)
+            return nil
+        }
         let size = (try? output.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
-        guard size > 0, NSImage(contentsOf: output) != nil else { return nil }
+        guard size > 0, NSImage(contentsOf: output) != nil else {
+            try? FileManager.default.removeItem(at: output)
+            return nil
+        }
         return output
+    }
+
+    private static func terminateProcess(_ process: Process) {
+        process.terminate()
+        usleep(150_000)
+        if process.isRunning { kill(process.processIdentifier, SIGKILL) }
     }
 
     /// 清掉自己留下的临时图（发送成功、取消、启动时清理一天前的）。

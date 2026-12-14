@@ -18,7 +18,7 @@ const { findOrca, runOrcaJson } = require("./lib/orca");
 const USAGE = [
   "用法：",
   "  a2orca send [--bot <名>] [--instruction <文本>] [--text <文本>|--text-file <路径|->]",
-  "              [--file <路径>]... [--source-app <名>] [--url <url>] [--title <标题>]",
+  "              [--image <路径>]... [--file <路径>]... [--source-app <名>] [--url <url>] [--title <标题>]",
   "              [--new-chat] [--from <handle>] [--dry-run] [-- 原样正文]",
   "  a2orca target [<名>]     查看 / 切换目标 bot",
   "  a2orca queue             查看发送队列（outbox）",
@@ -42,6 +42,7 @@ const SEND_FLAGS = {
   "--instruction": "instruction",
   "--text": "text",
   "--text-file": "textFile",
+  "--image": "image",
   "--file": "file",
   "--source-app": "sourceApp",
   "--url": "url",
@@ -52,7 +53,7 @@ const SEND_FLAGS = {
 // 只有 SEND_FLAGS 里的旗标才当旗标：旗标后面的值不论是否以 -- 开头都照收
 // （--总结、---divider、--notes.txt 都是正常内容）。`--` 之后一律当原样正文。
 function parseSendArgs(argv) {
-  const out = { files: [], dryRun: false, newChat: false };
+  const out = { files: [], images: [], dryRun: false, newChat: false };
   const operands = [];
   let raw = false;
   for (let i = 0; i < argv.length; i += 1) {
@@ -83,6 +84,7 @@ function parseSendArgs(argv) {
       }
       i += 1;
       if (key === "file") out.files.push(String(value));
+      else if (key === "image") out.images.push(String(value));
       else out[key] = String(value);
       continue;
     }
@@ -147,8 +149,9 @@ function cmdSend(argv, env) {
   // `--` 之后（或旗标集合外的参数）一律当原样正文，接在已读到的正文后面。
   if (opts.operands) text = text ? `${text}\n${opts.operands}` : opts.operands;
 
+  const images = opts.images.map(absoluteFile);
   const files = opts.files.map(absoluteFile);
-  if (!String(text).trim() && files.length === 0) {
+  if (!String(text).trim() && files.length === 0 && images.length === 0) {
     process.stderr.write("没有可发的内容\n");
     return 3;
   }
@@ -161,6 +164,7 @@ function cmdSend(argv, env) {
     url: opts.url,
     sourceApp: opts.sourceApp,
     text,
+    images,
     files,
     instruction: opts.instruction,
     defaultInstruction: config.defaultInstruction,
@@ -172,9 +176,10 @@ function cmdSend(argv, env) {
           title: opts.title,
           sourceApp: opts.sourceApp,
           text,
+          images,
           files,
         })
-      : buildSubject({ title: opts.title, text, files });
+      : buildSubject({ title: opts.title, text, images, files });
 
   if (opts.dryRun) {
     const resolved = resolveChat({ config, bot, mode });

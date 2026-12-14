@@ -35,25 +35,34 @@ enum TransientOverlayPolicy {
 }
 
 /// 追踪最近激活的非本 App 外部前台应用，供控制台点击「试着派活 / 框选截图」关闭后归还焦点。
+/// 自动过滤已退出（`isTerminated`）的应用，避免把焦点归还给失效句柄。
 struct ExternalAppTracker<App> {
     private(set) var lastExternalApp: App?
     private let isSelf: (App) -> Bool
+    private let isTerminated: (App) -> Bool
 
-    init(isSelf: @escaping (App) -> Bool) {
+    init(
+        isSelf: @escaping (App) -> Bool,
+        isTerminated: @escaping (App) -> Bool = { _ in false }
+    ) {
         self.isSelf = isSelf
+        self.isTerminated = isTerminated
     }
 
     mutating func recordActivated(_ app: App?) {
-        guard let app, !isSelf(app) else { return }
+        guard let app, !isSelf(app), !isTerminated(app) else { return }
         lastExternalApp = app
     }
 
-    /// 前台已是外部 App 时直接用它；前台是本 App 自身时回退到最近记录的外部 App。
+    /// 前台已是活跃的外部 App 时直接用它；前台是本 App 自身时回退到最近记录且仍存活的外部 App。
     func resolveTargetApp(frontmost: App?) -> App? {
-        if let frontmost, !isSelf(frontmost) {
+        if let frontmost, !isSelf(frontmost), !isTerminated(frontmost) {
             return frontmost
         }
-        return lastExternalApp
+        if let lastExternalApp, !isTerminated(lastExternalApp) {
+            return lastExternalApp
+        }
+        return nil
     }
 }
 
@@ -91,6 +100,21 @@ enum Settings {
         }
         set {
             storage.set(newValue, forKey: "showInDock")
+        }
+    }
+
+    /// 双击 ⌥ 时是否默认自动附带当前前台窗口截图（AppShot，默认 true）。
+    /// 开启后每次双击 ⌥ 自动附带窗口截图 + 可选选中文字（重点强调）；
+    /// 关闭后回退到「有选字发文字、无选字进手动框选截图」。
+    static var autoAppShot: Bool {
+        get {
+            if let existing = storage.object(forKey: "autoAppShot") as? Bool {
+                return existing
+            }
+            return true
+        }
+        set {
+            storage.set(newValue, forKey: "autoAppShot")
         }
     }
 

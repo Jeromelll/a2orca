@@ -685,7 +685,7 @@ do {
         isScreenCaptureGranted: { false },
         promptAccessibility: { promptCount += 1 },
         readSelection: { _, _, _ in fatalError("未授权时不该读选区") },
-        openPanel: { _, _, _ in openedPanels += 1 },
+        openPanel: { _, _, _, _ in openedPanels += 1 },
         startScreenshot: { _ in startedShots += 1 },
         notify: { title, msg in notifications.append((title, msg)) }
     )
@@ -696,7 +696,7 @@ do {
     check("未授辅助功能+无录屏双击 ⌥：isReading 保持 false", !coordinator.isReading)
 }
 
-// 2.1b 未授辅助功能但已授录屏：直接进入框选截图并轻量提示补授辅助功能
+// 2.1b 未授辅助功能但已授录屏（autoAppShot=false）：直接进入框选截图并轻量提示补授辅助功能
 do {
     var openedPanels = 0
     var shotNotices: [String?] = []
@@ -704,18 +704,19 @@ do {
         isBlocked: { false },
         isAccessibilityTrusted: { false },
         isScreenCaptureGranted: { true },
+        isAutoAppShotEnabled: { false },
         promptAccessibility: { },
         readSelection: { _, _, _ in fatalError("未授辅助功能时不该读选区") },
-        openPanel: { _, _, _ in openedPanels += 1 },
+        openPanel: { _, _, _, _ in openedPanels += 1 },
         startScreenshot: { notice in shotNotices.append(notice) },
         notify: { _, _ in }
     )
     coordinator.trigger(source: .doubleTapOption, isFrontmostSelf: false)
-    check("未授辅助功能但有录屏双击 ⌥：不弹空面板，直接切入框选截图并带提示",
+    check("未授辅助功能但有录屏双击 ⌥（autoAppShot=false）：不弹空面板，直接切入框选截图并带提示",
           openedPanels == 0 && shotNotices.count == 1 && (shotNotices[0]?.contains("辅助功能") == true))
 }
 
-// 2.2 已授辅助功能 + 有录屏 + 读到空/全空白/nil：一键切入框选截图，绝不弹空面板
+// 2.2 已授辅助功能 + 有录屏 + autoAppShot=false + 读到空/全空白/nil：一键切入框选截图，绝不弹空面板
 for (label, sample) in [("nil", Optional<String>.none), ("空串", ""), ("全空白换行", "   \n\t  ")] {
     var openedPanels = 0
     var startedShots = 0
@@ -724,9 +725,10 @@ for (label, sample) in [("nil", Optional<String>.none), ("空串", ""), ("全空
         isBlocked: { false },
         isAccessibilityTrusted: { true },
         isScreenCaptureGranted: { true },
+        isAutoAppShotEnabled: { false },
         promptAccessibility: { },
         readSelection: { _, _, _ in sample },
-        openPanel: { _, _, _ in openedPanels += 1 },
+        openPanel: { _, _, _, _ in openedPanels += 1 },
         startScreenshot: { _ in startedShots += 1 },
         notify: { _, _ in notifications += 1 },
         readQueue: .global(qos: .userInitiated),
@@ -737,7 +739,7 @@ for (label, sample) in [("nil", Optional<String>.none), ("空串", ""), ("全空
     while coordinator.isReading && Date() < deadline {
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
     }
-    check("双击 ⌥ 读到 \(label)（已授录屏）：自动进入框选截图、绝不弹空面板",
+    check("双击 ⌥ 读到 \(label)（已授录屏、autoAppShot=false）：自动进入框选截图、绝不弹空面板",
           openedPanels == 0 && startedShots == 1 && notifications == 0 && !coordinator.isReading)
 }
 
@@ -750,9 +752,10 @@ do {
         isBlocked: { false },
         isAccessibilityTrusted: { true },
         isScreenCaptureGranted: { false },
+        isAutoAppShotEnabled: { false },
         promptAccessibility: { },
         readSelection: { _, _, _ in nil },
-        openPanel: { _, _, _ in openedPanels += 1 },
+        openPanel: { _, _, _, _ in openedPanels += 1 },
         startScreenshot: { _ in startedShots += 1 },
         notify: { title, msg in notifications.append((title, msg)) },
         readQueue: .global(qos: .userInitiated),
@@ -778,9 +781,10 @@ do {
         isBlocked: { false },
         isAccessibilityTrusted: { true },
         isScreenCaptureGranted: { true },
+        isAutoAppShotEnabled: { false },
         promptAccessibility: { },
         readSelection: { _, _, _ in "  let x = 1\n  let y = 2" },
-        openPanel: { text, notice, shouldRestore in
+        openPanel: { text, _, notice, shouldRestore in
             openedText = text
             openedNotice = notice
             openedRestore = shouldRestore
@@ -798,7 +802,7 @@ do {
     check("双击 ⌥ 抓到有效文字：reading 复位为 false", !coordinator.isReading)
 }
 
-// 2.4 手动入口（引导窗口「试着派活」/ 菜单）：未授权或空选区允许打开手输面板
+// 2.4 手动入口（控制台「试着派活」/ 菜单）：未授权或空选区允许打开手输面板
 do {
     var openedText: String?
     var openedNotice: String?
@@ -808,7 +812,7 @@ do {
         isScreenCaptureGranted: { false },
         promptAccessibility: { },
         readSelection: { _, _, _ in nil },
-        openPanel: { text, notice, _ in openedText = text; openedNotice = notice },
+        openPanel: { text, _, notice, _ in openedText = text; openedNotice = notice },
         startScreenshot: { _ in },
         notify: { _, _ in }
     )
@@ -826,11 +830,11 @@ do {
         isScreenCaptureGranted: { true },
         promptAccessibility: { },
         readSelection: { _, _, _ in readCalled = true; return "" },
-        openPanel: { text, notice, _ in openedText = text; openedNotice = notice },
+        openPanel: { text, _, notice, _ in openedText = text; openedNotice = notice },
         startScreenshot: { _ in },
         notify: { _, _ in }
     )
-    // 当从引导窗口点击「试着派活」时前台是本 App 自己，不应在自己身上模拟 ⌘C
+    // 当从控制台点击「试着派活」时前台是本 App 自己，不应在自己身上模拟 ⌘C
     coordinator.trigger(source: .manual, isFrontmostSelf: true)
     check("手动入口（前台为本 App）：跳过跨进程读选区直接开手输面板", !readCalled && openedText == "" && openedNotice != nil)
 }
@@ -879,7 +883,7 @@ do {
             }
             return "恢复后的新选区"
         },
-        openPanel: { text, _, _ in openedTexts.append(text) },
+        openPanel: { text, _, _, _ in openedTexts.append(text) },
         startScreenshot: { _ in },
         notify: { title, msg in notifications.append((title, msg)) },
         readQueue: DispatchQueue(label: "com.onorca.a2orca.test.hang", attributes: .concurrent),
@@ -1785,6 +1789,261 @@ do {
           SingleInstancePolicy.decide(hasOtherRunningInstance: true, launchInBackground: true) == .exitSilently)
     check("单实例策略：已有实例且非 --background 时通知已有实例并退出",
           SingleInstancePolicy.decide(hasOtherRunningInstance: true, launchInBackground: false) == .notifyExistingAndExit)
+}
+
+print("")
+
+// =========================================================================
+// [6] A2Orca 2.3.0：WindowTargetSelector / AppShot 并行路由 / ComposePanel 截图+强调选字 / autoAppShot 设置
+// =========================================================================
+print("[6] 2.3.0 AppShot 窗口选择 / 并行分流 / 面板强调布局 / 快捷按钮 / 退出 App 过滤")
+
+// 6.1 WindowTargetSelector 纯单测
+do {
+    let windows: [WindowSnapshotInfo] = [
+        // 排在最前的其他 PID 窗口：应跳过
+        WindowSnapshotInfo(windowID: 10, ownerPID: 999, layer: 0, alpha: 1.0, bounds: CGRect(x: 0, y: 0, width: 1200, height: 800), title: "Other App", ownerName: "Other"),
+        // 目标 PID 的菜单栏/浮层（layer != 0）：应跳过
+        WindowSnapshotInfo(windowID: 11, ownerPID: 500, layer: 25, alpha: 1.0, bounds: CGRect(x: 0, y: 0, width: 400, height: 300), title: "StatusBar", ownerName: "Safari"),
+        // 目标 PID 的全透明窗口（alpha == 0）：应跳过
+        WindowSnapshotInfo(windowID: 12, ownerPID: 500, layer: 0, alpha: 0.0, bounds: CGRect(x: 0, y: 0, width: 900, height: 600), title: "Invisible", ownerName: "Safari"),
+        // 目标 PID 的极小工具窗（< 80x80）：应跳过
+        WindowSnapshotInfo(windowID: 13, ownerPID: 500, layer: 0, alpha: 1.0, bounds: CGRect(x: 0, y: 0, width: 40, height: 40), title: "Tiny", ownerName: "Safari"),
+        // 目标 PID 最顶层正常可见窗口：必须选中！
+        WindowSnapshotInfo(windowID: 14, ownerPID: 500, layer: 0, alpha: 1.0, bounds: CGRect(x: 100, y: 100, width: 1280, height: 800), title: "  Q3 财报.pdf  ", ownerName: "Preview"),
+        // 同 PID 的后排窗口：不应覆盖前排
+        WindowSnapshotInfo(windowID: 15, ownerPID: 500, layer: 0, alpha: 1.0, bounds: CGRect(x: 50, y: 50, width: 1000, height: 700), title: "Back Window", ownerName: "Preview"),
+    ]
+    let picked = WindowTargetSelector.pickFrontmostWindow(forPID: 500, from: windows)
+    check(
+        "WindowTargetSelector 按 z-order 选目标 PID 最顶层 layer-0 非透明非极小窗口",
+        picked?.windowID == 14 && picked?.title == "Q3 财报.pdf",
+        "picked=\(String(describing: picked))"
+    )
+    check(
+        "WindowTargetSelector 无符合条件窗口时返回 nil（触发屏幕回退）",
+        WindowTargetSelector.pickFrontmostWindow(forPID: 777, from: windows) == nil
+    )
+}
+
+// 6.2 TriggerController 2.3.0 路由与并行抓取单测
+do {
+    let fakeShotURL = v22TmpDir.appendingPathComponent("fake-appshot.png")
+    let sampleShot = AppShotResult(url: fakeShotURL, kind: .window(title: "产品需求"), windowTitle: "产品需求")
+
+    // autoAppShot=true 全部 4 种组合
+    let bothAction = TextTriggerPolicy.decideAfterCapture(
+        source: .doubleTapOption, text: "重点句子", appShot: sampleShot, autoAppShot: true, screenCaptureGranted: true
+    )
+    check("autoAppShot=true 有图+有字：面板同时带图和强调文字",
+          bothAction == .openPanel(text: "重点句子", screenshot: sampleShot, notice: nil))
+
+    let shotOnlyAction = TextTriggerPolicy.decideAfterCapture(
+        source: .doubleTapOption, text: "   ", appShot: sampleShot, autoAppShot: true, screenCaptureGranted: true
+    )
+    check("autoAppShot=true 有图+无字：直接开面板带图（不再跳框选遮罩）",
+          shotOnlyAction == .openPanel(text: "", screenshot: sampleShot, notice: nil))
+
+    let textOnlyNoPerm = TextTriggerPolicy.decideAfterCapture(
+        source: .doubleTapOption, text: "仅选字", appShot: nil, autoAppShot: true, screenCaptureGranted: false
+    )
+    if case .openPanel(let t, let s, let n) = textOnlyNoPerm {
+        check("autoAppShot=true 无图（无录屏）+有字：开面板带文字并给柔和录屏提示",
+              t == "仅选字" && s == nil && (n?.contains("屏幕录制") == true))
+    } else {
+        check("autoAppShot=true 无图（无录屏）+有字：开面板带文字并给柔和录屏提示", false, "\(textOnlyNoPerm)")
+    }
+
+    let neitherAction = TextTriggerPolicy.decideAfterCapture(
+        source: .doubleTapOption, text: nil, appShot: nil, autoAppShot: true, screenCaptureGranted: false
+    )
+    if case .notifyOnly = neitherAction {
+        check("autoAppShot=true 无图+无字：仅轻量通知，绝不弹空面板", true)
+    } else {
+        check("autoAppShot=true 无图+无字：仅轻量通知，绝不弹空面板", false, "\(neitherAction)")
+    }
+
+    // autoAppShot=false 保持旧分流
+    let legacyNoText = TextTriggerPolicy.decideAfterCapture(
+        source: .doubleTapOption, text: "", appShot: nil, autoAppShot: false, screenCaptureGranted: true
+    )
+    check("autoAppShot=false 无选字+有录屏：保持切入手动框选截图", legacyNoText == .startScreenshot(notice: nil))
+
+    // 端到端并行抓取验证：SelectionReader 与 AppShotCapturer 并行执行并合并到同一面板
+    var openedText: String?
+    var openedShot: AppShotResult?
+    let parallelCoordinator = TextTriggerCoordinator(
+        isBlocked: { false },
+        isAccessibilityTrusted: { true },
+        isScreenCaptureGranted: { true },
+        isAutoAppShotEnabled: { true },
+        promptAccessibility: { },
+        readSelection: { _, _, _ in
+            usleep(20_000)
+            return "并行的选中强调文本"
+        },
+        captureAppShot: { _, _ in
+            usleep(20_000)
+            return sampleShot
+        },
+        openPanel: { text, shot, _, _ in
+            openedText = text
+            openedShot = shot
+        },
+        startScreenshot: { _ in },
+        notify: { _, _ in },
+        readQueue: DispatchQueue(label: "com.onorca.a2orca.test.parallel", attributes: .concurrent),
+        mainQueue: .main
+    )
+    parallelCoordinator.trigger(source: .doubleTapOption, isFrontmostSelf: false, sourcePID: 500)
+    let pDeadline = Date().addingTimeInterval(1.0)
+    while openedShot == nil && Date() < pDeadline {
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+    }
+    check("并行协调器（autoAppShot=true）：同时拿到窗口截图与选中文字并打开面板",
+          openedText == "并行的选中强调文本" && openedShot == sampleShot && !parallelCoordinator.isReading)
+}
+
+// 6.3 ComposePanel 2.3.0 离屏测试（AppShot + 强调选字、纯 AppShot 隐藏选字框、「×」移除、「框选」保草稿、发送传 --image + --text）
+do {
+    // 写入一份合法 1x1 PNG 到临时目录供 NSImage 加载
+    let pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    let pngURL = v22TmpDir.appendingPathComponent("tiny-appshot.png")
+    if let pngData = Data(base64Encoded: pngBase64) {
+        try? pngData.write(to: pngURL)
+    }
+
+    let bots = [
+        BotInfo(name: "主", directory: v22TmpDir.appendingPathComponent("b1")),
+        BotInfo(name: "开发", directory: v22TmpDir.appendingPathComponent("b2")),
+    ]
+
+    // 场景 A：同时有 AppShot + 选中文字
+    var capturedReq: SendRequest?
+    var capturedDraft: ComposeDraftSnapshot?
+    let ctxBoth = ComposeContext(
+        sourceAppName: "Preview",
+        sourceAppIcon: nil,
+        text: "净利润同比增长 42%",
+        screenshot: pngURL,
+        screenshotKind: .window(title: "财报 PDF"),
+        windowTitle: "财报 PDF",
+        initialInstruction: "核对这项指标",
+        bots: bots,
+        initialBot: "开发",
+        notice: nil,
+        restoreApp: nil
+    )
+    let panelBoth = ComposePanelController(context: ctxBoth) { req, completion in
+        capturedReq = req
+        completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
+    }
+    panelBoth.onRequestRegionCapture = { draft in capturedDraft = draft }
+    panelBoth.prepareOffscreenForTesting()
+
+    check("ComposePanel 同时有图+有字：截图区与选字区同时可见",
+          panelBoth.testScreenshotSectionVisible && panelBoth.testContentSectionVisible)
+    check("ComposePanel 同时有图+有字：标注「窗口截图 · 财报 PDF」与「选中内容 · 重点强调」",
+          panelBoth.testScreenshotBadgeText == "窗口截图 · 财报 PDF"
+            && panelBoth.testContentCaptionText == "选中内容 · 重点强调",
+          "badge=\(panelBoth.testScreenshotBadgeText) caption=\(panelBoth.testContentCaptionText)")
+
+    // 点击「框选」按钮：回调保留指令草稿、选中文字与当前 Bot
+    panelBoth.testInstructionTextView.string = "保留这份草稿"
+    panelBoth.testRegionCaptureButton.performClick(nil)
+    check(
+        "ComposePanel 点击「框选」按钮回调保留指令草稿、选中文字、Bot 与原截图信息",
+        capturedDraft?.text == "净利润同比增长 42%"
+            && capturedDraft?.instruction == "保留这份草稿"
+            && capturedDraft?.selectedBot == "开发"
+            && capturedDraft?.oldScreenshot == pngURL
+    )
+
+    // 发送时同时传 --image、--title 与选中文字
+    panelBoth.testSendButton.performClick(nil)
+    let argvBoth = capturedReq.map { Bridge.arguments(for: $0) } ?? []
+    check(
+        "ComposePanel 发送同时传 images/title/text，argv 含 --image、--title 与 --text-file -",
+        capturedReq?.images == [pngURL.path]
+            && capturedReq?.title == "财报 PDF"
+            && capturedReq?.text == "净利润同比增长 42%"
+            && argvBoth.contains("--image")
+            && argvBoth.contains(pngURL.path)
+            && argvBoth.contains("--title")
+            && argvBoth.contains("财报 PDF"),
+        "argv=\(argvBoth)"
+    )
+
+    // 场景 B：仅有 AppShot 无选字 → 隐藏空选字框；点「×」移除截图后恢复可手输文本区
+    let pngURL2 = v22TmpDir.appendingPathComponent("tiny-appshot-2.png")
+    if let pngData = Data(base64Encoded: pngBase64) {
+        try? pngData.write(to: pngURL2)
+    }
+    let ctxShotOnly = ComposeContext(
+        sourceAppName: "Safari",
+        sourceAppIcon: nil,
+        text: "",
+        screenshot: pngURL2,
+        screenshotKind: .window(title: ""),
+        windowTitle: "",
+        bots: bots,
+        initialBot: "主",
+        notice: nil,
+        restoreApp: nil
+    )
+    let panelShotOnly = ComposePanelController(context: ctxShotOnly)
+    panelShotOnly.prepareOffscreenForTesting()
+    check("ComposePanel 仅有 AppShot 无选字：截图区可见且隐藏空选字框保持紧凑",
+          panelShotOnly.testScreenshotSectionVisible && !panelShotOnly.testContentSectionVisible)
+    check("ComposePanel 无窗口标题时截图徽标回退到 App 名（窗口截图 · Safari）",
+          panelShotOnly.testScreenshotBadgeText == "窗口截图 · Safari",
+          panelShotOnly.testScreenshotBadgeText)
+
+    panelShotOnly.testRemoveScreenshotButton.performClick(nil)
+    check("ComposePanel 点击「×」移除截图：隐藏截图区、清空截图 URL、恢复文本输入区并改回「选中文字」",
+          !panelShotOnly.testScreenshotSectionVisible
+            && panelShotOnly.testCurrentScreenshotURL == nil
+            && panelShotOnly.testContentSectionVisible
+            && panelShotOnly.testContentCaptionText == "选中文字")
+}
+
+// 6.4 Settings.autoAppShot 默认 true + Dashboard 开关 + ExternalAppTracker 过滤 isTerminated
+do {
+    testDefaults.removeObject(forKey: "autoAppShot")
+    check("Settings.autoAppShot 默认 true", Settings.autoAppShot == true)
+
+    let dashDir2 = v22TmpDir.appendingPathComponent("dash-230")
+    let dash230 = DashboardWindowController(
+        historyStore: HistoryStore(directory: dashDir2.appendingPathComponent("outbox")),
+        launchAgentManager: LaunchAgentManager(agentsDirectory: dashDir2.appendingPathComponent("LaunchAgents")),
+        configURL: dashDir2.appendingPathComponent("config.json"),
+        botsProvider: { [BotInfo(name: "主", directory: dashDir2)] },
+        accessibilityProvider: { true },
+        screenCaptureProvider: { true },
+        historyLoadQueue: nil
+    )
+    dash230.prepareOffscreenForTesting()
+    check("Dashboard 默认开启 autoAppShot 时顶部状态文案提及窗口截图",
+          dash230.testStatusBannerText.contains("窗口截图"),
+          dash230.testStatusBannerText)
+    dash230.testSetAutoAppShot(false)
+    check("Dashboard 关闭默认窗口截图写入 Settings.autoAppShot == false", Settings.autoAppShot == false)
+    dash230.testSetAutoAppShot(true)
+    check("Dashboard 开启默认窗口截图写入 Settings.autoAppShot == true", Settings.autoAppShot == true)
+
+    struct FakeApp: Equatable {
+        let name: String
+        var terminated: Bool
+    }
+    var terminatedSet: Set<String> = []
+    var termTracker = ExternalAppTracker<FakeApp>(
+        isSelf: { $0.name == "A2Orca" },
+        isTerminated: { $0.terminated || terminatedSet.contains($0.name) }
+    )
+    termTracker.recordActivated(FakeApp(name: "OldApp", terminated: false))
+    terminatedSet.insert("OldApp")
+    check("ExternalAppTracker 过滤已退出（isTerminated）的外部应用，不归还给失效句柄",
+          termTracker.resolveTargetApp(frontmost: FakeApp(name: "A2Orca", terminated: false)) == nil)
 }
 
 cleanupV22Tmp()

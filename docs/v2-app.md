@@ -1,16 +1,16 @@
-# v2：桌面常驻 App（A2Orca 2.2.0）
+# v2：桌面常驻 App（A2Orca 2.3.0）
 
 *最后更新：2026-12-14*
 
-v1 的四个入口（Chrome 划词、Automator 服务、终端、管道）继续照旧可用。v2 是同一套发送桥上的另一个入口：一个后台常驻、默认在 Dock 显示图标并保留菜单栏入口的原生 macOS App——选中文字或框选一块屏幕，双击 `⌥` → 在鼠标边弹出浮动面板（仅激活本面板、不把后台控制台大窗口拉到前景，关闭或发送后自动把焦点还给来源 App）→ Enter 派活。
+v1 的四个入口（Chrome 划词、Automator 服务、终端、管道）继续照旧可用。v2 是同一套发送桥上的另一个入口：一个后台常驻、默认在 Dock 显示图标并保留菜单栏入口的原生 macOS App——在任意 App 里双击 `⌥`，默认静默抓取当前前台窗口截图（AppShot），若同时选中了文字也会并行抓出并标为「选中内容（重点强调）」一并附带 → 在鼠标边弹出浮动面板（先隐藏后台控制台、不把大窗口拉到前景，关闭或发送后自动把焦点还给来源 App）→ Enter 派活。
 
 两者共用一个发送桥 `~/.local/bin/a2orca`，所以 outbox、入口会话、失败重试、bot 列表全部一致，不存在第二套发送逻辑。v2 也不装服务、不写 `~/Library/Services`、不改 Chrome 扩展。
 
 - Bundle ID：`com.onorca.entry`，显示名 `A2Orca`，Info.plist 保留 `LSUIElement=1`（确保静默启动不抢焦点），启动后按 `Settings.showInDock`（默认 `true`）动态切换 `NSApp.setActivationPolicy(.regular / .accessory)`，默认在 Dock 显示图标，也可在控制台里随时关掉
 - 自带图标：`app/make-icon.sh` 用一段内置的 CoreGraphics 画图代码出 1024 PNG，再 `sips` + `iconutil` 打包成 `.icns`，`build.sh` 自动调用（没有第三方依赖）
-- 唯一主操作：**双击 `⌥`（连按两下 Option）一键通吃**——有选字直接弹文字派活面板，没选字直接进框选截图（不再注册复杂的三四键默认组合热键）
+- 唯一主操作：**双击 `⌥`（连按两下 Option）**——默认自动附带当前前台窗口截图（AppShot），有选字一并附带作为重点强调（面板内提供「框选」一键换局部截图与「×」一键移除截图；控制台可关闭「默认附带窗口截图」回退到无选字手动框选模式）
 - 控制台主窗口（`DashboardWindowController`）：点 Dock 图标 / Spotlight / 菜单栏「打开控制台…」/ `A2Orca --show` 打开，统一承载顶部状态条 + 「状态与设置」/「历史记录」双标签页；点红叉或 `⌘W` 仅隐藏窗口，绝不退出后台进程
-- 源码：`app/Sources/*.swift`（AppKit + Carbon，无第三方依赖）
+- 源码：`app/Sources/*.swift`（AppKit + Carbon + CoreGraphics，无第三方依赖）
 
 ## 装
 
@@ -62,7 +62,7 @@ open app/.build/A2Orca.app            # 只想试一下；不要拖进 /Applicat
 /Applications/A2Orca.app/Contents/MacOS/A2Orca --self-check   # 0 通过 / 1 失败
 ```
 
-`--self-check` 会打印双击 `⌥` 检测器（含 `resetForBlocked`）、热键换算、发送/重发/切换默认 bot argv（含 `--from app:a2orca`、`--new-chat`、`retry [id]`、`target <bot>` 与 `ORCA_*` 前缀环境变量清理）、截图坐标与刘海屏裁剪、双击 `⌥` 一键通吃决策与 AX 三态、Esc 判定、动态 `defaultNewChat` 路由、HistoryStore 解析、单实例与外部前台应用追踪、状态项可见性、bot 数量（48 项，已移除过时的 Carbon F19 热键探针，全过退出 0）；它不弹窗、不申请权限、不发送任何东西。最后两项权限只打印原始值、标注「仅供参考」，**不计入通过率**——从终端或 CLI 跑时这两个值可能继承调用方的授权（比如终端本身已授权），并不代表 app 本体被授权。`verify.sh` 还会以 `.prohibited` 离屏方式编译并运行 `app/tests/offscreen-ui/main.swift`（覆盖控制台主窗口离屏构造/切页/设置联动/重发报错反馈/后台异步加载、HistoryStore 文件名先截断解析、BotCatalog 共享目录锁与坏 JSON 防覆盖保护、LaunchAgentManager 临时目录 plist 读写、ExternalAppTracker 焦点还原与单实例策略、双击 `⌥` 状态机含左右键重叠与 `resetForBlocked`、一键通吃分流、AX 三态严格判定与慢 App 剪贴板回退、面板 Esc 闭环、IME 组字保护、发送中防误关、标准编辑快捷键、Enter/⌘Enter/⇧Enter 动态路由、并发取消剪贴板与多屏坐标，全程零弹窗）。
+`--self-check` 会打印双击 `⌥` 检测器（含 `resetForBlocked`）、热键换算、发送/重发/切换默认 bot argv（含 `--from app:a2orca`、`--new-chat`、`--image`、`--title`、`retry [id]`、`target <bot>` 与 `ORCA_*` 前缀环境变量清理）、截图坐标与刘海屏裁剪、双击 `⌥` 2.3.0 AppShot 分流与 `WindowTargetSelector`、AX 三态、Esc 判定、动态 `defaultNewChat` 路由、HistoryStore 解析、单实例与外部前台应用追踪、状态项可见性、bot 数量（50 项，已移除过时的 Carbon F19 热键探针，全过退出 0）；它不弹窗、不申请权限、不发送任何东西。最后两项权限只打印原始值、标注「仅供参考」，**不计入通过率**——从终端或 CLI 跑时这两个值可能继承调用方的授权（比如终端本身已授权），并不代表 app 本体被授权。`verify.sh` 还会以 `.prohibited` 离屏方式编译并运行 `app/tests/offscreen-ui/main.swift`（覆盖 `WindowTargetSelector` 窗口筛选、2.3.0 并行 AppShot + 选字分流、面板截图/强调选字双展示与「框选」/「×」按钮、控制台主窗口离屏构造/切页/设置联动/重发报错反馈/后台异步加载、HistoryStore 文件名先截断解析、BotCatalog 共享目录锁与坏 JSON 防覆盖保护、LaunchAgentManager 临时目录 plist 读写、ExternalAppTracker 焦点还原（含过滤已退出应用）与单实例策略、双击 `⌥` 状态机含左右键重叠与 `resetForBlocked`、AX 三态严格判定与慢 App 剪贴板回退、面板 Esc 闭环、IME 组字保护、发送中防误关、标准编辑快捷键、Enter/⌘Enter/⇧Enter 动态路由、并发取消剪贴板与多屏坐标，全程零弹窗）。
 
 ## 控制台主窗口、Dock 显示与菜单栏入口
 
@@ -100,26 +100,31 @@ App 不会跑 `tccutil`、不会改系统库文件，只在首次引导或触发
 2. 打开 `A2Orca`
 3. 系统会要求「退出并重新打开」App —— 这是 macOS 对屏幕录制的固定要求，不是 App 的行为
 
-## 怎么用：双击 `⌥` 一键通吃
+## 怎么用：双击 `⌥` 默认附带 AppShot + 选中文字强调
 
 **唯一主操作：双击 `⌥`（连按两下左或右 Option 键）**
 
 - 判定阈值：两次完整「按下→松开」，每次按住 `≤ 0.35s`、两次间隔 `≤ 0.35s`，触发后进入 `0.50s` 冷却期防三击抖动。
 - 零误触发保护：过程中只要夹杂其他修饰键（`⌘` / `⌃` / `⇧` / `fn`，如 `⌥⌘O`、`⌥⇧S`）、任意普通按键（如 `⌥+←` 跳词、`⌥+e` 输入符号）或鼠标点击/拖拽（如 `⌥+拖拽`），状态机立即重置，绝不误触发；`CapsLock` 不影响双击。
 
-**自动分流**：
+**并行抓取与自动分流（默认 `autoAppShot = true`）**：
 
-1. **有选中文字 → 直接弹出文字派活面板**：
-   - 先做三态 AX 探测（0.4s 短超时）：读到有效文字（~10ms）立刻弹面板；仅当焦点元素明确为原生单一文本控件（`AXTextField` / `AXTextArea` / `AXComboBox`，绝不包括 `AXWebArea` / `AXGroup` / `AXScrollArea` 等容器）且同时确认 `kAXSelectedTextAttribute == ""`（`.success`）与 `kAXSelectedTextRangeAttribute.length == 0`（`.success`）时才判为 `.confirmedEmpty` 并**跳过 `⌘C` 回退**（零触碰剪贴板、毫秒级切框选截图）。
-   - 其余任意情况（含容器角色、不支持 AX 的 Electron / Chrome / 微信 / WebView）均返回 `.unavailable`，走串行 `⌘C` 剪贴板回退：使用与旧版对齐的稳健 `0.55s` `changeCount` 探测窗口与 `0.65s` 总 deadline（避免 250ms 级慢应用误跳截图或覆盖原剪贴板），最后原样还原用户原剪贴板（带 `org.nspasteboard.TransientType`）。
-2. **没选中文字 → 自动进入框选截图**：
-   - 已授屏幕录制权限：立即进入全屏半透明框选遮罩（不再重读 AX，零竞态），拖拽松手后等 60ms 移出合成再后台 `screencapture`，完成后弹出带截图的同一个派活面板；按 `Esc` 取消并还原焦点。
-   - 未授屏幕录制权限：发轻量非阻塞系统通知指引授权，绝不弹空面板。
-3. **派活面板操作**：
-   - 鼠标边弹出浮动面板并立即获得键盘焦点（关闭或发送后自动把焦点还给来源 App）；支持标准编辑快捷键（`⌘V` / `⌘C` / `⌘X` / `⌘A` / `⌘Z` / `⇧⌘Z`）。
+1. **自动抓前台窗口截图（AppShot）**：
+   - `WindowTargetSelector` 遍历 `CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements])`，按 z-order 选出当前前台外部 App 的最顶层正常可见窗口（`layer == 0`、`alpha > 0`、`width >= 80 && height >= 80`），在后台调用 `screencapture -x -o -l <windowID>` 静默截图（3 秒超时、支持取消令牌）；若该 App 无匹配普通窗口（如 Finder 桌面）或 `-l` 失败，自动回退捕获鼠标所在整屏（`-x -R`）。整个过程在面板弹出之前完成，绝不把 A2Orca 自身窗口截进图里。
+2. **并行抓取选中文字（有则附带强调）**：
+   - 与 AppShot 并行执行 `SelectionReader`：先做三态 AX 探测（0.4s 短超时），仅当焦点元素明确为原生单一文本控件（`AXTextField` / `AXTextArea` / `AXComboBox`，绝不包括 `AXWebArea` / `AXGroup` / `AXScrollArea` 等容器）且同时确认 `kAXSelectedTextAttribute == ""`（`.success`）与 `kAXSelectedTextRangeAttribute.length == 0`（`.success`）时判为 `.confirmedEmpty` 跳过 `⌘C`；其余情况走 `0.55s`/`0.65s` 稳健 `⌘C` 探测并原样还原用户原剪贴板（带 `org.nspasteboard.TransientType`）。
+3. **汇总弹出派活面板**：
+   - **有 AppShot + 有选中文字**：面板上方同时展示窗口截图缩略图（标注「窗口截图 · <窗口/App 名>」）与选中内容预览框（标注「选中内容 · 重点强调」），让目标 Bot 既看全貌又一眼聚焦你强调的句子。
+   - **有 AppShot + 无选中文字**：直接弹出带窗口截图的紧凑面板（隐藏空选字框，不再强迫手动拖框）。
+   - **无 AppShot + 有选中文字**（如未授屏幕录制权限或关闭了默认 AppShot）：弹出带选中文字的面板（未授录屏时给柔和提示）。
+   - **无 AppShot 且无选中文字**：严守「绝不弹空面板」红线，仅发非阻塞轻量通知指引授权。
+   - **面板截图快捷操作**：截图条右侧提供「**框选**」（一键切入局部框选遮罩替换整窗 AppShot，保留已输指令草稿、选中文字与目标 Bot，遮罩中按 `Esc` 取消也会原样带回旧图和草稿）与「**×**」（一键移除本次截图）。
+   - **关闭默认 AppShot**：在控制台关闭「默认附带窗口截图」后，回退为经典的「有选字发文字、无选字进手动框选截图」行为。
+4. **派活面板操作**：
+   - 鼠标边弹出浮动面板并立即获得键盘焦点（先隐藏可能可见的后台控制台，关闭或发送后自动把焦点还给来源 App）；支持标准编辑快捷键（`⌘V` / `⌘C` / `⌘X` / `⌘A` / `⌘Z` / `⇧⌘Z`）。
    - **默认 `Enter`（或点「发送」按钮）按控制台「默认 Enter 投递」设置执行**（默认「新建独立会话」，传 `--new-chat`，发完立刻出现在目标 bot 会话列表顶部，标题优先取指令摘要，不带 `[入口]` 前缀，多任务互不阻塞）、**`⌘Enter` 自动走另一种投递方式**（默认复用目标 bot 的固定入口会话 `[入口] <bot>`），底部提示文案随设置实时同步；`⇧Enter` 换行、`Esc` 取消（由 local key monitor + `performKeyEquivalent` + `NSTextViewDelegate` + 窗口层组成闭环；中文输入法组字态 `hasMarkedText()` 按 `Esc` / `Enter` / `⇧Enter` / `⌘Enter` 均交还输入法绝不误关/误发；`F5` / `⌥Esc` 不会误关面板）。每次发送结束（成功或失败）自动刷新控制台「历史记录」标签页。
 
-发送走 `a2orca send --bot <下拉值> --source-app <App 名> --text-file - --from app:a2orca [--new-chat] [--file <截图>] [--instruction <输入>]`，选中文字经 stdin 送进去。指令原样传：含换行、含引号、以 `-` 开头、带缩进都不裁不改。子进程环境会按前缀剔除全部非白名单 `ORCA_*` 变量（含 `ORCA_TERMINAL_HANDLE`、`ORCA_PANE_KEY`、`ORCA_ENVIRONMENT`、`ORCA_PAIRING_CODE`、`ORCA_*_TOKEN` 及任意未知键，仅白名单保留 `ORCA_CLI_COMMAND` 与 `ORCA_BIN`），`app/install.sh` 拉起 App 时同样先全量清理，且发送桥调用 `orca orchestration send` 与 `orca chat rename` 均显式传 `--environment local`，确保始终投递到本机 Orca 且发件人为 `app:a2orca`。发送成功面板收起并归还焦点，不弹通知，1.6 秒内不再响应双击（防止连按开出两个面板）。失败时**面板留着、草稿留着**，底部状态行显示桥返回的原因：
+发送走 `a2orca send --bot <下拉值> --source-app <App 名> --text-file - --from app:a2orca [--new-chat] [--title <窗口标题>] [--image <截图>] [--file <附件>] [--instruction <输入>]`，选中文字经 stdin 送进去；当同时传 `--image` 与选中文字时，正文会清晰分成「已附当前窗口截图（AppShot）：」与「选中内容（重点强调）：」两块。指令原样传：含换行、含引号、以 `-` 开头、带缩进都不裁不改。子进程环境会按前缀剔除全部非白名单 `ORCA_*` 变量（含 `ORCA_TERMINAL_HANDLE`、`ORCA_PANE_KEY`、`ORCA_ENVIRONMENT`、`ORCA_PAIRING_CODE`、`ORCA_*_TOKEN` 及任意未知键，仅白名单保留 `ORCA_CLI_COMMAND` 与 `ORCA_BIN`），`app/install.sh` 拉起 App 时同样先全量清理，且发送桥调用 `orca orchestration send` 与 `orca chat rename` 均显式传 `--environment local`，确保始终投递到本机 Orca 且发件人为 `app:a2orca`。发送成功面板收起并归还焦点，不弹通知，1.6 秒内不再响应双击（防止连按开出两个面板）。失败时**面板留着、草稿留着**，底部状态行显示桥返回的原因：
 
 - 一般失败：红字，可以原地按 `Enter` 重发
 - 退出码 2（已经写进 outbox）：橙字提示「要重发运行 `a2orca retry`」，并把发送按钮禁用（标成「已入队」），避免再按 `Enter` 多出一条重复条目
@@ -161,11 +166,12 @@ h   = appKitH
 
 点 Dock 图标或菜单栏「打开控制台…」进入 `A2Orca 控制台`（约 `680×560`，可缩放，最小 `600×460`）：
 
-1. **顶部常驻状态条**：显示鲸鱼图标、`A2Orca 2.2.0` 与实时运行指示灯（辅助功能已授为绿灯，未授为橙灯），右侧提供「试着派活」「框选截图」「退出 A2Orca」。
+1. **顶部常驻状态条**：显示鲸鱼图标、`A2Orca 2.3.0` 与实时运行指示灯（辅助功能已授为绿灯，未授为橙灯），右侧提供「试着派活」「框选截图」「退出 A2Orca」。
 2. **标签页「状态与设置」**：
    - **系统权限区**：实时检查辅助功能与屏幕录制，提供「去授权」/「打开设置」按钮。
    - **默认目标 Bot**：从 `~/.orca/bots/*/bot.json` 读取，修改后在后台调用 `a2orca target <bot>`（与发送桥共用同一 `config.json.lock` 目录锁写口，失败时自动回滚下拉选中并提示错误；直写工具函数同样持锁且遇到损坏 JSON 绝不覆盖），完整保留 `entryChats`、`defaultInstruction` 等已有字段。
    - **默认 `Enter` 投递方式**：可在「新建独立会话」与「复用固定入口会话」间切换（持久化至 `Settings.defaultNewChat`，默认「新建独立会话」）；修改后，下次打开 `ComposePanel` 时按新设置映射 `Enter`/`⌘Enter` 并显示对应底部提示文案。
+   - **默认附带窗口截图（AppShot）**：开关默认开启（`Settings.autoAppShot`），开启后双击 `⌥` 自动附带当前前台窗口截图并并行附带选中文字（重点强调）；关闭后回退到无选字时手动框选截图。
    - **在 Dock 显示图标**：开关默认开启（`Settings.showInDock`），切换即时生效。
    - **开机自动启动**：由 `LaunchAgentManager` 管理 `~/Library/LaunchAgents/com.onorca.entry.plist`（`ProgramArguments = ["/Applications/A2Orca.app/Contents/MacOS/A2Orca", "--background"]`、`RunAtLoad = true`、`KeepAlive = false`，不调用外部进程）。
 3. **标签页「历史记录」**：

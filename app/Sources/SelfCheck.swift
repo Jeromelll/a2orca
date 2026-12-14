@@ -101,20 +101,20 @@ enum SelfCheck {
         )
 
         let withShot = Bridge.arguments(for: SendRequest(
-            bot: "投研｜周会", text: "第一行\n第二行", files: ["/tmp/a b.png"], instruction: "看看这个", sourceApp: "Preview"
+            bot: "投研｜周会", text: "第一行\n第二行", images: ["/tmp/app shot.png"], files: [], title: "财报 PDF", instruction: "看看这个", sourceApp: "Preview"
         ))
         check(
-            "有截图、有指令（含空格路径）",
-            withShot == ["send", "--bot", "投研｜周会", "--source-app", "Preview", "--text-file", "-", "--from", "app:a2orca", "--new-chat", "--file", "/tmp/a b.png", "--instruction", "看看这个"],
+            "有窗口截图、标题与强调选字（含空格路径）",
+            withShot == ["send", "--bot", "投研｜周会", "--source-app", "Preview", "--text-file", "-", "--from", "app:a2orca", "--new-chat", "--title", "财报 PDF", "--image", "/tmp/app shot.png", "--instruction", "看看这个"],
             withShot.joined(separator: " ")
         )
 
         let emptyText = Bridge.arguments(for: SendRequest(
-            bot: "主", text: "", files: ["/tmp/x.png"], instruction: "  \n ", sourceApp: ""
+            bot: "主", text: "", images: ["/tmp/x.png"], files: [], instruction: "  \n ", sourceApp: ""
         ))
         check(
-            "只有截图、指令空白（不传 --instruction，交给桥的默认指令）",
-            emptyText == ["send", "--bot", "主", "--source-app", "", "--text-file", "-", "--from", "app:a2orca", "--new-chat", "--file", "/tmp/x.png"],
+            "只有截图、指令空白（传 --image，不传 --instruction 交给桥的默认指令）",
+            emptyText == ["send", "--bot", "主", "--source-app", "", "--text-file", "-", "--from", "app:a2orca", "--new-chat", "--image", "/tmp/x.png"],
             emptyText.joined(separator: " ")
         )
 
@@ -235,17 +235,17 @@ enum SelfCheck {
             check("未授辅助功能+无录屏双击 ⌥：仅轻量通知、不开空面板", false, "\(String(describing: untrustedNoScreen))")
         }
         let untrustedWithScreen = TextTriggerPolicy.decideBeforeReading(
-            source: .doubleTapOption, accessibilityTrusted: false, screenCaptureGranted: true
+            source: .doubleTapOption, accessibilityTrusted: false, screenCaptureGranted: true, autoAppShot: false
         )
         if case .startScreenshot = untrustedWithScreen {
-            check("未授辅助功能+有录屏双击 ⌥：直接切入框选截图、不开空面板", true)
+            check("未授辅助功能+有录屏双击 ⌥（autoAppShot=false）：直接切入框选截图、不开空面板", true)
         } else {
-            check("未授辅助功能+有录屏双击 ⌥：直接切入框选截图、不开空面板", false, "\(String(describing: untrustedWithScreen))")
+            check("未授辅助功能+有录屏双击 ⌥（autoAppShot=false）：直接切入框选截图、不开空面板", false, "\(String(describing: untrustedWithScreen))")
         }
         let emptyWithScreen = TextTriggerPolicy.decideAfterReading(
             source: .doubleTapOption, text: "   \n\t ", screenCaptureGranted: true
         )
-        check("双击 ⌥ 无选字且有录屏：自动切入框选截图", emptyWithScreen == .startScreenshot(notice: nil))
+        check("双击 ⌥ 无选字且有录屏（autoAppShot=false）：自动切入框选截图", emptyWithScreen == .startScreenshot(notice: nil))
         let emptyNoScreen = TextTriggerPolicy.decideAfterReading(
             source: .doubleTapOption, text: "", screenCaptureGranted: false
         )
@@ -257,7 +257,25 @@ enum SelfCheck {
         let validSelection = TextTriggerPolicy.decideAfterReading(
             source: .doubleTapOption, text: "hello", screenCaptureGranted: true
         )
-        check("双击 ⌥ 抓到有效文字：打开文字派活面板", validSelection == .openPanel(text: "hello", notice: nil))
+        check("双击 ⌥ 抓到有效文字：打开文字派活面板", validSelection == .openPanel(text: "hello", screenshot: nil, notice: nil))
+        let demoShot = AppShotResult(url: URL(fileURLWithPath: "/tmp/demo.png"), kind: .window(title: "Demo"), windowTitle: "Demo")
+        check(
+            "2.3.0 AppShot 分流：有图+有字同开面板，有图+无字直接带图开面板",
+            TextTriggerPolicy.decideAfterCapture(
+                source: .doubleTapOption, text: "重点", appShot: demoShot, autoAppShot: true, screenCaptureGranted: true
+            ) == .openPanel(text: "重点", screenshot: demoShot, notice: nil)
+                && TextTriggerPolicy.decideAfterCapture(
+                    source: .doubleTapOption, text: "", appShot: demoShot, autoAppShot: true, screenCaptureGranted: true
+                ) == .openPanel(text: "", screenshot: demoShot, notice: nil)
+        )
+        let sampleWin = WindowTargetSelector.pickFrontmostWindow(
+            forPID: 42,
+            from: [
+                WindowSnapshotInfo(windowID: 1, ownerPID: 42, layer: 25, alpha: 1, bounds: CGRect(x: 0, y: 0, width: 300, height: 300), title: "Overlay", ownerName: "App"),
+                WindowSnapshotInfo(windowID: 2, ownerPID: 42, layer: 0, alpha: 1, bounds: CGRect(x: 0, y: 0, width: 800, height: 600), title: "Main", ownerName: "App"),
+            ]
+        )
+        check("WindowTargetSelector 跳过 layer!=0 选中最顶层普通窗口", sampleWin?.windowID == 2 && sampleWin?.title == "Main")
         var skippedCopy = true
         let emptyAX = SelectionReader.readSelection(probeAX: { .confirmedEmpty }, copyFallback: { skippedCopy = false; return "bad" })
         check("AX 明确空选区（range.length==0）跳过 ⌘C 回退", emptyAX == nil && skippedCopy)

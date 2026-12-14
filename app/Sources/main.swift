@@ -13,9 +13,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
     private var workspaceActivationObserver: NSObjectProtocol?
     private var optionMonitor: OptionDoubleTapMonitor?
     /// 持续追踪最近激活的非本 App 外部前台应用，供控制台内「试着派活 / 框选截图」关闭后还原焦点。
-    private lazy var externalAppTracker: ExternalAppTracker<NSRunningApplication> = ExternalAppTracker { [weak self] app in
-        self?.isSelfApplication(app) ?? false
-    }
+    private lazy var externalAppTracker: ExternalAppTracker<NSRunningApplication> = ExternalAppTracker(
+        isSelf: { [weak self] app in self?.isSelfApplication(app) ?? false },
+        isTerminated: { $0.isTerminated }
+    )
     /// 后台读选区与「双击 ⌥ 一键通吃」编排器（含 SelectionReadGate 超时看门狗，防 reading 状态卡死）。
     private lazy var triggerCoordinator: TextTriggerCoordinator = makeTriggerCoordinator()
     /// 正在后台跑 screencapture 期间阻止重入。
@@ -143,7 +144,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
             button.image = StatusIcon.make(size: 16)
             button.imagePosition = .imageOnly
             button.imageScaling = .scaleProportionallyDown
-            button.toolTip = "A2Orca：双击 ⌥ 派活（有选字发文字 · 无选字框选截图）"
+            button.toolTip = "A2Orca：双击 ⌥ 派活（默认附带窗口截图 + 选中内容强调）"
         }
         let menu = NSMenu()
         menu.delegate = self
@@ -213,7 +214,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         menu.removeAllItems()
 
         let hintItem = NSMenuItem(
-            title: "主操作：双击 ⌥（有选字发文字 / 无选字框选截图）",
+            title: Settings.autoAppShot
+                ? "主操作：双击 ⌥（默认窗口截图 + 选中内容强调）"
+                : "主操作：双击 ⌥（有选字发文字 / 无选字框选截图）",
             action: nil,
             keyEquivalent: ""
         )
@@ -297,11 +300,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
             isBlocked: { [weak self] in self?.isBlocked() ?? true },
             isAccessibilityTrusted: { Permissions.accessibilityTrusted },
             isScreenCaptureGranted: { Permissions.screenCaptureGranted },
+            isAutoAppShotEnabled: { Settings.autoAppShot },
             promptAccessibility: { Permissions.promptAccessibilityIfNeeded() },
             readSelection: { _, pid, cancellation in
                 SelectionReader.readCurrentSelection(frontmostPID: pid, cancellation: cancellation)
             },
-            openPanel: { [weak self] text, notice, shouldRestoreFocus in
+            captureAppShot: { [weak self] pid, cancellation in
+                let mouseLocation = self?.pendingMouseLocation ?? NSEvent.mouseLocation
+                return AppShotCapturer.capture(
+                    frontmostPID: pid,
+                    mouseLocation: mouseLocation,
+                    cancellation: cancellation
+                )
+            },
+            openPanel: { [weak self] text, screenshot, notice, shouldRestoreFocus in
                 guard let self else { return }
                 let sourceApp = self.pendingSourceApp
                 let restoreTarget = self.pendingRestoreApp
@@ -313,7 +325,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
                 self.presentPanel(
                     sourceApp: sourceApp,
                     text: text,
-                    screenshot: nil,
+                    screenshot: screenshot?.url,
+                    screenshotKind: screenshot?.kind ?? .regionSelection,
+                    windowTitle: screenshot?.windowTitle ?? "",
                     notice: notice,
                     restoreApp: effectiveRestore,
                     near: mouseLocation,
@@ -446,6 +460,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         sourceApp: NSRunningApplication?,
         text: String,
         screenshot: URL?,
+        screenshotKind: AppShotKind = .regionSelection,
+        windowTitle: String = "",
+        initialInstruction: String = "",
+        preferredBot: String? = nil,
         notice: String?,
         restoreApp: NSRunningApplication?,
         near point: CGPoint = NSEvent.mouseLocation,
@@ -455,9 +473,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
             existing.close()
             composePanel = nil
         }
-        // Dock 模式下若控制台窗口仍处于可见状态（可能被其他 App 盖在下面），先 orderOut 隐藏，
-        // 避免激活本 App 弹浮动面板时把控制台大窗口一并拽到前景遮挡用户当前 App。
-        dashboard?.hideForTransientOverlay()
 
         let bots = BotCatalog.load()
         guard !bots.isEmpty else {
@@ -475,13 +490,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
             return
         }
 
-        let initial = Settings.initialBot(bots: bots, configured: BotCatalog.configuredTargetBot())
+        // Dock 模式下若控制台窗口仍处于可见状态（可能被其他 App 盖在下面），先 orderOut 隐藏，
+        // 避免激活本 App 弹浮动面板时把控制台大窗口一并拽到前景遮挡用户当前 App。
+        // 放在 bots.isEmpty 检查之后，确保无 Bot 时不会白白隐藏控制台。
+        dashboard?.hideForTransientOverlay()
+
+        let initial = preferredBot ?? Settings.initialBot(bots: bots, configured: BotCatalog.configuredTargetBot())
         let name = sourceAppName(sourceApp)
         let context = ComposeContext(
             sourceAppName: name,
             sourceAppIcon: sourceApp?.icon,
             text: text,
             screenshot: screenshot,
+            screenshotKind: screenshotKind,
+            windowTitle: windowTitle,
+            initialInstruction: initialInstruction,
             bots: bots,
             initialBot: initial,
             notice: notice,
@@ -492,8 +515,97 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         controller.onSendFinished = { [weak self] in
             self?.dashboard?.refreshHistory()
         }
+        controller.onRequestRegionCapture = { [weak self, weak controller] draft in
+            guard let self, let controller else { return }
+            self.switchPanelToRegionCapture(controller: controller, sourceApp: sourceApp, restoreApp: restoreApp, draft: draft)
+        }
         composePanel = controller
         controller.show(near: point)
+    }
+
+    /// 从派活面板点击「框选」：收起面板进入框选遮罩，完成后替换截图并保留已有指令草稿、选中文字与目标 Bot；
+    /// 若在遮罩中按 Esc 取消，则带着原截图与原草稿无缝回到面板，绝不丢草稿。
+    private func switchPanelToRegionCapture(
+        controller: ComposePanelController,
+        sourceApp: NSRunningApplication?,
+        restoreApp: NSRunningApplication?,
+        draft: ComposeDraftSnapshot
+    ) {
+        let granted = Permissions.requestScreenCaptureIfNeeded() && Permissions.screenCaptureGranted
+        guard granted else {
+            SystemNotifier.post(
+                title: "A2Orca 需要屏幕录制权限",
+                message: "请到「系统设置 → 隐私与安全性 → 屏幕录制」勾选 A2Orca，并退出重开 A2Orca 后生效。"
+            )
+            return
+        }
+
+        controller.close()
+        if composePanel === controller { composePanel = nil }
+        dashboard?.hideForTransientOverlay()
+
+        let overlayController = SelectionOverlayController()
+        overlay = overlayController
+        overlayController.begin { [weak self] rect in
+            guard let self else { return }
+            self.overlay = nil
+            guard let rect else {
+                // 用户取消框选：原样回到面板并保留旧图与全部草稿。
+                self.presentPanel(
+                    sourceApp: sourceApp,
+                    text: draft.text,
+                    screenshot: draft.oldScreenshot,
+                    screenshotKind: draft.oldScreenshotKind,
+                    windowTitle: draft.oldWindowTitle,
+                    initialInstruction: draft.instruction,
+                    preferredBot: draft.selectedBot,
+                    notice: nil,
+                    restoreApp: restoreApp,
+                    near: NSEvent.mouseLocation,
+                    allowBlockingAlerts: false
+                )
+                return
+            }
+
+            self.capturingScreenshot = true
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let newURL = Screenshot.capture(appKitRect: rect)
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.capturingScreenshot = false
+                    if let newURL {
+                        Screenshot.remove(draft.oldScreenshot)
+                        self.presentPanel(
+                            sourceApp: sourceApp,
+                            text: draft.text,
+                            screenshot: newURL,
+                            screenshotKind: .regionSelection,
+                            windowTitle: "",
+                            initialInstruction: draft.instruction,
+                            preferredBot: draft.selectedBot,
+                            notice: nil,
+                            restoreApp: restoreApp,
+                            near: NSEvent.mouseLocation,
+                            allowBlockingAlerts: false
+                        )
+                    } else {
+                        self.presentPanel(
+                            sourceApp: sourceApp,
+                            text: draft.text,
+                            screenshot: draft.oldScreenshot,
+                            screenshotKind: draft.oldScreenshotKind,
+                            windowTitle: draft.oldWindowTitle,
+                            initialInstruction: draft.instruction,
+                            preferredBot: draft.selectedBot,
+                            notice: "框选截图失败，已保留原截图。",
+                            restoreApp: restoreApp,
+                            near: NSEvent.mouseLocation,
+                            allowBlockingAlerts: false
+                        )
+                    }
+                }
+            }
+        }
     }
 
     /// 从菜单栏/控制台点进来的场景，前台 App 是我们自己；这时不要把它当来源。

@@ -197,6 +197,51 @@ test("retry <id>：只重发指定的失败条目，其它失败条目保持不�
   assert.equal(entries.get(e2.id).status, "sent");
 });
 
+test("send（2.3.0 AppShot）：同时传 --image 与 --text 时送达窗口截图与重点强调选中内容，单传 --image 也不报空输入", () => {
+  const t = setup();
+  const both = t.run([
+    "send",
+    "--dry-run",
+    "--new-chat",
+    "--from",
+    "app:a2orca",
+    "--source-app",
+    "Safari",
+    "--title",
+    "产品方案",
+    "--image",
+    "/tmp/appshot-demo.png",
+    "--text",
+    "核心指标同比增长 40%",
+    "--instruction",
+    "请拆解原因",
+  ]);
+  assert.equal(both.status, 0, both.stderr);
+  const bothJson = JSON.parse(both.stdout);
+  assert.ok(bothJson.body.includes("已附当前窗口截图（AppShot）："));
+  assert.ok(bothJson.body.includes("- /tmp/appshot-demo.png"));
+  assert.ok(bothJson.body.includes("选中内容（重点强调）："));
+  assert.ok(bothJson.body.includes("> 核心指标同比增长 40%"));
+  assert.equal(bothJson.subject, "请拆解原因");
+
+  const shotOnly = t.run([
+    "send",
+    "--dry-run",
+    "--new-chat",
+    "--from",
+    "app:a2orca",
+    "--source-app",
+    "Preview",
+    "--image",
+    "/tmp/appshot-only.png",
+  ]);
+  assert.equal(shotOnly.status, 0, shotOnly.stderr);
+  const shotOnlyJson = JSON.parse(shotOnly.stdout);
+  assert.ok(shotOnlyJson.body.includes("- /tmp/appshot-only.png"));
+  assert.equal(shotOnlyJson.body.includes("选中内容"), false);
+  assert.equal(shotOnlyJson.subject, "Preview：窗口截图");
+});
+
 test("send：复用到入口会话仍保持 [入口] 前缀与 entryChats 复用", () => {
   const t = setup();
   t.run(["send", "--text", "初始化入口"], { A2ORCA_STUB_CHAT_ID: "chat-entry-keep" });

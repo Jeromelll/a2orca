@@ -187,3 +187,48 @@ test("buildNewChatSubject：新建会话标题不带 [入口]，优先指令摘�
   assert.equal(clipped.length, 60);
   assert.equal(hasLoneSurrogate(buildNewChatSubject({ instruction: "a".repeat(59) + "😀" + "b" })), false);
 });
+
+test("正文（2.3.0 AppShot）：同时传 images 与 text 时清晰区分窗口截图与重点强调选中内容", () => {
+  const body = composeBody({
+    title: "Q3 财报.pdf",
+    sourceApp: "Preview",
+    images: ["/tmp/appshot-1.png"],
+    text: "营收同比增长 35%",
+    instruction: "帮我核对口径",
+  });
+  assert.equal(
+    body,
+    [
+      "来源：Q3 财报.pdf",
+      "来源 App：Preview",
+      "",
+      "已附当前窗口截图（AppShot）：",
+      "- /tmp/appshot-1.png",
+      "",
+      "选中内容（重点强调）：",
+      "> 营收同比增长 35%",
+      "",
+      "指令：帮我核对口径",
+    ].join("\n")
+  );
+});
+
+test("正文（2.3.0 AppShot）：只有 images 无选中文字时不输出空的选中内容块", () => {
+  const body = composeBody({
+    sourceApp: "Safari",
+    images: ["/tmp/appshot-2.png"],
+    instruction: "看图总结",
+  });
+  assert.equal(
+    body,
+    [
+      "来源：Safari",
+      "",
+      "已附当前窗口截图（AppShot）：",
+      "- /tmp/appshot-2.png",
+      "",
+      "指令：看图总结",
+    ].join("\n")
+  );
+  assert.equal(buildNewChatSubject({ sourceApp: "Safari", images: ["/tmp/appshot-2.png"] }), "Safari：窗口截图");
+});

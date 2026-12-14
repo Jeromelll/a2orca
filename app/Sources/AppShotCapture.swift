@@ -1,0 +1,151 @@
+import AppKit
+import CoreGraphics
+
+/// 窗口列表快照（纯数据，便于 `WindowTargetSelector` 离屏全覆盖单测）。
+struct WindowSnapshotInfo: Equatable {
+    let windowID: CGWindowID
+    let ownerPID: pid_t
+    let layer: Int
+    let alpha: Double
+    let bounds: CGRect
+    let title: String
+    let ownerName: String
+}
+
+/// 筛选出的最顶层目标窗口。
+struct WindowCaptureTarget: Equatable {
+    let windowID: CGWindowID
+    let title: String
+    let ownerName: String
+    let bounds: CGRect
+}
+
+/// 截图来源类型，用于在派活面板里准确标注。
+enum AppShotKind: Equatable {
+    /// 自动截取的前台 App 顶层窗口截图（`screencapture -x -o -l <windowID>`）。
+    case window(title: String)
+    /// 目标 App 无普通窗口（如 Finder 桌面）或 `-l` 失败时回退的当前屏幕截图。
+    case screenFallback
+    /// 用户手动框选的局部区域截图。
+    case regionSelection
+
+    func badgeText(sourceAppName: String) -> String {
+        switch self {
+        case .window(let title):
+            let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return "窗口截图 · \(trimmed)" }
+            let app = sourceAppName.trimmingCharacters(in: .whitespacesAndNewlines)
+            return app.isEmpty ? "窗口截图" : "窗口截图 · \(app)"
+        case .screenFallback:
+            let app = sourceAppName.trimmingCharacters(in: .whitespacesAndNewlines)
+            return app.isEmpty ? "窗口截图 · 当前屏幕" : "窗口截图 · \(app)（全屏回退）"
+        case .regionSelection:
+            return "框选截图"
+        }
+    }
+}
+
+/// 一次 AppShot 截图产物。
+struct AppShotResult: Equatable {
+    let url: URL
+    let kind: AppShotKind
+    let windowTitle: String
+}
+
+/// 纯函数窗口筛选器：按 z-order（CGWindowListCopyWindowInfo 返回顺序）选出目标 PID 的最顶层正常可见窗口。
+enum WindowTargetSelector {
+    static let defaultMinSize = CGSize(width: 80, height: 80)
+
+    static func pickFrontmostWindow(
+        forPID pid: pid_t,
+        from windows: [WindowSnapshotInfo],
+        minSize: CGSize = defaultMinSize
+    ) -> WindowCaptureTarget? {
+        for window in windows {
+            guard window.ownerPID == pid else { continue }
+            guard window.layer == 0 else { continue }
+            guard window.alpha > 0 else { continue }
+            guard window.bounds.width >= minSize.width, window.bounds.height >= minSize.height else { continue }
+            return WindowCaptureTarget(
+                windowID: window.windowID,
+                title: window.title.trimmingCharacters(in: .whitespacesAndNewlines),
+                ownerName: window.ownerName.trimmingCharacters(in: .whitespacesAndNewlines),
+                bounds: window.bounds
+            )
+        }
+        return nil
+    }
+
+    /// 枚举当前屏幕上（不含桌面元素）按 z-order 排列的窗口快照。
+    static func listOnScreenWindows() -> [WindowSnapshotInfo] {
+        guard let rawList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return []
+        }
+        var results: [WindowSnapshotInfo] = []
+        results.reserveCapacity(rawList.count)
+        for item in rawList {
+            guard let idNum = item[kCGWindowNumber as String] as? NSNumber,
+                  let pidNum = item[kCGWindowOwnerPID as String] as? NSNumber
+            else { continue }
+            let layer = (item[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
+            let alpha = (item[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 0
+            var bounds = CGRect.zero
+            if let boundsDict = item[kCGWindowBounds as String] as? NSDictionary {
+                _ = CGRectMakeWithDictionaryRepresentation(boundsDict, &bounds)
+            }
+            let title = (item[kCGWindowName as String] as? String) ?? ""
+            let ownerName = (item[kCGWindowOwnerName as String] as? String) ?? ""
+            results.append(WindowSnapshotInfo(
+                windowID: CGWindowID(idNum.uint32Value),
+                ownerPID: pid_t(pidNum.int32Value),
+                layer: layer,
+                alpha: alpha,
+                bounds: bounds,
+                title: title,
+                ownerName: ownerName
+            ))
+        }
+        return results
+    }
+}
+
+/// 后台静默抓取前台 App 窗口截图（AppShot），失败时自动回退到鼠标所在屏幕。
+/// **不要在主线程调用**：遵守 `ReadCancellationToken` 与超时保护，离屏测试（`.prohibited`）安全跳过。
+enum AppShotCapturer {
+    static func capture(
+        frontmostPID: pid_t?,
+        mouseLocation: CGPoint,
+        cancellation: ReadCancellationToken = ReadCancellationToken(),
+        timeout: TimeInterval = 3.0
+    ) -> AppShotResult? {
+        guard !cancellation.isCancelled else { return nil }
+        guard Permissions.screenCaptureGranted else { return nil }
+        // 安全护栏：离屏测试进程绝不调用真实 screencapture。
+        if Thread.isMainThread && NSApp.activationPolicy() == .prohibited { return nil }
+
+        if let pid = frontmostPID,
+           let target = WindowTargetSelector.pickFrontmostWindow(forPID: pid, from: WindowTargetSelector.listOnScreenWindows()) {
+            if let url = Screenshot.captureWindow(
+                windowID: target.windowID,
+                timeout: timeout,
+                cancellation: cancellation
+            ) {
+                return AppShotResult(
+                    url: url,
+                    kind: .window(title: target.title),
+                    windowTitle: target.title
+                )
+            }
+        }
+
+        guard !cancellation.isCancelled else { return nil }
+        // 回退：该 App 无普通窗口（如 Finder 桌面）或 `-l` 失败时，捕获鼠标所在整块屏幕。
+        let screenFrame = ScreenGeometry.screenContaining(point: mouseLocation, in: NSScreen.screens)?.frame
+            ?? NSScreen.main?.frame
+        guard let screenFrame,
+              let url = Screenshot.capture(appKitRect: screenFrame, timeout: timeout, cancellation: cancellation)
+        else { return nil }
+
+        return AppShotResult(url: url, kind: .screenFallback, windowTitle: "")
+    }
+}

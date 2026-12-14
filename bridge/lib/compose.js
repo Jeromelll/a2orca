@@ -51,6 +51,7 @@ function composeBody(input = {}) {
   const sourceApp = normalizeLine(input.sourceApp);
   const url = String(input.url == null ? "" : input.url).trim();
   const text = normalizeText(input.text);
+  const images = fileList(input.images);
   const files = fileList(input.files);
   const source = title || sourceApp || SERVICE_SOURCE;
 
@@ -60,13 +61,18 @@ function composeBody(input = {}) {
 
   const blocks = [head.join("\n")];
 
+  if (images.length) {
+    blocks.push(`已附当前窗口截图（AppShot）：\n${images.map((f) => `- ${f}`).join("\n")}`);
+  }
+
   if (text) {
     const cut = truncate(text, MAX_SELECTION);
     const quoted = cut.text
       .split("\n")
       .map((line) => `> ${line}`)
       .join("\n");
-    let block = `选中内容：\n${quoted}`;
+    const heading = images.length ? "选中内容（重点强调）：" : "选中内容：";
+    let block = `${heading}\n${quoted}`;
     if (cut.truncated) {
       block += `\n\n（原文共 ${cut.originalLength} 字，只送前 ${MAX_SELECTION} 字）`;
     }
@@ -87,13 +93,15 @@ function buildSubject(input = {}, prefix) {
   if (title) return `${p} ${truncate(title, SUBJECT_TITLE_MAX).text}`;
   const text = normalizeText(input.text);
   if (text) return `${p} 选中内容 ${text.length} 字`;
+  const images = fileList(input.images);
+  if (images.length) return `${p} ${images.length} 张截图`;
   const files = fileList(input.files);
   if (files.length) return `${p} ${files.length} 个文件`;
   return `${p} 空内容`;
 }
 
 // 新建独立会话（--new-chat）时的标题：不带误导性的 [入口] 前缀，
-// 优先用用户输入的指令摘要，其次标题，再其次来源 App + 选中内容摘要 / 文件数。
+// 优先用用户输入的指令摘要，其次标题，再其次来源 App + 选中内容摘要 / 窗口截图 / 文件数。
 function buildNewChatSubject(input = {}) {
   const instruction = normalizeLine(input.instruction);
   if (instruction) return truncate(instruction, SUBJECT_TITLE_MAX).text;
@@ -103,6 +111,12 @@ function buildNewChatSubject(input = {}) {
   const textLine = normalizeLine(input.text);
   if (textLine) {
     const raw = sourceApp ? `${sourceApp}：${textLine}` : textLine;
+    return truncate(raw, SUBJECT_TITLE_MAX).text;
+  }
+  const images = fileList(input.images);
+  if (images.length) {
+    const shotLabel = images.length === 1 ? "窗口截图" : `${images.length} 张截图`;
+    const raw = sourceApp ? `${sourceApp}：${shotLabel}` : shotLabel;
     return truncate(raw, SUBJECT_TITLE_MAX).text;
   }
   const files = fileList(input.files);

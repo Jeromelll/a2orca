@@ -4,7 +4,9 @@ import Foundation
 struct SendRequest: Equatable {
     var bot: String
     var text: String
-    var files: [String]
+    var images: [String] = []
+    var files: [String] = []
+    var title: String = ""
     var instruction: String
     var sourceApp: String
     /// 默认 true（Enter / 主发送按钮新建独立会话，发完立刻顶到目标 Bot 会话列表顶部）；
@@ -117,6 +119,15 @@ enum Bridge {
         }
         if request.newChat {
             argv.append("--new-chat")
+        }
+        let trimmedTitle = request.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedTitle.isEmpty {
+            argv.append("--title")
+            argv.append(trimmedTitle)
+        }
+        for image in request.images where !image.isEmpty {
+            argv.append("--image")
+            argv.append(image)
         }
         for file in request.files where !file.isEmpty {
             argv.append("--file")

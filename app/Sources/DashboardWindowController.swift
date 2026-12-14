@@ -82,6 +82,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
         target: nil,
         action: nil
     )
+    private let autoAppShotSwitch = NSSwitch()
     private let dockSwitch = NSSwitch()
     private let launchSwitch = NSSwitch()
     private let settingsFeedbackLabel = NSTextField(labelWithString: "")
@@ -418,11 +419,22 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
         enterModeControl.target = self
         enterModeControl.action = #selector(enterModeChanged)
 
+        autoAppShotSwitch.target = self
+        autoAppShotSwitch.action = #selector(autoAppShotSwitchChanged)
+
         dockSwitch.target = self
         dockSwitch.action = #selector(dockSwitchChanged)
 
         launchSwitch.target = self
         launchSwitch.action = #selector(launchSwitchChanged)
+
+        let autoAppShotRowControl = NSStackView(views: [
+            autoAppShotSwitch,
+            makeMutedNote("默认开启：双击 ⌥ 自动附带当前窗口截图（AppShot），有选字一并附带强调；关闭后无选字时进入手动框选"),
+        ])
+        autoAppShotRowControl.orientation = .horizontal
+        autoAppShotRowControl.alignment = .centerY
+        autoAppShotRowControl.spacing = 10
 
         let dockRowControl = NSStackView(views: [
             dockSwitch,
@@ -442,10 +454,11 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
 
         settingsStack.addArrangedSubview(makeSettingRow(label: "默认目标 Bot", control: botPopup))
         settingsStack.addArrangedSubview(makeSettingRow(label: "默认 Enter 投递", control: enterModeControl))
+        settingsStack.addArrangedSubview(makeSettingRow(label: "默认附带窗口截图", control: autoAppShotRowControl))
         settingsStack.addArrangedSubview(makeSettingRow(label: "在 Dock 显示图标", control: dockRowControl))
         settingsStack.addArrangedSubview(makeSettingRow(label: "开机自动启动", control: launchRowControl))
 
-        let shortcutHint = NSTextField(wrappingLabelWithString: "唤起提示：双击 ⌥（左或右 Option）— 有选字直接发文字，没选字进框选截图；面板 ⇧Enter 换行、Esc 取消。点红叉或按 ⌘W 仅关闭窗口，后台持续监听。")
+        let shortcutHint = NSTextField(wrappingLabelWithString: "唤起提示：双击 ⌥（左或右 Option）— 默认自动附带当前窗口截图（AppShot），有选字一并附带强调；面板可点「框选」替换或「×」移除，⇧Enter 换行、Esc 取消。点红叉或按 ⌘W 仅关闭窗口，后台持续监听。")
         shortcutHint.font = NSFont.systemFont(ofSize: 11)
         shortcutHint.textColor = .secondaryLabelColor
         shortcutHint.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -657,8 +670,11 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
         let screen = screenCaptureProvider()
 
         statusDot.textColor = accessibility ? .systemGreen : .systemOrange
+        let modeText = Settings.autoAppShot
+            ? "默认附带窗口截图，有选字一并强调"
+            : "有选字发文字，没选字进框选截图"
         statusLineLabel.stringValue = accessibility
-            ? "运行中 · 双击 ⌥ 监听已激活（有选字发文字，没选字进框选截图）"
+            ? "运行中 · 双击 ⌥ 监听已激活（\(modeText)）"
             : "运行中 · 需授予辅助功能权限后双击 ⌥ 才会生效"
 
         accessibilityLabel.stringValue = accessibility
@@ -696,6 +712,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
         botPopup.isEnabled = !bots.isEmpty
 
         enterModeControl.selectedSegment = Settings.defaultNewChat ? 0 : 1
+        autoAppShotSwitch.state = Settings.autoAppShot ? .on : .off
         dockSwitch.state = Settings.showInDock ? .on : .off
         launchSwitch.state = launchAgentManager.isEnabled ? .on : .off
     }
@@ -816,6 +833,11 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
         enterModeChanged()
     }
 
+    func testSetAutoAppShot(_ enabled: Bool) {
+        autoAppShotSwitch.state = enabled ? .on : .off
+        autoAppShotSwitchChanged()
+    }
+
     func testSetShowInDock(_ show: Bool) {
         dockSwitch.state = show ? .on : .off
         dockSwitchChanged()
@@ -882,7 +904,19 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
         let newChat = enterModeControl.selectedSegment == 0
         Settings.defaultNewChat = newChat
         let desc = newChat ? "Enter 新建独立会话，⌘Enter 复用入口" : "Enter 复用固定入口，⌘Enter 新建会话"
-        showSettingsFeedback("已切换默认投递方式：\(desc)。", isError: false)
+        showSettingsFeedback("已切换默认投递方式（下次打开面板生效）：\(desc)。", isError: false)
+    }
+
+    @objc private func autoAppShotSwitchChanged() {
+        let enabled = autoAppShotSwitch.state == .on
+        Settings.autoAppShot = enabled
+        refreshStatusAndPermissions()
+        showSettingsFeedback(
+            enabled
+                ? "已开启默认附带窗口截图（AppShot），有选字时一并附带强调。"
+                : "已关闭默认窗口截图，无选字时将回退到手动框选截图。",
+            isError: false
+        )
     }
 
     @objc private func dockSwitchChanged() {

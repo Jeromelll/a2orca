@@ -6,11 +6,24 @@ struct ComposeContext {
     var sourceAppIcon: NSImage?
     var text: String
     var screenshot: URL?
+    var screenshotKind: AppShotKind = .regionSelection
+    var windowTitle: String = ""
+    var initialInstruction: String = ""
     var bots: [BotInfo]
     var initialBot: String
     var notice: String?
-    /// 截图模式会临时激活本 App，面板关掉后要把焦点还给它。
+    /// 面板关掉后要把焦点还给的外部 App。
     var restoreApp: NSRunningApplication?
+}
+
+/// 从面板点击「框选」替换默认 AppShot 时保留的用户草稿快照。
+struct ComposeDraftSnapshot: Equatable {
+    let text: String
+    let instruction: String
+    let selectedBot: String
+    let oldScreenshot: URL?
+    let oldScreenshotKind: AppShotKind
+    let oldWindowTitle: String
 }
 
 protocol ComposePanelDelegate: AnyObject {
@@ -112,14 +125,23 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
     weak var delegate: ComposePanelDelegate?
     /// 每次发送桥返回结果（成功或失败）时回调，用于自动刷新控制台「历史记录」标签页。
     var onSendFinished: (() -> Void)?
+    /// 点击截图条上的「框选」按钮时回调，由宿主切入框选遮罩并在完成后保留草稿重新打开面板。
+    var onRequestRegionCapture: ((ComposeDraftSnapshot) -> Void)?
 
     private let context: ComposeContext
     private let sendHandler: SendHandler
     private let panel: ComposePanel
+    private let effectView = NSVisualEffectView()
     private let contentTextView: NSTextView
     private let instructionTextView: NSTextView
     private let contentScroll: NSScrollView
     private let instructionScroll: NSScrollView
+    private let screenshotSection = NSStackView()
+    private let screenshotBadgeLabel = NSTextField(labelWithString: "")
+    private let regionCaptureButton = NSButton(title: "框选", target: nil, action: nil)
+    private let removeScreenshotButton = NSButton(title: "×", target: nil, action: nil)
+    private let contentSection = NSStackView()
+    private let contentCaptionLabel = NSTextField(labelWithString: "选中文字")
     private let botPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let statusLabel = NSTextField(labelWithString: "")
     private let sendButton = NSButton(title: "发送", target: nil, action: nil)
@@ -131,12 +153,15 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
     private var queued = false
     private var cancelled = false
     private var selectedBot: String
+    private var currentScreenshot: URL?
+    private var currentScreenshotKind: AppShotKind
+    private var currentWindowTitle: String
 
     private static let width: CGFloat = 480
     private static let horizontalPadding: CGFloat = 16
 
     var isVisible: Bool { panel.isVisible }
-    var screenshotURL: URL? { context.screenshot }
+    var screenshotURL: URL? { currentScreenshot }
     var restoreApp: NSRunningApplication? { context.restoreApp }
     /// 发送中保护（M5/M6）：正在发送时按 Esc / 取消不关面板、不丢草稿。
     var isSending: Bool { sending }
@@ -150,10 +175,20 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
     var testSendButton: NSButton { sendButton }
     var testStatusText: String { statusLabel.stringValue }
     var hasActiveEscapeMonitor: Bool { keyMonitor != nil }
+    var testScreenshotSectionVisible: Bool { !screenshotSection.isHidden }
+    var testContentSectionVisible: Bool { !contentSection.isHidden }
+    var testContentCaptionText: String { contentCaptionLabel.stringValue }
+    var testScreenshotBadgeText: String { screenshotBadgeLabel.stringValue }
+    var testRegionCaptureButton: NSButton { regionCaptureButton }
+    var testRemoveScreenshotButton: NSButton { removeScreenshotButton }
+    var testCurrentScreenshotURL: URL? { currentScreenshot }
 
     init(context: ComposeContext, sendHandler: SendHandler? = nil) {
         self.context = context
         self.selectedBot = context.initialBot
+        self.currentScreenshot = context.screenshot
+        self.currentScreenshotKind = context.screenshotKind
+        self.currentWindowTitle = context.windowTitle
         self.sendHandler = sendHandler ?? { request, completion in
             DispatchQueue.global(qos: .userInitiated).async {
                 let outcome = Bridge.send(request)
@@ -201,6 +236,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         panel.delegate = self
         buildUI()
         contentTextView.string = context.text
+        instructionTextView.string = context.initialInstruction
         statusLabel.stringValue = context.notice ?? Self.shortcutHintText()
         statusLabel.textColor = context.notice == nil ? .secondaryLabelColor : .systemOrange
     }
@@ -212,13 +248,15 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
     // MARK: 界面
 
     private func buildUI() {
-        let effect = NSVisualEffectView()
+        let effect = effectView
         effect.material = .popover
         effect.blendingMode = .behindWindow
         effect.state = .active
         effect.wantsLayer = true
         effect.layer?.cornerRadius = 12
         effect.layer?.masksToBounds = true
+
+        let innerWidth = ComposePanelController.width - ComposePanelController.horizontalPadding * 2
 
         let stack = NSStackView()
         stack.orientation = .vertical
@@ -245,16 +283,47 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         header.alignment = .centerY
         stack.addArrangedSubview(header)
 
-        // 选中文字（可手输，8 行封顶，超出滚动）
-        stack.addArrangedSubview(caption("选中文字"))
-        stack.addArrangedSubview(contentScroll)
+        // 截图预览区（带「框选」替换与「×」移除两个快捷按钮）
+        screenshotSection.orientation = .vertical
+        screenshotSection.alignment = .leading
+        screenshotSection.spacing = 6
+        screenshotSection.translatesAutoresizingMaskIntoConstraints = false
 
-        // 截图
-        if let screenshot = context.screenshot, let image = NSImage(contentsOf: screenshot) {
-            // 缩略图按原图长宽比装进 240×140，边框贴着图，不留空。
+        screenshotBadgeLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        screenshotBadgeLabel.textColor = .secondaryLabelColor
+        screenshotBadgeLabel.lineBreakMode = .byTruncatingTail
+        screenshotBadgeLabel.stringValue = currentScreenshotKind.badgeText(sourceAppName: context.sourceAppName)
+        screenshotBadgeLabel.setContentHuggingPriority(.init(1), for: .horizontal)
+        screenshotBadgeLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        regionCaptureButton.target = self
+        regionCaptureButton.action = #selector(regionCaptureClicked)
+        regionCaptureButton.bezelStyle = .rounded
+        regionCaptureButton.controlSize = .small
+        regionCaptureButton.font = NSFont.systemFont(ofSize: 11)
+        regionCaptureButton.toolTip = "改用局部框选截图替换当前整窗截图（保留已输指令与选中文字）"
+
+        removeScreenshotButton.target = self
+        removeScreenshotButton.action = #selector(removeScreenshotClicked)
+        removeScreenshotButton.bezelStyle = .rounded
+        removeScreenshotButton.controlSize = .small
+        removeScreenshotButton.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        removeScreenshotButton.toolTip = "移除本次附带的截图"
+
+        let shotHeader = NSStackView(views: [screenshotBadgeLabel, regionCaptureButton, removeScreenshotButton])
+        shotHeader.orientation = .horizontal
+        shotHeader.spacing = 6
+        shotHeader.alignment = .centerY
+        shotHeader.translatesAutoresizingMaskIntoConstraints = false
+        screenshotSection.addArrangedSubview(shotHeader)
+        shotHeader.widthAnchor.constraint(equalToConstant: innerWidth).isActive = true
+
+        if let screenshot = currentScreenshot {
             let maxWidth: CGFloat = 240
-            let maxHeight: CGFloat = 140
-            let imageSize = image.size.width > 0 && image.size.height > 0 ? image.size : CGSize(width: 16, height: 9)
+            let maxHeight: CGFloat = 120
+            let image = NSImage(contentsOf: screenshot)
+            let rawSize = image?.size ?? CGSize(width: 16, height: 9)
+            let imageSize = rawSize.width > 0 && rawSize.height > 0 ? rawSize : CGSize(width: 16, height: 9)
             let scale = min(maxWidth / imageSize.width, maxHeight / imageSize.height)
             let thumb = NSImageView()
             thumb.image = image
@@ -276,9 +345,27 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
             shotRow.orientation = .horizontal
             shotRow.spacing = 10
             shotRow.alignment = .centerY
-            stack.addArrangedSubview(caption("截图"))
-            stack.addArrangedSubview(shotRow)
+            screenshotSection.addArrangedSubview(shotRow)
+        } else {
+            screenshotSection.isHidden = true
         }
+        stack.addArrangedSubview(screenshotSection)
+
+        // 选中文字区（有截图且有文字时标明「选中内容 · 重点强调」；仅有截图且无选字时隐藏保持紧凑）
+        let hasInitialText = !context.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        contentCaptionLabel.font = NSFont.systemFont(ofSize: 11, weight: (currentScreenshot != nil && hasInitialText) ? .semibold : .regular)
+        contentCaptionLabel.textColor = (currentScreenshot != nil && hasInitialText) ? .controlAccentColor : .secondaryLabelColor
+        contentCaptionLabel.stringValue = (currentScreenshot != nil && hasInitialText) ? "选中内容 · 重点强调" : "选中文字"
+
+        contentSection.orientation = .vertical
+        contentSection.alignment = .leading
+        contentSection.spacing = 4
+        contentSection.translatesAutoresizingMaskIntoConstraints = false
+        contentSection.addArrangedSubview(contentCaptionLabel)
+        contentSection.addArrangedSubview(contentScroll)
+        contentScroll.widthAnchor.constraint(equalToConstant: innerWidth).isActive = true
+        contentSection.isHidden = (currentScreenshot != nil && !hasInitialText)
+        stack.addArrangedSubview(contentSection)
 
         // 发给
         botPopup.target = self
@@ -593,6 +680,46 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         if let title = botPopup.titleOfSelectedItem { selectedBot = title }
     }
 
+    @objc private func regionCaptureClicked() {
+        guard !sending, !queued else { return }
+        if let title = botPopup.titleOfSelectedItem { selectedBot = title }
+        let snapshot = ComposeDraftSnapshot(
+            text: contentTextView.string,
+            instruction: instructionTextView.string,
+            selectedBot: selectedBot,
+            oldScreenshot: currentScreenshot,
+            oldScreenshotKind: currentScreenshotKind,
+            oldWindowTitle: currentWindowTitle
+        )
+        onRequestRegionCapture?(snapshot)
+    }
+
+    @objc private func removeScreenshotClicked() {
+        guard !sending, !queued else { return }
+        let removed = currentScreenshot
+        currentScreenshot = nil
+        currentWindowTitle = ""
+        Screenshot.remove(removed)
+        screenshotSection.isHidden = true
+        contentCaptionLabel.stringValue = "选中文字"
+        contentCaptionLabel.font = NSFont.systemFont(ofSize: 11)
+        contentCaptionLabel.textColor = .secondaryLabelColor
+        contentSection.isHidden = false
+        refitPanelSize()
+        if contentTextView.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            panel.makeFirstResponder(contentTextView)
+        }
+    }
+
+    private func refitPanelSize() {
+        let top = panel.frame.maxY
+        effectView.layoutSubtreeIfNeeded()
+        let size = effectView.fittingSize
+        guard size.height >= 120 else { return }
+        panel.setContentSize(size)
+        panel.setFrameOrigin(NSPoint(x: panel.frame.minX, y: top - panel.frame.height))
+    }
+
     @objc private func sendNow() {
         attemptSend(newChat: Self.resolvedNewChat(isCommandModifier: false))
     }
@@ -606,8 +733,10 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         let text = contentTextView.string
         let instruction = instructionTextView.string
         let hasContent = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let hasScreenshot = context.screenshot != nil
+        let hasScreenshot = currentScreenshot != nil
         guard hasContent || hasScreenshot else {
+            contentSection.isHidden = false
+            refitPanelSize()
             setStatus("没有可发的内容：选中文字为空，也没有截图。手输一段或先框选截图。", error: true)
             panel.makeFirstResponder(contentTextView)
             return
@@ -617,12 +746,16 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         sending = true
         sendButton.isEnabled = false
         cancelButton.isEnabled = false
+        regionCaptureButton.isEnabled = false
+        removeScreenshotButton.isEnabled = false
         setStatus(newChat ? "正在新建会话发送…" : "正在发送到入口会话…", error: false)
 
         let request = SendRequest(
             bot: selectedBot,
             text: text,
-            files: context.screenshot.map { [$0.path] } ?? [],
+            images: currentScreenshot.map { [$0.path] } ?? [],
+            files: [],
+            title: currentScreenshot != nil ? currentWindowTitle : "",
             instruction: instruction,
             sourceApp: context.sourceAppName,
             newChat: newChat,
@@ -637,6 +770,8 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
     private func finish(_ outcome: SendOutcome) {
         sending = false
         cancelButton.isEnabled = true
+        regionCaptureButton.isEnabled = !queued
+        removeScreenshotButton.isEnabled = !queued
         onSendFinished?()
         // 若已通过其他路径关闭，不再回写界面，也不要把面板弹回来。
         guard !cancelled else { return }
@@ -650,11 +785,15 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
             // 桥已经把内容写进 outbox：再按 Enter 会多一条重复，禁掉发送，只留「关闭」。
             queued = true
             sendButton.isEnabled = false
+            regionCaptureButton.isEnabled = false
+            removeScreenshotButton.isEnabled = false
             sendButton.title = "已入队"
             cancelButton.title = "关闭"
             setNotice(outcome.message)
         } else {
             sendButton.isEnabled = true
+            regionCaptureButton.isEnabled = true
+            removeScreenshotButton.isEnabled = true
             setStatus(outcome.message, error: true)
         }
         if panel.isVisible {

@@ -55,6 +55,7 @@
     const sourceApp = normalizeLine(src.sourceApp);
     const url = String(src.url == null ? "" : src.url).trim();
     const text = normalizeText(src.text);
+    const images = fileList(src.images);
     const files = fileList(src.files);
     const source = title || sourceApp || SERVICE_SOURCE;
 
@@ -64,13 +65,18 @@
 
     const blocks = [head.join("\n")];
 
+    if (images.length) {
+      blocks.push("已附当前窗口截图（AppShot）：\n" + images.map((f) => "- " + f).join("\n"));
+    }
+
     if (text) {
       const cut = truncate(text, MAX_SELECTION);
       const quoted = cut.text
         .split("\n")
         .map((line) => "> " + line)
         .join("\n");
-      let block = "选中内容：\n" + quoted;
+      const heading = images.length ? "选中内容（重点强调）：" : "选中内容：";
+      let block = heading + "\n" + quoted;
       if (cut.truncated) {
         block += "\n\n（原文共 " + cut.originalLength + " 字，只送前 " + MAX_SELECTION + " 字）";
       }
@@ -92,6 +98,8 @@
     if (title) return p + " " + title.slice(0, SUBJECT_TITLE_MAX);
     const text = normalizeText(src.text);
     if (text) return p + " 选中内容 " + text.length + " 字";
+    const images = fileList(src.images);
+    if (images.length) return p + " " + images.length + " 张截图";
     const files = fileList(src.files);
     if (files.length) return p + " " + files.length + " 个文件";
     return p + " 空内容";

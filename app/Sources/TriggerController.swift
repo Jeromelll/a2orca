@@ -2,8 +2,8 @@ import AppKit
 import Foundation
 
 /// 触发「派活」的来源。
-/// - `doubleTapOption`：双击 ⌥ 一键通吃（有选字开文字面板，无选字自动进入框选截图，绝不弹空面板）；
-/// - `manual`：主动手动入口（引导窗口「试着派活」/ 菜单点击），允许打开手输面板。
+/// - `doubleTapOption`：双击 ⌥（默认自动附带当前窗口截图 AppShot，有选字一并附带强调；关闭默认 AppShot 时回退「有选字发文字、无选字框选截图」）；
+/// - `manual`：主动手动入口（控制台「试着派活」/ 菜单点击），允许打开手输面板。
 enum TextTriggerSource: Equatable {
     case doubleTapOption
     case manual
@@ -11,9 +11,9 @@ enum TextTriggerSource: Equatable {
 
 /// 触发判定结果（纯数据，便于离屏与 `--self-check` 直接单测）。
 enum TextTriggerAction: Equatable {
-    /// 打开文字派活面板（带选中文字或手动输入提示）。
-    case openPanel(text: String, notice: String?)
-    /// 进入框选截图（刚确认无选字或无辅助功能权限时切入；可选轻量提示文案）。
+    /// 打开派活面板（可同时带自动窗口截图 AppShot 与选中文字，或单独带其中之一）。
+    case openPanel(text: String, screenshot: AppShotResult?, notice: String?)
+    /// 进入手动框选截图遮罩。
     case startScreenshot(notice: String?)
     /// 仅发轻量非阻塞系统通知，绝不弹空面板、绝不抢焦点。
     case notifyOnly(title: String, message: String)
@@ -21,50 +21,97 @@ enum TextTriggerAction: Equatable {
     case ignore(reason: String)
 }
 
-/// 纯策略：决定「双击 ⌥ 一键通吃」或手动入口在不同权限与选区结果下的唯一动作。
+/// 纯策略：决定「双击 ⌥」或手动入口在不同权限、开关与抓取结果下的唯一动作。
 enum TextTriggerPolicy {
     static func isValidSelection(_ text: String?) -> Bool {
         SelectionReader.isValidSelection(text)
     }
 
-    /// 读选区之前：检查辅助功能权限。返回 nil 表示权限就绪、继续读选区。
+    /// 抓取之前：检查权限状态。返回 nil 表示可继续进入后台抓取阶段。
     static func decideBeforeReading(
         source: TextTriggerSource,
         accessibilityTrusted: Bool,
-        screenCaptureGranted: Bool
+        screenCaptureGranted: Bool,
+        autoAppShot: Bool = true
     ) -> TextTriggerAction? {
         if accessibilityTrusted { return nil }
         switch source {
         case .doubleTapOption:
             if screenCaptureGranted {
-                // 本 App 窗口内本地监听仍可触发；若已授录屏权限先切入框选截图，并提醒开启辅助功能后才可在外部 App 全局双击 ⌥ 与抓选字。
+                if autoAppShot {
+                    // 已授录屏且开启默认 AppShot：允许继续后台抓 AppShot（跳过 AX 选字），绝不阻塞。
+                    return nil
+                }
                 return .startScreenshot(
                     notice: "未授辅助功能权限，已切入框选截图；外部 App 响应双击 ⌥ 与抓取选中文字需先开启「辅助功能」。"
                 )
             }
             return .notifyOnly(
-                title: "A2Orca 需要辅助功能权限",
-                message: "外部 App 响应双击 ⌥ 与读取选中文字需开启「辅助功能」，框选截图需开启「屏幕录制」（系统设置 → 隐私与安全性）。"
+                title: "A2Orca 需要系统权限",
+                message: "外部 App 响应双击 ⌥ 与读取选中文字需开启「辅助功能」，默认附带窗口截图需开启「屏幕录制」（系统设置 → 隐私与安全性）。"
             )
         case .manual:
             return .openPanel(
                 text: "",
+                screenshot: nil,
                 notice: "还没有辅助功能权限：已弹出系统授权提示。授权后双击 ⌥ 即可自动抓选字；这里也可以直接手输。"
             )
         }
     }
 
-    /// 读选区之后：有有效选中文字进文字面板，无选中文字时按来源分流（双击 ⌥ 切入框选截图或轻量通知）。
-    static func decideAfterReading(
+    /// 抓取之后：按 `autoAppShot` 与实际产物分流，严守「无图且无字时绝不弹空面板」红线。
+    static func decideAfterCapture(
         source: TextTriggerSource,
         text: String?,
-        screenCaptureGranted: Bool
+        appShot: AppShotResult?,
+        autoAppShot: Bool,
+        screenCaptureGranted: Bool,
+        accessibilityTrusted: Bool = true
     ) -> TextTriggerAction {
-        if let text, isValidSelection(text) {
-            return .openPanel(text: text, notice: nil)
-        }
+        let validText = (text != nil && isValidSelection(text)) ? text! : ""
+        let hasText = !validText.isEmpty
+        let hasShot = appShot != nil
+
         switch source {
+        case .manual:
+            if hasShot || hasText {
+                return .openPanel(text: validText, screenshot: appShot, notice: nil)
+            }
+            return .openPanel(
+                text: "",
+                screenshot: nil,
+                notice: "没读到选中文字（这个 App 可能不暴露选区）。直接手输要发的内容就行。"
+            )
+
         case .doubleTapOption:
+            if autoAppShot {
+                if hasShot && hasText {
+                    return .openPanel(text: validText, screenshot: appShot, notice: nil)
+                }
+                if hasShot {
+                    let notice = accessibilityTrusted
+                        ? nil
+                        : "已附窗口截图；授予「辅助功能」后可在外部 App 响应双击 ⌥ 并附带选中文字。"
+                    return .openPanel(text: "", screenshot: appShot, notice: notice)
+                }
+                if hasText {
+                    let notice = screenCaptureGranted
+                        ? nil
+                        : "未授屏幕录制权限，本次仅发送选中文字（开启屏幕录制后默认附带窗口截图）。"
+                    return .openPanel(text: validText, screenshot: nil, notice: notice)
+                }
+                return .notifyOnly(
+                    title: "A2Orca 未获取到窗口截图或选中文字",
+                    message: screenCaptureGranted
+                        ? "未检测到选中文字，窗口截图也未成功；请重试或从菜单栏点「框选截图」。"
+                        : "未检测到选中文字；请到「系统设置 → 隐私与安全性 → 屏幕录制」勾选 A2Orca 并退出重开，双击 ⌥ 将默认附带窗口截图。"
+                )
+            }
+
+            // autoAppShot == false：回退经典「有选字发文字、无选字进手动框选截图」行为。
+            if hasText {
+                return .openPanel(text: validText, screenshot: nil, notice: nil)
+            }
             if screenCaptureGranted {
                 return .startScreenshot(notice: nil)
             }
@@ -72,24 +119,35 @@ enum TextTriggerPolicy {
                 title: "A2Orca 未检测到选中文字",
                 message: "未检测到选中文字；如需双击 ⌥ 自动框选截图，请到「系统设置 → 隐私与安全性 → 屏幕录制」勾选 A2Orca 并退出重开。"
             )
-        case .manual:
-            return .openPanel(
-                text: "",
-                notice: "没读到选中文字（这个 App 可能不暴露选区）。直接手输要发的内容就行。"
-            )
         }
+    }
+
+    /// 兼容旧调用点（默认按 `autoAppShot = false` 的纯文本分流）。
+    static func decideAfterReading(
+        source: TextTriggerSource,
+        text: String?,
+        screenCaptureGranted: Bool
+    ) -> TextTriggerAction {
+        decideAfterCapture(
+            source: source,
+            text: text,
+            appShot: nil,
+            autoAppShot: false,
+            screenCaptureGranted: screenCaptureGranted,
+            accessibilityTrusted: true
+        )
     }
 }
 
-/// 单次选区读取的凭证：携带唯一代数 id 与线程安全取消令牌。
+/// 单次选区/截图读取的凭证：携带唯一代数 id 与线程安全取消令牌。
 struct SelectionReadTicket {
     let id: UInt64
     let cancellation: ReadCancellationToken
 }
 
 /// 保护 `readingSelection` 标志位的状态闸：
-/// - 防止重复触发导致并发读选区；
-/// - 带超时看门狗，即使底层 AX/剪贴板卡死也会在超时后自动取消后台令牌、复位状态并丢弃过期回调。
+/// - 防止重复触发导致并发读选区/并发截图；
+/// - 带超时看门狗，即使底层 AX/剪贴板/screencapture 卡死也会在超时后自动取消后台令牌、复位状态并丢弃过期回调。
 final class SelectionReadGate {
     private(set) var isReading = false
     private var activeToken: UInt64 = 0
@@ -101,7 +159,7 @@ final class SelectionReadGate {
         self.queue = queue
     }
 
-    func begin(timeout: TimeInterval = 2.5, onTimeout: @escaping () -> Void) -> SelectionReadTicket? {
+    func begin(timeout: TimeInterval = 3.5, onTimeout: @escaping () -> Void) -> SelectionReadTicket? {
         guard !isReading else { return nil }
         isReading = true
         activeToken &+= 1
@@ -141,15 +199,42 @@ final class SelectionReadGate {
     }
 }
 
-/// 编排「双击 ⌥ 一键通吃」与手动派活流程（依赖全部可注入，供离屏测试无副作用验证）。
+/// 并行后台抓取时的线程安全结果容器。
+private final class ParallelCaptureBox {
+    private let lock = NSLock()
+    private var textValue: String?
+    private var shotValue: AppShotResult?
+
+    func setText(_ value: String?) {
+        lock.lock()
+        textValue = value
+        lock.unlock()
+    }
+
+    func setShot(_ value: AppShotResult?) {
+        lock.lock()
+        shotValue = value
+        lock.unlock()
+    }
+
+    func snapshot() -> (text: String?, shot: AppShotResult?) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (textValue, shotValue)
+    }
+}
+
+/// 编排「双击 ⌥（默认并行 AppShot + 选字强调）」与手动派活流程（依赖全部可注入，供离屏测试无副作用验证）。
 final class TextTriggerCoordinator {
     private let gate: SelectionReadGate
     private let isBlocked: () -> Bool
     private let isAccessibilityTrusted: () -> Bool
     private let isScreenCaptureGranted: () -> Bool
+    private let isAutoAppShotEnabled: () -> Bool
     private let promptAccessibility: () -> Void
     private let readSelection: (TextTriggerSource, pid_t?, ReadCancellationToken) -> String?
-    private let openPanel: (_ text: String, _ notice: String?, _ shouldRestoreFocus: Bool) -> Void
+    private let captureAppShot: (pid_t?, ReadCancellationToken) -> AppShotResult?
+    private let openPanel: (_ text: String, _ screenshot: AppShotResult?, _ notice: String?, _ shouldRestoreFocus: Bool) -> Void
     private let startScreenshot: (_ notice: String?) -> Void
     private let notify: (_ title: String, _ message: String) -> Void
     private let readQueue: DispatchQueue
@@ -162,21 +247,25 @@ final class TextTriggerCoordinator {
         isBlocked: @escaping () -> Bool,
         isAccessibilityTrusted: @escaping () -> Bool,
         isScreenCaptureGranted: @escaping () -> Bool,
+        isAutoAppShotEnabled: @escaping () -> Bool = { false },
         promptAccessibility: @escaping () -> Void,
         readSelection: @escaping (TextTriggerSource, pid_t?, ReadCancellationToken) -> String?,
-        openPanel: @escaping (_ text: String, _ notice: String?, _ shouldRestoreFocus: Bool) -> Void,
+        captureAppShot: @escaping (pid_t?, ReadCancellationToken) -> AppShotResult? = { _, _ in nil },
+        openPanel: @escaping (_ text: String, _ screenshot: AppShotResult?, _ notice: String?, _ shouldRestoreFocus: Bool) -> Void,
         startScreenshot: @escaping (_ notice: String?) -> Void,
         notify: @escaping (_ title: String, _ message: String) -> Void,
         readQueue: DispatchQueue = DispatchQueue.global(qos: .userInitiated),
         mainQueue: DispatchQueue = .main,
-        readTimeout: TimeInterval = 2.5
+        readTimeout: TimeInterval = 3.5
     ) {
         self.gate = SelectionReadGate(queue: mainQueue)
         self.isBlocked = isBlocked
         self.isAccessibilityTrusted = isAccessibilityTrusted
         self.isScreenCaptureGranted = isScreenCaptureGranted
+        self.isAutoAppShotEnabled = isAutoAppShotEnabled
         self.promptAccessibility = promptAccessibility
         self.readSelection = readSelection
+        self.captureAppShot = captureAppShot
         self.openPanel = openPanel
         self.startScreenshot = startScreenshot
         self.notify = notify
@@ -192,6 +281,8 @@ final class TextTriggerCoordinator {
         }
 
         let trusted = isAccessibilityTrusted()
+        let screenGranted = isScreenCaptureGranted()
+        let autoShot = isAutoAppShotEnabled()
         if !trusted {
             promptAccessibility()
         }
@@ -199,24 +290,28 @@ final class TextTriggerCoordinator {
         if let earlyAction = TextTriggerPolicy.decideBeforeReading(
             source: source,
             accessibilityTrusted: trusted,
-            screenCaptureGranted: isScreenCaptureGranted()
+            screenCaptureGranted: screenGranted,
+            autoAppShot: autoShot
         ) {
             apply(earlyAction, shouldRestoreFocus: !isFrontmostSelf)
             return
         }
 
-        // 手动从引导窗口点「试着派活」时，前台就是本 App：别在自己身上模拟 ⌘C，直接开手输面板。
+        // 手动从控制台点「试着派活」时，前台就是本 App：别在自己身上模拟 ⌘C，直接开手输面板。
         if source == .manual && isFrontmostSelf {
-            openPanel("", "直接手输要发的内容就行，也可以在其他 App 里双击 ⌥ 派活。", false)
+            openPanel("", nil, "直接手输要发的内容就行，也可以在其他 App 里双击 ⌥ 派活。", false)
             return
         }
 
-        // 双击 ⌥ 时若前台是本 App 自己，不模拟 ⌘C 读自己，直接走无选区分流（进框选截图或轻量提示）。
+        // 双击 ⌥ 时若前台是本 App 自己：不截自己也不对自己发 ⌘C，有录屏进框选截图，无录屏发提示。
         if source == .doubleTapOption && isFrontmostSelf {
-            let action = TextTriggerPolicy.decideAfterReading(
+            let action = TextTriggerPolicy.decideAfterCapture(
                 source: .doubleTapOption,
                 text: nil,
-                screenCaptureGranted: isScreenCaptureGranted()
+                appShot: nil,
+                autoAppShot: false,
+                screenCaptureGranted: screenGranted,
+                accessibilityTrusted: trusted
             )
             apply(action, shouldRestoreFocus: false)
             return
@@ -224,40 +319,66 @@ final class TextTriggerCoordinator {
 
         guard let ticket = gate.begin(timeout: readTimeout, onTimeout: { [weak self] in
             guard let self else { return }
-            NSLog("A2Orca selection read timed out after %.2fs; cancellation signaled & reading gate reset", self.readTimeout)
+            NSLog("A2Orca capture/selection timed out after %.2fs; cancellation signaled & reading gate reset", self.readTimeout)
             switch source {
             case .doubleTapOption:
-                self.notify("A2Orca 读取选区超时", "目标应用响应过慢，请重试或稍后再双击 ⌥。")
+                self.notify("A2Orca 抓取上下文超时", "目标应用响应过慢，请重试或稍后再双击 ⌥。")
             case .manual:
-                self.openPanel("", "读取选中文字超时，可以直接手输内容发送。", !isFrontmostSelf)
+                self.openPanel("", nil, "读取选中文字超时，可以直接手输内容发送。", !isFrontmostSelf)
             }
         }) else {
             return
         }
 
-        readQueue.async { [weak self] in
-            guard let self else { return }
-            let text = self.readSelection(source, sourcePID, ticket.cancellation)
-            self.mainQueue.async { [weak self] in
+        let shouldReadSelection = trusted
+        let shouldCaptureShot = (source == .doubleTapOption) && autoShot && screenGranted
+        let box = ParallelCaptureBox()
+        let group = DispatchGroup()
+
+        if shouldReadSelection {
+            group.enter()
+            readQueue.async { [weak self] in
+                defer { group.leave() }
                 guard let self else { return }
-                guard self.gate.finish(token: ticket.id) else {
-                    NSLog("A2Orca selection read completed after timeout; discarding stale result")
-                    return
-                }
-                let action = TextTriggerPolicy.decideAfterReading(
-                    source: source,
-                    text: text,
-                    screenCaptureGranted: self.isScreenCaptureGranted()
-                )
-                self.apply(action, shouldRestoreFocus: !isFrontmostSelf)
+                let text = self.readSelection(source, sourcePID, ticket.cancellation)
+                box.setText(text)
             }
+        }
+
+        if shouldCaptureShot {
+            group.enter()
+            readQueue.async { [weak self] in
+                defer { group.leave() }
+                guard let self else { return }
+                let shot = self.captureAppShot(sourcePID, ticket.cancellation)
+                box.setShot(shot)
+            }
+        }
+
+        group.notify(queue: mainQueue) { [weak self] in
+            guard let self else { return }
+            let result = box.snapshot()
+            guard self.gate.finish(token: ticket.id) else {
+                NSLog("A2Orca capture/selection completed after timeout; discarding stale result")
+                Screenshot.remove(result.shot?.url)
+                return
+            }
+            let action = TextTriggerPolicy.decideAfterCapture(
+                source: source,
+                text: result.text,
+                appShot: result.shot,
+                autoAppShot: autoShot,
+                screenCaptureGranted: self.isScreenCaptureGranted(),
+                accessibilityTrusted: trusted
+            )
+            self.apply(action, shouldRestoreFocus: !isFrontmostSelf)
         }
     }
 
     private func apply(_ action: TextTriggerAction, shouldRestoreFocus: Bool) {
         switch action {
-        case .openPanel(let text, let notice):
-            openPanel(text, notice, shouldRestoreFocus)
+        case .openPanel(let text, let screenshot, let notice):
+            openPanel(text, screenshot, notice, shouldRestoreFocus)
         case .startScreenshot(let notice):
             NSLog("A2Orca switching to screenshot overlay (notice=%@)", notice ?? "none")
             startScreenshot(notice)
