@@ -97,10 +97,35 @@ export default defineCheck({
       'a2orca.listHistory': emptyHistory
     }
   },
+  pendingPermissions: {
+    requests: {
+      'a2orca.getSnapshot': {
+        ...baseSnapshot,
+        accessibilityTrusted: null,
+        screenCaptureGranted: null
+      },
+      'a2orca.listHistory': emptyHistory
+    }
+  },
   withFailedHistory: {
     requests: {
       'a2orca.getSnapshot': baseSnapshot,
       'a2orca.listHistory': failedHistory
+    }
+  },
+  legacyVersion: {
+    requests: {
+      'a2orca.getSnapshot': {
+        ...baseSnapshot,
+        cliSupported: false,
+        version: '2.3.2',
+        helperRunning: true,
+        helperPids: [2320],
+        accessibilityTrusted: null,
+        screenCaptureGranted: null,
+        error: '已安装的 A2Orca 版本（2.3.2）低于 3.0.0，请升级到 3.0.0 后再由插件托管。'
+      },
+      'a2orca.listHistory': emptyHistory
     }
   },
   uninstalled: {
@@ -112,8 +137,8 @@ export default defineCheck({
         version: null,
         helperRunning: false,
         helperPids: [],
-        accessibilityTrusted: false,
-        screenCaptureGranted: false,
+        accessibilityTrusted: null,
+        screenCaptureGranted: null,
         settings: {
           defaultNewChat: true,
           autoAppShot: true,

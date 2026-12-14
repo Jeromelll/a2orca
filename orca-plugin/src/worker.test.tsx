@@ -39,7 +39,7 @@ function makeHistory(overrides: Partial<HistoryResult> = {}): HistoryResult {
   }
 }
 
-test('buildStatusBarPatch maps healthy, missing-permissions, and stopped states accurately', () => {
+test('buildStatusBarPatch maps healthy, missing-permissions, pending-null, and stopped states accurately', () => {
   const healthy = buildStatusBarPatch(makeSnapshot())
   assert.equal(healthy.id, 'a2orca-status')
   assert.equal(healthy.tone, 'success')
@@ -49,7 +49,20 @@ test('buildStatusBarPatch maps healthy, missing-permissions, and stopped states 
   assert.equal(missingPerm.tone, 'warning')
   assert.equal(missingPerm.text, 'A2Orca · 待授权')
 
-  const stopped = buildStatusBarPatch(makeSnapshot({ helperRunning: false, helperPids: [] }))
+  const pendingPerm = buildStatusBarPatch(
+    makeSnapshot({ accessibilityTrusted: null, screenCaptureGranted: null })
+  )
+  assert.equal(pendingPerm.tone, 'neutral')
+  assert.equal(pendingPerm.text, 'A2Orca · 检测中')
+
+  const stopped = buildStatusBarPatch(
+    makeSnapshot({
+      helperRunning: false,
+      helperPids: [],
+      accessibilityTrusted: null,
+      screenCaptureGranted: null
+    })
+  )
   assert.equal(stopped.tone, 'neutral')
   assert.equal(stopped.text, 'A2Orca · 未启动')
 })
@@ -151,5 +164,32 @@ test('worker handles panel requests, updates status bar, executes commands, and 
   assert.ok(worker.posts.some((p) => p.event === 'a2orca.historyChanged'))
   assert.deepEqual(worker.refusals, [])
 
+  await worker.deactivate()
+})
+
+test('worker initial/poll refresh posts a2orca.snapshot to open panels', async () => {
+  const snap = makeSnapshot({ accessibilityTrusted: true, screenCaptureGranted: true })
+  const service: A2OrcaService = {
+    getSnapshot: async () => snap,
+    startHelper: async () => ({ ok: true, message: 'ok', snapshot: snap }),
+    stopHelper: async () => ({ ok: true, message: 'ok', snapshot: snap }),
+    restartHelper: async () => ({ ok: true, message: 'ok', snapshot: snap }),
+    setTargetBot: async () => ({ ok: true, message: 'ok', snapshot: snap }),
+    setPref: async () => ({ ok: true, message: 'ok', snapshot: snap }),
+    openPrivacy: async () => ({ ok: true, message: 'ok' }),
+    triggerHelper: async () => ({ ok: true, message: 'ok' }),
+    listHistory: async () => makeHistory(),
+    retryHistory: async () => ({ ok: true, message: 'ok', history: makeHistory() })
+  }
+
+  const host = mockHost({ capabilities: ['notifications:show'] })
+  const workerModule = createWorkerModule({
+    service,
+    enablePolling: false,
+    refreshOnActivate: true
+  })
+  const worker = await mountWorker(workerModule, { host })
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.ok(worker.posts.some((p) => p.event === 'a2orca.snapshot'))
   await worker.deactivate()
 })

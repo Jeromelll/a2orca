@@ -19,8 +19,8 @@ export type A2OrcaSnapshot = {
   bundleIdentifier: string
   helperRunning: boolean
   helperPids: number[]
-  accessibilityTrusted: boolean
-  screenCaptureGranted: boolean
+  accessibilityTrusted: boolean | null
+  screenCaptureGranted: boolean | null
   settings: HelperSettings
   bots: string[]
   targetBot: string | null

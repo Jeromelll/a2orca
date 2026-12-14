@@ -21,11 +21,134 @@ enum HelperTriggerKind: String, Equatable {
     case shot
 }
 
+/// 运行中的 Helper 本体原子落盘的真实状态记录。
+/// 权限字段只能由运行中的 Helper 进程自身调用 TCC API 写入，CLI 子进程绝不自测 TCC（避免继承宿主进程权限）。
+struct HelperStatusRecord: Codable, Equatable {
+    let pid: Int32
+    let version: String
+    let bundleIdentifier: String
+    let accessibilityTrusted: Bool
+    let screenCaptureGranted: Bool
+    let updatedAt: String
+}
+
+/// 原子读写 `~/Library/Application Support/a2orca/helper-status.json`（支持 `A2ORCA_HELPER_STATUS_PATH` 注入隔离测试路径）。
+enum HelperStatusStore {
+    /// 超过该秒数未刷新的状态文件视为过期，CLI 侧返回 `null` 而非陈旧权限值。
+    static let maxFreshAgeSeconds: TimeInterval = 120.0
+
+    static func statusURL(
+        overridePath: String? = nil,
+        env: [String: String] = ProcessInfo.processInfo.environment
+    ) -> URL {
+        if let overridePath = nonEmpty(overridePath) {
+            return URL(fileURLWithPath: (overridePath as NSString).expandingTildeInPath)
+        }
+        if let envPath = nonEmpty(env["A2ORCA_HELPER_STATUS_PATH"]) {
+            return URL(fileURLWithPath: (envPath as NSString).expandingTildeInPath)
+        }
+        return BotCatalog.configPath(env: env)
+            .deletingLastPathComponent()
+            .appendingPathComponent("helper-status.json")
+    }
+
+    static func formatISO8601(_ date: Date = Date()) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.string(from: date)
+    }
+
+    static func parseISO8601(_ raw: String) -> Date? {
+        guard !raw.isEmpty else { return nil }
+        let withFrac = ISO8601DateFormatter()
+        withFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = withFrac.date(from: raw) { return date }
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        return plain.date(from: raw)
+    }
+
+    static func isRecordFresh(
+        _ record: HelperStatusRecord,
+        now: Date = Date(),
+        maxAge: TimeInterval = maxFreshAgeSeconds
+    ) -> Bool {
+        guard let updated = parseISO8601(record.updatedAt) else { return false }
+        let age = now.timeIntervalSince(updated)
+        return age <= maxAge && age >= -60.0
+    }
+
+    static func writeAtomic(_ record: HelperStatusRecord, to url: URL) throws {
+        let fm = FileManager.default
+        let dir = url.deletingLastPathComponent()
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        var data = try encoder.encode(record)
+        data.append(0x0A)
+
+        let tempURL = dir.appendingPathComponent(
+            ".\(url.lastPathComponent).\(ProcessInfo.processInfo.processIdentifier).\(UUID().uuidString).tmp"
+        )
+        do {
+            try data.write(to: tempURL, options: .atomic)
+            if fm.fileExists(atPath: url.path) {
+                _ = try fm.replaceItemAt(url, withItemAt: tempURL)
+            } else {
+                try fm.moveItem(at: tempURL, to: url)
+            }
+        } catch {
+            try? fm.removeItem(at: tempURL)
+            throw error
+        }
+    }
+
+    static func read(from url: URL) -> HelperStatusRecord? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(HelperStatusRecord.self, from: data)
+    }
+
+    /// 退出清理：仅当文件内 `pid` 等于自身时删除，避免误删新启动实例的状态文件。
+    static func removeIfOwned(pid: Int32, at url: URL) {
+        guard let record = read(from: url), record.pid == pid else { return }
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    static func writeLiveSnapshot(
+        pid: Int32 = ProcessInfo.processInfo.processIdentifier,
+        version: String = AppInfo.version,
+        bundleIdentifier: String = Bundle.main.bundleIdentifier ?? AppInfo.bundleIdentifier,
+        accessibilityTrusted: Bool = Permissions.accessibilityTrusted,
+        screenCaptureGranted: Bool = Permissions.screenCaptureGranted,
+        now: Date = Date(),
+        to url: URL = statusURL()
+    ) throws {
+        let record = HelperStatusRecord(
+            pid: pid,
+            version: version,
+            bundleIdentifier: bundleIdentifier,
+            accessibilityTrusted: accessibilityTrusted,
+            screenCaptureGranted: screenCaptureGranted,
+            updatedAt: formatISO8601(now)
+        )
+        try writeAtomic(record, to: url)
+    }
+
+    private static func nonEmpty(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+}
+
 /// CLI 隔离与注入参数（供单测在独立 suite/目录运行，绝不触碰真实偏好与 LaunchAgents）。
 struct HelperCLIOptions: Equatable {
     var defaultsSuite: String?
     var configPath: String?
     var launchAgentDir: String?
+    var statusFilePath: String?
     var bundleIdOverride: String?
     var notifyNameOverride: String?
 
@@ -72,9 +195,32 @@ struct HelperStatusPayload: Encodable, Equatable {
     let bundleIdentifier: String
     let helperRunning: Bool
     let helperPids: [Int32]
-    let accessibilityTrusted: Bool
-    let screenCaptureGranted: Bool
+    /// 仅来自运行中 Helper 本体落盘且 PID 匹配的状态文件；未运行/缺失/PID 不匹配/过期一律为 nil（JSON null）。
+    let accessibilityTrusted: Bool?
+    /// 仅来自运行中 Helper 本体落盘且 PID 匹配的状态文件；未运行/缺失/PID 不匹配/过期一律为 nil（JSON null）。
+    let screenCaptureGranted: Bool?
     let settings: HelperSettingsPayload
+
+    enum CodingKeys: String, CodingKey {
+        case version
+        case bundleIdentifier
+        case helperRunning
+        case helperPids
+        case accessibilityTrusted
+        case screenCaptureGranted
+        case settings
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(version, forKey: .version)
+        try container.encode(bundleIdentifier, forKey: .bundleIdentifier)
+        try container.encode(helperRunning, forKey: .helperRunning)
+        try container.encode(helperPids, forKey: .helperPids)
+        try container.encode(accessibilityTrusted, forKey: .accessibilityTrusted)
+        try container.encode(screenCaptureGranted, forKey: .screenCaptureGranted)
+        try container.encode(settings, forKey: .settings)
+    }
 }
 
 struct HelperCLIResult: Equatable {
@@ -84,13 +230,13 @@ struct HelperCLIResult: Equatable {
 }
 
 /// 依赖注入集合：默认连接本机真实 API，离屏单测可全量替身。
+/// 注意：特意不包含 TCC 权限回调，从结构上杜绝 `--status-json` 子进程自调 TCC API。
 struct HelperCLIDependencies {
     var versionProvider: () -> String
     var bundleIdentifierProvider: () -> String
     var runningPidsProvider: (_ bundleIdentifier: String) -> [Int32]
-    var accessibilityProvider: () -> Bool
-    var screenCaptureProvider: () -> Bool
-    var postDistributedNotification: (_ name: String) -> Void
+    var nowProvider: () -> Date
+    var postDistributedNotification: (_ name: String, _ object: String?) -> Void
     var openPrivacyPane: (_ accessibility: Bool) -> Void
 
     static func live() -> HelperCLIDependencies {
@@ -105,12 +251,11 @@ struct HelperCLIDependencies {
                     .filter { $0 != selfPID }
                     .sorted()
             },
-            accessibilityProvider: { Permissions.accessibilityTrusted },
-            screenCaptureProvider: { Permissions.screenCaptureGranted },
-            postDistributedNotification: { name in
+            nowProvider: { Date() },
+            postDistributedNotification: { name, object in
                 DistributedNotificationCenter.default().postNotificationName(
                     Notification.Name(name),
-                    object: nil,
+                    object: object,
                     userInfo: nil,
                     deliverImmediately: true
                 )
@@ -123,7 +268,8 @@ struct HelperCLIDependencies {
 }
 
 /// 跨进程设置热更新监听：Helper 进程在主线程监听 `prefsChanged` 分布式通知，
-/// 收到后同步 UserDefaults 并回调更新内存设置与 Dock 激活策略，无需重启进程。
+/// 若通知携带 `object: "<key>=<true|false>"`，直接主线程写入本进程 UserDefaults，消除跨进程偏好缓存延迟，
+/// 随后回调刷新 Dock 激活策略与状态文件，无需重启进程。
 final class HelperPrefsSyncObserver {
     private let center: DistributedNotificationCenter
     private let notificationName: String
@@ -143,9 +289,17 @@ final class HelperPrefsSyncObserver {
             forName: Notification.Name(notificationName),
             object: nil,
             queue: .main
-        ) { [weak self] _ in
+        ) { [weak self] note in
             guard let self else { return }
             let defaults = self.defaultsProvider()
+            if let payload = HelperCLI.parsePrefNotificationObject(note.object as? String) {
+                switch payload.key {
+                case .defaultNewChat, .autoAppShot, .showInDock:
+                    defaults.set(payload.value, forKey: payload.key.rawValue)
+                case .launchAtLogin:
+                    break
+                }
+            }
             defaults.synchronize()
             let previous = Settings.storage
             Settings.storage = defaults
@@ -180,6 +334,7 @@ enum HelperCLI {
             defaultsSuite: nonEmpty(env["A2ORCA_DEFAULTS_SUITE"]),
             configPath: nonEmpty(env["A2ORCA_CONFIG_PATH"]),
             launchAgentDir: nonEmpty(env["A2ORCA_LAUNCH_AGENT_DIR"]),
+            statusFilePath: nonEmpty(env["A2ORCA_HELPER_STATUS_PATH"]),
             bundleIdOverride: nonEmpty(env["A2ORCA_BUNDLE_ID"]),
             notifyNameOverride: nonEmpty(env["A2ORCA_NOTIFY_NAME"])
         )
@@ -207,6 +362,12 @@ enum HelperCLI {
             case "--launch-agent-dir":
                 if nextIndex < args.endIndex {
                     options.launchAgentDir = nonEmpty(args[nextIndex])
+                    index = args.index(after: nextIndex)
+                    continue
+                }
+            case "--status-file":
+                if nextIndex < args.endIndex {
+                    options.statusFilePath = nonEmpty(args[nextIndex])
                     index = args.index(after: nextIndex)
                     continue
                 }
@@ -272,7 +433,21 @@ enum HelperCLI {
         }
     }
 
-    /// 执行纯 CLI 子命令（不会初始化 NSApplication，也不会弹任何窗口）。
+    static func formatPrefNotificationObject(key: HelperPrefKey, value: Bool) -> String {
+        "\(key.rawValue)=\(value ? "true" : "false")"
+    }
+
+    static func parsePrefNotificationObject(_ raw: String?) -> (key: HelperPrefKey, value: Bool)? {
+        guard let raw else { return nil }
+        let parts = raw.split(separator: "=", maxSplits: 1).map(String.init)
+        guard parts.count == 2,
+              let key = HelperPrefKey(rawValue: parts[0]),
+              let value = parseStrictBool(parts[1])
+        else { return nil }
+        return (key, value)
+    }
+
+    /// 执行纯 CLI 子命令（不会初始化 NSApplication，不会自调 TCC API，也不会弹任何窗口）。
     static func execute(
         command: HelperCLICommand,
         options: HelperCLIOptions = HelperCLIOptions(),
@@ -311,13 +486,25 @@ enum HelperCLI {
         case .statusJSON:
             Settings.storage.synchronize()
             let pids = dependencies.runningPidsProvider(bundleID)
+            let running = !pids.isEmpty
+            let statusURL = HelperStatusStore.statusURL(overridePath: options.statusFilePath, env: env)
+            let verifiedRecord: HelperStatusRecord? = {
+                guard running,
+                      let record = HelperStatusStore.read(from: statusURL),
+                      pids.contains(record.pid),
+                      record.bundleIdentifier == bundleID,
+                      HelperStatusStore.isRecordFresh(record, now: dependencies.nowProvider())
+                else { return nil }
+                return record
+            }()
+
             let payload = HelperStatusPayload(
                 version: dependencies.versionProvider(),
                 bundleIdentifier: bundleID,
-                helperRunning: !pids.isEmpty,
+                helperRunning: running,
                 helperPids: pids,
-                accessibilityTrusted: dependencies.accessibilityProvider(),
-                screenCaptureGranted: dependencies.screenCaptureProvider(),
+                accessibilityTrusted: verifiedRecord?.accessibilityTrusted,
+                screenCaptureGranted: verifiedRecord?.screenCaptureGranted,
                 settings: HelperSettingsPayload(
                     defaultNewChat: Settings.defaultNewChat,
                     autoAppShot: Settings.autoAppShot,
@@ -375,11 +562,12 @@ enum HelperCLI {
             }
 
             // 测试隔离模式下默认不向生产通知名广播，避免惊动真机运行中的 /Applications/A2Orca.app；
-            // 如显式传入 --notify-name，则发往指定测试通知名。
+            // 如显式传入 --notify-name，则发往指定测试通知名；通知 object 携带 key=value 消除跨进程 UserDefaults 缓存延迟。
+            let payloadObject = formatPrefNotificationObject(key: key, value: boolValue)
             if let customName = options.notifyNameOverride {
-                dependencies.postDistributedNotification(customName)
+                dependencies.postDistributedNotification(customName, payloadObject)
             } else if !options.isIsolated {
-                dependencies.postDistributedNotification(A2OrcaNotification.prefsChanged)
+                dependencies.postDistributedNotification(A2OrcaNotification.prefsChanged, payloadObject)
             }
 
             return HelperCLIResult(
@@ -418,7 +606,7 @@ enum HelperCLI {
             let notificationName = options.notifyNameOverride ?? (
                 kind == .compose ? A2OrcaNotification.triggerCompose : A2OrcaNotification.triggerShot
             )
-            dependencies.postDistributedNotification(notificationName)
+            dependencies.postDistributedNotification(notificationName, nil)
             return HelperCLIResult(exitCode: 0, stdout: "", stderr: "")
         }
     }

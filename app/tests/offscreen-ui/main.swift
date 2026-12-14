@@ -2294,14 +2294,15 @@ do {
 print("")
 
 // =========================================================================
-// [7] A2Orca 3.0.0：纯 CLI 协议（--status-json / --set-pref / --open-privacy / --trigger）与分布式通知热更新
+// [7] A2Orca 3.0.0：HelperStatusStore / 纯 CLI 协议（严禁 CLI 自调 TCC）/ 分布式通知热更新
 // =========================================================================
-print("[7] 3.0.0 Helper CLI 协议与分布式通知热更新")
+print("[7] 3.0.0 HelperStatusStore、Helper CLI 协议与分布式通知热更新")
 
 do {
     let cliTmpDir = v22TmpDir.appendingPathComponent("cli-300")
     let cliAgentsDir = cliTmpDir.appendingPathComponent("LaunchAgents")
     let cliConfigURL = cliTmpDir.appendingPathComponent("config.json")
+    let cliStatusURL = cliTmpDir.appendingPathComponent("helper-status.json")
     try? fm.createDirectory(at: cliTmpDir, withIntermediateDirectories: true)
     try? #"{"targetBot":"开发","entryChats":{"开发":"chat-dev"}}"#.write(to: cliConfigURL, atomically: true, encoding: .utf8)
 
@@ -2310,56 +2311,92 @@ do {
     cliDefaults.removePersistentDomain(forName: cliSuite)
     defer { cliDefaults.removePersistentDomain(forName: cliSuite) }
 
-    // 7.1 解析命令行参数与环境变量注入
+    // 7.1 解析命令行参数与环境变量注入（含 --status-file / A2ORCA_HELPER_STATUS_PATH）
     let parsedStatus = HelperCLI.parse(
-        arguments: ["A2Orca", "--status-json", "--defaults-suite", cliSuite, "--config-path", cliConfigURL.path, "--launch-agent-dir", cliAgentsDir.path]
+        arguments: [
+            "A2Orca", "--status-json",
+            "--defaults-suite", cliSuite,
+            "--config-path", cliConfigURL.path,
+            "--launch-agent-dir", cliAgentsDir.path,
+            "--status-file", cliStatusURL.path,
+        ]
     )
     check(
-        "HelperCLI.parse 正确解析 --status-json 与隔离路径参数",
+        "HelperCLI.parse 正确解析 --status-json 与隔离路径参数（含 --status-file）",
         parsedStatus?.command == .statusJSON
             && parsedStatus?.options.defaultsSuite == cliSuite
             && parsedStatus?.options.configPath == cliConfigURL.path
             && parsedStatus?.options.launchAgentDir == cliAgentsDir.path
+            && parsedStatus?.options.statusFilePath == cliStatusURL.path
     )
     let parsedSet = HelperCLI.parse(
         arguments: ["A2Orca", "--set-pref", "autoAppShot", "false"],
-        env: ["A2ORCA_DEFAULTS_SUITE": cliSuite, "A2ORCA_LAUNCH_AGENT_DIR": cliAgentsDir.path]
+        env: [
+            "A2ORCA_DEFAULTS_SUITE": cliSuite,
+            "A2ORCA_LAUNCH_AGENT_DIR": cliAgentsDir.path,
+            "A2ORCA_HELPER_STATUS_PATH": cliStatusURL.path,
+        ]
     )
     check(
-        "HelperCLI.parse 支持环境变量注入 A2ORCA_DEFAULTS_SUITE / A2ORCA_LAUNCH_AGENT_DIR",
+        "HelperCLI.parse 支持环境变量注入 A2ORCA_DEFAULTS_SUITE / A2ORCA_LAUNCH_AGENT_DIR / A2ORCA_HELPER_STATUS_PATH",
         parsedSet?.command == .setPref(keyRaw: "autoAppShot", valueRaw: "false")
             && parsedSet?.options.defaultsSuite == cliSuite
             && parsedSet?.options.launchAgentDir == cliAgentsDir.path
+            && parsedSet?.options.statusFilePath == cliStatusURL.path
     )
     check(
         "HelperCLI.parse 普通启动参数返回 nil（不拦截 GUI 启动）",
         HelperCLI.parse(arguments: ["A2Orca", "--background"]) == nil
     )
 
-    // 7.2 --status-json 单行 JSON 完整字段核验
-    var notifications: [String] = []
+    // 7.2 HelperStatusStore 原子落盘、读取、removeIfOwned（仅删自身 PID）与 --status-json 真实权限边界
+    var notifications: [(name: String, object: String?)] = []
     var privacyOpened: [Bool] = []
     var runningPids: [Int32] = [1001, 2002]
+    var virtualNow = Date(timeIntervalSince1970: 1_797_300_000)
     let deps = HelperCLIDependencies(
         versionProvider: { "3.0.0" },
         bundleIdentifierProvider: { "com.onorca.entry" },
         runningPidsProvider: { _ in runningPids },
-        accessibilityProvider: { true },
-        screenCaptureProvider: { true },
-        postDistributedNotification: { notifications.append($0) },
+        nowProvider: { virtualNow },
+        postDistributedNotification: { name, obj in notifications.append((name, obj)) },
         openPrivacyPane: { privacyOpened.append($0) }
     )
     let isoOptions = HelperCLIOptions(
         defaultsSuite: cliSuite,
         configPath: cliConfigURL.path,
-        launchAgentDir: cliAgentsDir.path
+        launchAgentDir: cliAgentsDir.path,
+        statusFilePath: cliStatusURL.path
+    )
+
+    // 7.2a 状态文件缺失：即便 Helper 在跑，权限字段必须是 null（绝不自调 TCC）
+    let stMissing = HelperCLI.execute(command: .statusJSON, options: isoOptions, dependencies: deps)
+    let missingObj = (try? JSONSerialization.jsonObject(with: Data(stMissing.stdout.utf8))) as? [String: Any]
+    check(
+        "--status-json 状态文件缺失时输出 accessibilityTrusted=null 与 screenCaptureGranted=null",
+        stMissing.exitCode == 0
+            && (missingObj?["helperRunning"] as? Bool) == true
+            && (missingObj?["accessibilityTrusted"] is NSNull)
+            && (missingObj?["screenCaptureGranted"] is NSNull),
+        stMissing.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+    )
+
+    // 7.2b Helper 本体落盘（PID 匹配 + 未过期）：如实输出真实布尔值
+    try? HelperStatusStore.writeLiveSnapshot(
+        pid: 1001,
+        version: "3.0.0",
+        bundleIdentifier: "com.onorca.entry",
+        accessibilityTrusted: true,
+        screenCaptureGranted: false,
+        now: virtualNow,
+        to: cliStatusURL
     )
     let stRes = HelperCLI.execute(command: .statusJSON, options: isoOptions, dependencies: deps)
     let stLine = stRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
     let stObj = (try? JSONSerialization.jsonObject(with: Data(stLine.utf8))) as? [String: Any]
     let stSet = stObj?["settings"] as? [String: Any]
     check(
-        "--status-json 输出单行合法 JSON 且包含 version/bundleIdentifier/helperRunning/helperPids/权限/settings 全字段",
+        "--status-json 在存活 PID 匹配状态文件时输出真实布尔权限及完整字段",
         stRes.exitCode == 0
             && !stLine.contains("\n")
             && (stObj?["version"] as? String) == "3.0.0"
@@ -2367,7 +2404,7 @@ do {
             && (stObj?["helperRunning"] as? Bool) == true
             && ((stObj?["helperPids"] as? [Int]) == [1001, 2002])
             && (stObj?["accessibilityTrusted"] as? Bool) == true
-            && (stObj?["screenCaptureGranted"] as? Bool) == true
+            && (stObj?["screenCaptureGranted"] as? Bool) == false
             && (stSet?["defaultNewChat"] as? Bool) == true
             && (stSet?["autoAppShot"] as? Bool) == true
             && (stSet?["showInDock"] as? Bool) == false
@@ -2375,6 +2412,53 @@ do {
             && (stSet?["targetBot"] as? String) == "开发",
         stLine
     )
+
+    // 7.2c 状态文件 PID 不在存活 helperPids 中 -> 返回 null
+    runningPids = [3003]
+    let stMismatch = HelperCLI.execute(command: .statusJSON, options: isoOptions, dependencies: deps)
+    let mismatchObj = (try? JSONSerialization.jsonObject(with: Data(stMismatch.stdout.utf8))) as? [String: Any]
+    check(
+        "--status-json 状态文件 PID 不匹配存活进程时返回 null",
+        stMismatch.exitCode == 0
+            && (mismatchObj?["accessibilityTrusted"] is NSNull)
+            && (mismatchObj?["screenCaptureGranted"] is NSNull)
+    )
+
+    // 7.2d Helper 未运行（helperPids=[]）-> 返回 null
+    runningPids = []
+    let stStopped = HelperCLI.execute(command: .statusJSON, options: isoOptions, dependencies: deps)
+    let stoppedObj = (try? JSONSerialization.jsonObject(with: Data(stStopped.stdout.utf8))) as? [String: Any]
+    check(
+        "--status-json Helper 未运行时 helperRunning=false 且权限返回 null",
+        stStopped.exitCode == 0
+            && (stoppedObj?["helperRunning"] as? Bool) == false
+            && (stoppedObj?["accessibilityTrusted"] is NSNull)
+            && (stoppedObj?["screenCaptureGranted"] is NSNull)
+    )
+
+    // 7.2e 状态文件过期（>120s）-> 返回 null
+    runningPids = [1001]
+    virtualNow = virtualNow.addingTimeInterval(180)
+    let stStale = HelperCLI.execute(command: .statusJSON, options: isoOptions, dependencies: deps)
+    let staleObj = (try? JSONSerialization.jsonObject(with: Data(stStale.stdout.utf8))) as? [String: Any]
+    check(
+        "--status-json 状态文件过期（>120s）时返回 null",
+        stStale.exitCode == 0
+            && (staleObj?["accessibilityTrusted"] is NSNull)
+            && (staleObj?["screenCaptureGranted"] is NSNull)
+    )
+
+    // 7.2f removeIfOwned：PID 不匹配不误删，PID 匹配准确删除
+    HelperStatusStore.removeIfOwned(pid: 9999, at: cliStatusURL)
+    let keptForOtherPid = fm.fileExists(atPath: cliStatusURL.path)
+    HelperStatusStore.removeIfOwned(pid: 1001, at: cliStatusURL)
+    let removedForOwnPid = !fm.fileExists(atPath: cliStatusURL.path)
+    check(
+        "HelperStatusStore.removeIfOwned 仅在 PID 匹配自身时清理状态文件",
+        keptForOtherPid && removedForOwnPid
+    )
+    virtualNow = Date(timeIntervalSince1970: 1_797_300_000)
+    runningPids = [1001, 2002]
 
     // 7.3 --set-pref 四项读写 + launchAtLogin 走 LaunchAgentManager + 隔离不惊动生产通知 + 非法参数拒绝
     let rNewChat = HelperCLI.execute(command: .setPref(keyRaw: "defaultNewChat", valueRaw: "false"), options: isoOptions, dependencies: deps)
@@ -2405,7 +2489,7 @@ do {
         rLaunchOff.exitCode == 0 && !LaunchAgentManager(agentsDirectory: cliAgentsDir).isEnabled
     )
 
-    // 非隔离（生产默认）下广播 com.onorca.entry.prefsChanged
+    // 非隔离（生产默认）下广播 com.onorca.entry.prefsChanged 且携带 object: "showInDock=false"
     let prodNotifyOpts = HelperCLIOptions(
         defaultsSuite: cliSuite,
         launchAgentDir: cliAgentsDir.path,
@@ -2413,8 +2497,10 @@ do {
     )
     _ = HelperCLI.execute(command: .setPref(keyRaw: "showInDock", valueRaw: "false"), options: prodNotifyOpts, dependencies: deps)
     check(
-        "--set-pref 持久化后发送 prefsChanged 分布式通知",
-        notifications == [A2OrcaNotification.prefsChanged]
+        "--set-pref 持久化后发送 prefsChanged 分布式通知并携带 key=value 负载",
+        notifications.count == 1
+            && notifications[0].name == A2OrcaNotification.prefsChanged
+            && notifications[0].object == "showInDock=false"
     )
 
     let badKeyRes = HelperCLI.execute(command: .setPref(keyRaw: "invalidPref", valueRaw: "true"), options: isoOptions, dependencies: deps)
@@ -2447,14 +2533,16 @@ do {
         "--trigger compose/shot 运行中发通知，未运行清晰报错非 0，非法动作非 0",
         trigCompose.exitCode == 0
             && trigShot.exitCode == 0
-            && notifications == [A2OrcaNotification.triggerCompose, A2OrcaNotification.triggerShot]
+            && notifications.map(\.name) == [A2OrcaNotification.triggerCompose, A2OrcaNotification.triggerShot]
             && trigBad.exitCode != 0
             && trigStopped.exitCode != 0
             && trigStopped.stderr.contains("未运行")
     )
 
-    // 7.6 真实 DistributedNotificationCenter 热更新验证（使用独立测试通知名，绝不广播生产名）
+    // 7.6 真实 DistributedNotificationCenter 热更新验证：通知携带 object: "showInDock=true" 时直接写入本进程 UserDefaults，消除缓存延迟
     let testNotifyName = "com.onorca.entry.test.hotreload.\(ProcessInfo.processInfo.processIdentifier).\(UUID().uuidString)"
+    cliDefaults.set(false, forKey: "showInDock")
+    cliDefaults.synchronize()
     var observedShowInDock: [Bool] = []
     let observer = HelperPrefsSyncObserver(
         notificationName: testNotifyName,
@@ -2463,11 +2551,10 @@ do {
             observedShowInDock.append(showInDock)
         }
     )
-    cliDefaults.set(true, forKey: "showInDock")
-    cliDefaults.synchronize()
+    // 不提前改 cliDefaults，直接通过分布式通知 object="showInDock=true" 驱动主线程同步写入并生效
     DistributedNotificationCenter.default().postNotificationName(
         Notification.Name(testNotifyName),
-        object: nil,
+        object: "showInDock=true",
         userInfo: nil,
         deliverImmediately: true
     )
@@ -2477,9 +2564,9 @@ do {
     }
     observer.stop()
     check(
-        "HelperPrefsSyncObserver 收到分布式通知后主线程热刷新 showInDock == true（无需重启）",
-        observedShowInDock == [true],
-        "observed=\(observedShowInDock)"
+        "HelperPrefsSyncObserver 收到携带 key=value 负载的分布式通知后立即写入并热刷新 showInDock == true（无跨进程缓存延迟）",
+        observedShowInDock == [true] && cliDefaults.bool(forKey: "showInDock") == true,
+        "observed=\(observedShowInDock) stored=\(cliDefaults.bool(forKey: "showInDock"))"
     )
 }
 

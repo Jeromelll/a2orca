@@ -181,3 +181,78 @@ test('renders uninstalled fallback state and disables helper-only controls', asy
   assert.deepEqual(view.warnings, [])
   assert.deepEqual(view.refusals, [])
 })
+
+test('renders null permission states truthfully when helper is stopped or awaiting status report, and blocks legacy <3.0.0 controls', async () => {
+  const emptyHistory: HistoryResult = {
+    entries: [],
+    stats: { total: 0, sent: 0, failed: 0, pending: 0 },
+    inspectedFiles: 0,
+    outboxDir: '/tmp/outbox'
+  }
+
+  // 1) Stopped helper: never shows 已授权, explains permissions are checked after start
+  const stoppedHost = mockHost({
+    requests: {
+      'a2orca.getSnapshot': () =>
+        makeSnapshot({
+          helperRunning: false,
+          helperPids: [],
+          accessibilityTrusted: null,
+          screenCaptureGranted: null
+        }),
+      'a2orca.listHistory': () => emptyHistory
+    }
+  })
+  view = await mount(panel, { host: stoppedHost })
+  assert.equal(view.find({ text: '已授权' }), null)
+  assert.ok(view.find({ text: /Helper 未运行，启动后可检测真实权限/ }))
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.warnings, [])
+  assert.deepEqual(view.refusals, [])
+  await view.unmount()
+
+  // 2) Running helper with null permissions (just started, awaiting helper-status.json)
+  const pendingHost = mockHost({
+    requests: {
+      'a2orca.getSnapshot': () =>
+        makeSnapshot({
+          helperRunning: true,
+          helperPids: [4102],
+          accessibilityTrusted: null,
+          screenCaptureGranted: null
+        }),
+      'a2orca.listHistory': () => emptyHistory
+    }
+  })
+  view = await mount(panel, { host: pendingHost })
+  assert.equal(view.find({ text: '已授权' }), null)
+  assert.ok(view.find({ text: /待 Helper 上报真实权限，请稍候刷新/ }))
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.warnings, [])
+  assert.deepEqual(view.refusals, [])
+  await view.unmount()
+
+  // 3) Legacy <3.0.0 running helper: disables restart and stop buttons
+  const legacyHost = mockHost({
+    requests: {
+      'a2orca.getSnapshot': () =>
+        makeSnapshot({
+          installed: true,
+          cliSupported: false,
+          version: '2.3.2',
+          helperRunning: true,
+          helperPids: [2320],
+          accessibilityTrusted: null,
+          screenCaptureGranted: null,
+          error: '已安装的 A2Orca 版本（2.3.2）低于 3.0.0，请升级后启用原生控制协议。'
+        }),
+      'a2orca.listHistory': () => emptyHistory
+    }
+  })
+  view = await mount(panel, { host: legacyHost })
+  assert.equal(view.find({ role: 'button', text: '重启' })?.disabled, true)
+  assert.equal(view.find({ role: 'button', text: '停止' })?.disabled, true)
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.warnings, [])
+  assert.deepEqual(view.refusals, [])
+})

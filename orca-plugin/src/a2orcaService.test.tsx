@@ -57,7 +57,7 @@ test('plist version parsing and >=3.0.0 CLI support gate', () => {
   assert.equal(isCliSupportedVersion(null), false)
 })
 
-test('getSnapshot degrades gracefully when uninstalled or older than 3.0.0 without spawning old binary', async () => {
+test('getSnapshot degrades gracefully when uninstalled or older than 3.0.0: truthful helperRunning and blocks start/stop/restart', async () => {
   let execCalls = 0
   const uninstalledSvc = createA2OrcaService({
     homeDir: '/Users/tester',
@@ -76,10 +76,13 @@ test('getSnapshot degrades gracefully when uninstalled or older than 3.0.0 witho
   const snapUninstalled = await uninstalledSvc.getSnapshot()
   assert.equal(snapUninstalled.installed, false)
   assert.equal(snapUninstalled.cliSupported, false)
+  assert.equal(snapUninstalled.accessibilityTrusted, null)
+  assert.equal(snapUninstalled.screenCaptureGranted, null)
   assert.deepEqual(snapUninstalled.bots, ['主'])
   assert.equal(snapUninstalled.targetBot, '主')
   assert.equal(execCalls, 0)
 
+  let helperBinCalls = 0
   const oldSvc = createA2OrcaService({
     homeDir: '/Users/tester',
     isExecutable: async () => true,
@@ -88,8 +91,16 @@ test('getSnapshot degrades gracefully when uninstalled or older than 3.0.0 witho
       if (p.endsWith('Info.plist')) return PLIST_V2
       throw new Error('ENOENT')
     },
-    execFile: async () => {
-      execCalls += 1
+    execFile: async (file) => {
+      if (file === '/bin/ps') {
+        return {
+          code: 0,
+          stdout: ' 2320 /Applications/A2Orca.app/Contents/MacOS/A2Orca --background\n',
+          stderr: '',
+          timedOut: false
+        }
+      }
+      helperBinCalls += 1
       return { code: 0, stdout: '', stderr: '', timedOut: false }
     }
   })
@@ -97,8 +108,23 @@ test('getSnapshot degrades gracefully when uninstalled or older than 3.0.0 witho
   assert.equal(snapOld.installed, true)
   assert.equal(snapOld.cliSupported, false)
   assert.equal(snapOld.version, '2.3.2')
+  assert.equal(snapOld.helperRunning, true)
+  assert.deepEqual(snapOld.helperPids, [2320])
+  assert.equal(snapOld.accessibilityTrusted, null)
+  assert.equal(snapOld.screenCaptureGranted, null)
   assert.match(snapOld.error ?? '', /3\.0\.0/)
-  assert.equal(execCalls, 0)
+  assert.equal(helperBinCalls, 0)
+
+  const startOld = await oldSvc.startHelper()
+  const stopOld = await oldSvc.stopHelper()
+  const restartOld = await oldSvc.restartHelper()
+  assert.equal(startOld.ok, false)
+  assert.equal(stopOld.ok, false)
+  assert.equal(restartOld.ok, false)
+  assert.match(startOld.message, /3\.0\.0/)
+  assert.match(stopOld.message, /3\.0\.0/)
+  assert.match(restartOld.message, /3\.0\.0/)
+  assert.equal(helperBinCalls, 0)
 })
 
 test('getSnapshot parses 3.0.0 --status-json, startHelper sanitizes ORCA_* env, stopHelper only SIGTERMs installed Helper', async () => {
@@ -157,10 +183,12 @@ test('getSnapshot parses 3.0.0 --status-json, startHelper sanitizes ORCA_* env, 
         return {
           code: 0,
           stdout: [
-            ' 5001 /Applications/A2Orca.app/Contents/MacOS/A2Orca --background',
+            running ? ' 5001 /Applications/A2Orca.app/Contents/MacOS/A2Orca --background' : '',
             ' 5002 /Users/tester/a2orca/app/.build/A2Orca.app/Contents/MacOS/A2Orca --background',
             ' 5003 /usr/bin/other'
-          ].join('\n'),
+          ]
+            .filter(Boolean)
+            .join('\n'),
           stderr: '',
           timedOut: false
         }
@@ -308,4 +336,222 @@ test('listHistory sorts descending by filename, truncates before parsing, and sk
   assert.deepEqual(res.stats, { total: 2, sent: 1, failed: 1, pending: 0 })
   assert.equal(res.inspectedFiles, 3)
   assert.equal(readPaths.includes('20261215T010000000Z-old.json'), false)
+})
+
+test('getSnapshot preserves null permission values from --status-json (never coerces null to false)', async () => {
+  const svc = createA2OrcaService({
+    homeDir: '/Users/tester',
+    isExecutable: async () => true,
+    readDir: async () => [],
+    readTextFile: async (p) => {
+      if (p.endsWith('Info.plist')) return PLIST_V3
+      throw new Error('ENOENT')
+    },
+    execFile: async (_file, args) => {
+      if (args[0] === '--status-json') {
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            version: '3.0.0',
+            bundleIdentifier: 'com.onorca.entry',
+            helperRunning: true,
+            helperPids: [6001],
+            accessibilityTrusted: null,
+            screenCaptureGranted: null,
+            settings: {
+              defaultNewChat: true,
+              autoAppShot: true,
+              showInDock: false,
+              launchAtLogin: false,
+              targetBot: null
+            }
+          }),
+          stderr: '',
+          timedOut: false
+        }
+      }
+      return { code: 0, stdout: '', stderr: '', timedOut: false }
+    }
+  })
+
+  const snap = await svc.getSnapshot()
+  assert.equal(snap.helperRunning, true)
+  assert.equal(snap.accessibilityTrusted, null)
+  assert.equal(snap.screenCaptureGranted, null)
+})
+
+test('stopHelper fails truthfully when target PID ignores SIGTERM, and restartHelper does not proceed', async () => {
+  let openCalls = 0
+  const svc = createA2OrcaService({
+    homeDir: '/Users/tester',
+    sleep: async () => {},
+    isExecutable: async () => true,
+    readDir: async () => [],
+    readTextFile: async (p) => {
+      if (p.endsWith('Info.plist')) return PLIST_V3
+      throw new Error('ENOENT')
+    },
+    killProcess: () => {
+      // Stubborn process ignores SIGTERM
+    },
+    execFile: async (file, args) => {
+      if (file === '/usr/bin/open') {
+        openCalls += 1
+        return { code: 0, stdout: '', stderr: '', timedOut: false }
+      }
+      if (file === '/bin/ps') {
+        return {
+          code: 0,
+          stdout: ' 7001 /Applications/A2Orca.app/Contents/MacOS/A2Orca --background\n',
+          stderr: '',
+          timedOut: false
+        }
+      }
+      if (args[0] === '--status-json') {
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            version: '3.0.0',
+            bundleIdentifier: 'com.onorca.entry',
+            helperRunning: true,
+            helperPids: [7001],
+            accessibilityTrusted: true,
+            screenCaptureGranted: true,
+            settings: {
+              defaultNewChat: true,
+              autoAppShot: true,
+              showInDock: false,
+              launchAtLogin: false,
+              targetBot: null
+            }
+          }),
+          stderr: '',
+          timedOut: false
+        }
+      }
+      return { code: 0, stdout: '', stderr: '', timedOut: false }
+    }
+  })
+
+  const stopRes = await svc.stopHelper()
+  assert.equal(stopRes.ok, false)
+  assert.match(stopRes.message, /7001/)
+
+  const restartRes = await svc.restartHelper()
+  assert.equal(restartRes.ok, false)
+  assert.equal(openCalls, 0)
+})
+
+test('stopHelper and restartHelper report explicit error when a non-/Applications instance is running', async () => {
+  const svc = createA2OrcaService({
+    homeDir: '/Users/tester',
+    sleep: async () => {},
+    isExecutable: async () => true,
+    readDir: async () => [],
+    readTextFile: async (p) => {
+      if (p.endsWith('Info.plist')) return PLIST_V3
+      throw new Error('ENOENT')
+    },
+    execFile: async (file, args) => {
+      if (file === '/bin/ps') {
+        return {
+          code: 0,
+          stdout: ' 8801 /Users/tester/a2orca/app/.build/A2Orca.app/Contents/MacOS/A2Orca --background\n',
+          stderr: '',
+          timedOut: false
+        }
+      }
+      if (args[0] === '--status-json') {
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            version: '3.0.0',
+            bundleIdentifier: 'com.onorca.entry',
+            helperRunning: true,
+            helperPids: [8801],
+            accessibilityTrusted: null,
+            screenCaptureGranted: null,
+            settings: {
+              defaultNewChat: true,
+              autoAppShot: true,
+              showInDock: false,
+              launchAtLogin: false,
+              targetBot: null
+            }
+          }),
+          stderr: '',
+          timedOut: false
+        }
+      }
+      return { code: 0, stdout: '', stderr: '', timedOut: false }
+    }
+  })
+
+  const stopRes = await svc.stopHelper()
+  assert.equal(stopRes.ok, false)
+  assert.match(stopRes.message, /\/Applications/)
+
+  const restartRes = await svc.restartHelper()
+  assert.equal(restartRes.ok, false)
+  assert.match(restartRes.message, /\/Applications/)
+})
+
+test('restartHelper succeeds only after old PID stops and a new distinct installed PID appears', async () => {
+  let currentPid: number | null = 9001
+  const svc = createA2OrcaService({
+    homeDir: '/Users/tester',
+    sleep: async () => {},
+    isExecutable: async () => true,
+    readDir: async () => [],
+    readTextFile: async (p) => {
+      if (p.endsWith('Info.plist')) return PLIST_V3
+      throw new Error('ENOENT')
+    },
+    killProcess: (pid) => {
+      if (pid === currentPid) currentPid = null
+    },
+    execFile: async (file, args) => {
+      if (file === '/usr/bin/open') {
+        currentPid = 9002
+        return { code: 0, stdout: '', stderr: '', timedOut: false }
+      }
+      if (file === '/bin/ps') {
+        return {
+          code: 0,
+          stdout: currentPid
+            ? ` ${currentPid} /Applications/A2Orca.app/Contents/MacOS/A2Orca --background\n`
+            : '',
+          stderr: '',
+          timedOut: false
+        }
+      }
+      if (args[0] === '--status-json') {
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            version: '3.0.0',
+            bundleIdentifier: 'com.onorca.entry',
+            helperRunning: currentPid !== null,
+            helperPids: currentPid !== null ? [currentPid] : [],
+            accessibilityTrusted: currentPid !== null ? true : null,
+            screenCaptureGranted: currentPid !== null ? true : null,
+            settings: {
+              defaultNewChat: true,
+              autoAppShot: true,
+              showInDock: false,
+              launchAtLogin: false,
+              targetBot: null
+            }
+          }),
+          stderr: '',
+          timedOut: false
+        }
+      }
+      return { code: 0, stdout: '', stderr: '', timedOut: false }
+    }
+  })
+
+  const res = await svc.restartHelper()
+  assert.equal(res.ok, true)
+  assert.deepEqual(res.snapshot?.helperPids, [9002])
 })

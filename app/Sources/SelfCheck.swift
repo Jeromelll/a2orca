@@ -330,28 +330,39 @@ enum SelfCheck {
             let defaultDockIsFalse = (Settings.showInDock == false)
             Settings.storage = prevStorage
 
-            var postedNotifications: [String] = []
+            var postedNotifications: [(name: String, object: String?)] = []
             var openedPrivacy: [Bool] = []
+            let fixedNow = Date(timeIntervalSince1970: 1_797_300_000)
             let mockDeps = HelperCLIDependencies(
                 versionProvider: { AppInfo.version },
                 bundleIdentifierProvider: { AppInfo.bundleIdentifier },
                 runningPidsProvider: { _ in [4242] },
-                accessibilityProvider: { true },
-                screenCaptureProvider: { false },
-                postDistributedNotification: { name in postedNotifications.append(name) },
+                nowProvider: { fixedNow },
+                postDistributedNotification: { name, obj in postedNotifications.append((name, obj)) },
                 openPrivacyPane: { acc in openedPrivacy.append(acc) }
             )
             let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("a2orca-sc-\(UUID().uuidString)")
+            let statusFile = tmpDir.appendingPathComponent("helper-status.json")
             defer {
                 scDefaults.removePersistentDomain(forName: scSuite)
                 try? FileManager.default.removeItem(at: tmpDir)
             }
+            try? HelperStatusStore.writeLiveSnapshot(
+                pid: 4242,
+                version: AppInfo.version,
+                bundleIdentifier: AppInfo.bundleIdentifier,
+                accessibilityTrusted: true,
+                screenCaptureGranted: false,
+                now: fixedNow,
+                to: statusFile
+            )
             let statusRes = HelperCLI.execute(
                 command: .statusJSON,
                 options: HelperCLIOptions(
                     defaultsSuite: scSuite,
                     configPath: tmpDir.appendingPathComponent("config.json").path,
-                    launchAgentDir: tmpDir.appendingPathComponent("LaunchAgents").path
+                    launchAgentDir: tmpDir.appendingPathComponent("LaunchAgents").path,
+                    statusFilePath: statusFile.path
                 ),
                 dependencies: mockDeps
             )
@@ -368,7 +379,23 @@ enum SelfCheck {
                 && (parsedSettings?["autoAppShot"] as? Bool) == true
                 && (parsedSettings?["launchAtLogin"] as? Bool) == false
                 && parsedSettings?.keys.contains("targetBot") == true
-            check("3.0.0 Settings.showInDock 默认 false 且 --status-json 输出单行完整 JSON", defaultDockIsFalse && statusOK, statusLine)
+            check("3.0.0 Settings.showInDock 默认 false 且 --status-json 从匹配 PID 的状态文件读真实权限", defaultDockIsFalse && statusOK, statusLine)
+
+            let missingFileStatus = HelperCLI.execute(
+                command: .statusJSON,
+                options: HelperCLIOptions(
+                    defaultsSuite: scSuite,
+                    configPath: tmpDir.appendingPathComponent("config.json").path,
+                    launchAgentDir: tmpDir.appendingPathComponent("LaunchAgents").path,
+                    statusFilePath: tmpDir.appendingPathComponent("nonexistent-status.json").path
+                ),
+                dependencies: mockDeps
+            )
+            let missingObj = (try? JSONSerialization.jsonObject(with: Data(missingFileStatus.stdout.utf8))) as? [String: Any]
+            let nullOnMissing = missingFileStatus.exitCode == 0
+                && (missingObj?["accessibilityTrusted"] is NSNull)
+                && (missingObj?["screenCaptureGranted"] is NSNull)
+            check("3.0.0 --status-json 无状态文件或 PID 不匹配时权限返回 null（不自调 TCC）", nullOnMissing, missingFileStatus.stdout.trimmingCharacters(in: .whitespacesAndNewlines))
 
             let badKey = HelperCLI.execute(
                 command: .setPref(keyRaw: "unknownKey", valueRaw: "true"),
@@ -399,14 +426,17 @@ enum SelfCheck {
                 dependencies: mockDeps
             )
             check(
-                "3.0.0 HelperCLI --set-pref / --trigger / --open-privacy 校验与错误码正确",
+                "3.0.0 HelperCLI --set-pref（携带 key=value 通知负载）/ --trigger / --open-privacy 校验与错误码正确",
                 badKey.exitCode != 0
                     && badVal.exitCode != 0
                     && goodSet.exitCode == 0
                     && scDefaults.bool(forKey: "showInDock") == true
                     && trigOK.exitCode == 0
                     && privOK.exitCode == 0
-                    && postedNotifications == ["com.onorca.entry.selfcheck.prefs", "com.onorca.entry.selfcheck.shot"]
+                    && postedNotifications.count == 2
+                    && postedNotifications[0].name == "com.onorca.entry.selfcheck.prefs"
+                    && postedNotifications[0].object == "showInDock=true"
+                    && postedNotifications[1].name == "com.onorca.entry.selfcheck.shot"
                     && openedPrivacy == [true]
             )
         } else {

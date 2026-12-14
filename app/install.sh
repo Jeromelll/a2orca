@@ -128,7 +128,7 @@ echo "4/4 启动"
       *) unset "$var" ;;
     esac
   done
-  # 静默后台拉起（-g 不抢焦点，--background 不弹主窗口；Dock 图标按设置默认显示运行点）
+  # 静默后台拉起（-g 不抢焦点，--background 不弹主窗口；3.0.0 起默认无感驻留不显示 Dock 图标）
   exec open -g -a "$TARGET" --args --background
 )
 
@@ -137,21 +137,22 @@ cat <<'TXT'
 接下来要在系统里做两件事（App 自己不能代劳）：
 
 1. 辅助功能（全局监听双击 ⌥ 与读取选中文字）
-   点 Dock 图标打开「A2Orca 控制台」点「去授权」，或系统设置 → 隐私与安全性 → 辅助功能 → 打开 A2Orca。
+   在 Orca 右侧栏 A2Orca 插件面板或独立控制台点「去授权」，或系统设置 → 隐私与安全性 → 辅助功能 → 打开 A2Orca。
    授权后自动重挂监听即时生效，不用重启 App，直接双击 ⌥ 即可。
 
-2. 屏幕录制（无选字时双击 ⌥ 自动框选截图）
-   在控制台点「去授权」，或系统设置 → 隐私与安全性 → 屏幕录制 → 打开 A2Orca。
+2. 屏幕录制（AppShot 窗口截图与无选字框选截图）
+   在 Orca 插件面板或控制台点「去授权」，或系统设置 → 隐私与安全性 → 屏幕录制 → 打开 A2Orca。
    这一项 macOS 要求退出并重新打开 App 才生效，不是 App 自己的行为。
 
 主操作：
   双击 ⌥（连按两下 Option）  默认附带当前窗口截图（AppShot），有选字一并附带强调
-  面板内可点「框选」替换或「×」移除；Enter 新建会话 · ⌘Enter 复用入口（可在控制台切换） · ⇧Enter 换行 · Esc 取消
+  面板内可点「框选」替换或「×」移除；Enter 新建会话 · ⌘Enter 复用入口（可在插件/控制台切换） · ⇧Enter 换行 · Esc 取消
 
-安装后以 --background 静默后台常驻（不弹主窗口、不抢焦点），默认在 Dock 显示图标（可在控制台随时关闭）；
-随时可点 Dock 图标、菜单栏「打开控制台…」、Spotlight 或运行以下命令打开控制台（状态 / 设置 / 历史记录）：
-  - /Applications/A2Orca.app/Contents/MacOS/A2Orca --show
-  - 或 open -a A2Orca
+3.0.0 默认无感后台驻留（--background，不弹主窗口、不抢焦点、默认不在 Dock 显示图标）：
+  - 推荐在 Orca 侧边栏「A2Orca」原生插件面板统一查看真实权限、启停 Helper、改设置与重发历史台账
+  - 也随时可通过菜单栏图标，或在终端运行以下命令打开独立控制台窗口（可在设置里重新开启 Dock 图标）：
+    - /Applications/A2Orca.app/Contents/MacOS/A2Orca --show
+    - 或 open -a A2Orca
 关掉控制台窗口（红叉或 ⌘W）仅隐藏窗口，不退出进程，后台继续监听双击 ⌥。
 
 Launchpad 里应该只有一个 A2Orca（就是 /Applications 这份）。

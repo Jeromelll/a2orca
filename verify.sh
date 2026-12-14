@@ -421,30 +421,32 @@ if [ -x "$APP_BIN" ]; then
   fi
 
   # 3.0.0 纯 CLI 子进程端到端隔离核验（独立 suite + 临时目录 + 假 bundle-id，零窗口、零激活、绝不碰真实环境）
+  APP_EXPECTED_VERSION="$(tr -d '[:space:]' < "$ROOT/app/VERSION")"
   CLI_SUITE="com.onorca.entry.verify.$$.$(date +%s)"
   CLI_DIR="$TMP/cli-300"
   mkdir -p "$CLI_DIR/LaunchAgents"
   printf '{"targetBot":"主","entryChats":{}}\n' > "$CLI_DIR/config.json"
-  CLI_STATUS_OUT="$(run_guarded 30 "$APP_BIN" --status-json --defaults-suite "$CLI_SUITE" --config-path "$CLI_DIR/config.json" --launch-agent-dir "$CLI_DIR/LaunchAgents" --bundle-id "com.onorca.entry.verify.none" </dev/null 2>"$TMP/cli-status.err")"
+  CLI_STATUS_OUT="$(run_guarded 30 "$APP_BIN" --status-json --defaults-suite "$CLI_SUITE" --config-path "$CLI_DIR/config.json" --launch-agent-dir "$CLI_DIR/LaunchAgents" --status-file "$CLI_DIR/helper-status.json" --bundle-id "com.onorca.entry.verify.none" </dev/null 2>"$TMP/cli-status.err")"
   CLI_STATUS_RC=$?
   if [ "$CLI_STATUS_RC" -eq 0 ] && node -e '
     const raw = process.argv[1];
+    const expectedVersion = process.argv[2];
     if (raw.includes("\n")) process.exit(2);
     const j = JSON.parse(raw);
-    if (j.version !== "3.0.0") process.exit(3);
+    if (j.version !== expectedVersion) process.exit(3);
     if (j.helperRunning !== false || !Array.isArray(j.helperPids)) process.exit(4);
-    if (typeof j.accessibilityTrusted !== "boolean" || typeof j.screenCaptureGranted !== "boolean") process.exit(5);
+    if (j.accessibilityTrusted !== null || j.screenCaptureGranted !== null) process.exit(5);
     if (j.settings.showInDock !== false || j.settings.defaultNewChat !== true || j.settings.autoAppShot !== true || j.settings.launchAtLogin !== false || j.settings.targetBot !== "主") process.exit(6);
-  ' "$CLI_STATUS_OUT"; then
-    ok "A2Orca --status-json 输出单行合法 JSON（version=3.0.0，showInDock 默认 false）"
+  ' "$CLI_STATUS_OUT" "$APP_EXPECTED_VERSION"; then
+    ok "A2Orca --status-json 输出单行合法 JSON（version=${APP_EXPECTED_VERSION}，未运行权限为 null，showInDock 默认 false）"
   else
     bad "A2Orca --status-json 校验失败（exit $CLI_STATUS_RC）：$CLI_STATUS_OUT $(cat "$TMP/cli-status.err")"
   fi
 
   if run_guarded 30 "$APP_BIN" --set-pref showInDock true --defaults-suite "$CLI_SUITE" --launch-agent-dir "$CLI_DIR/LaunchAgents" </dev/null >/dev/null 2>&1 \
     && run_guarded 30 "$APP_BIN" --set-pref launchAtLogin true --defaults-suite "$CLI_SUITE" --launch-agent-dir "$CLI_DIR/LaunchAgents" </dev/null >/dev/null 2>&1; then
-    CLI_STATUS_AFTER="$(run_guarded 30 "$APP_BIN" --status-json --defaults-suite "$CLI_SUITE" --config-path "$CLI_DIR/config.json" --launch-agent-dir "$CLI_DIR/LaunchAgents" --bundle-id "com.onorca.entry.verify.none" </dev/null 2>/dev/null)"
-    if node -e 'const j = JSON.parse(process.argv[1]); process.exit(j.settings.showInDock === true && j.settings.launchAtLogin === true ? 0 : 1);' "$CLI_STATUS_AFTER"; then
+    CLI_STATUS_AFTER="$(run_guarded 30 "$APP_BIN" --status-json --defaults-suite "$CLI_SUITE" --config-path "$CLI_DIR/config.json" --launch-agent-dir "$CLI_DIR/LaunchAgents" --status-file "$CLI_DIR/helper-status.json" --bundle-id "com.onorca.entry.verify.none" </dev/null 2>/dev/null)"
+    if node -e 'const j = JSON.parse(process.argv[1]); process.exit(j.settings.showInDock === true && j.settings.launchAtLogin === true && j.accessibilityTrusted === null && j.screenCaptureGranted === null ? 0 : 1);' "$CLI_STATUS_AFTER"; then
       ok "A2Orca --set-pref 隔离持久化（showInDock / launchAtLogin）与回读通过"
     else
       bad "A2Orca --set-pref 持久化回读不匹配：$CLI_STATUS_AFTER"

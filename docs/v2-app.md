@@ -7,9 +7,10 @@ v1 的四个入口（Chrome 划词、Automator 服务、终端、管道）继续
 两者共用一个发送桥 `~/.local/bin/a2orca`，所以 outbox、入口会话、失败重试、bot 列表全部一致，不存在第二套发送逻辑。v2/v3 也不装服务、不写 `~/Library/Services`、不改 Chrome 扩展。
 
 - Bundle ID：`com.onorca.entry`，显示名 `A2Orca`，Info.plist 保留 `LSUIElement=1`（确保静默启动不抢焦点），启动后按 `Settings.showInDock`（3.0.0 起默认 `false`）动态切换 `NSApp.setActivationPolicy(.regular / .accessory)`，默认无感隐藏 Dock 图标，也可在 Orca 插件面板或控制台里随时开启/关闭
-- 3.0.0 纯 CLI 协议（`app/Sources/HelperCLI.swift`）：在 `NSApplication` 启动前执行完直接 `exit`，零窗口、零激活，支持 `--defaults-suite` / `--config-path` / `--launch-agent-dir`（及对应环境变量）注入测试隔离路径：
-  - `A2Orca --status-json`：单行 JSON 输出 `version`、`bundleIdentifier`、`helperRunning`、`helperPids`、`accessibilityTrusted`、`screenCaptureGranted` 及 `settings`（`defaultNewChat`、`autoAppShot`、`showInDock`、`launchAtLogin`、`targetBot`）
-  - `A2Orca --set-pref <defaultNewChat|autoAppShot|showInDock|launchAtLogin> <true|false>`：持久化后广播 `com.onorca.entry.prefsChanged` 分布式通知，运行中的 Helper 即时热刷新内存设置与 Dock 激活策略，无需重启（`launchAtLogin` 走 `LaunchAgentManager`）
+- 3.0.0 纯 CLI 协议（`app/Sources/HelperCLI.swift`）：在 `NSApplication` 启动前执行完直接 `exit`，零窗口、零激活，支持 `--defaults-suite` / `--config-path` / `--launch-agent-dir` / `--status-file`（及对应环境变量 `A2ORCA_DEFAULTS_SUITE`、`A2ORCA_CONFIG_PATH`、`A2ORCA_LAUNCH_AGENT_DIR`、`A2ORCA_HELPER_STATUS_PATH`）注入测试隔离路径：
+  - **真实权限采集机制（`helper-status.json`）**：运行中的 Helper 本体在启动、激活、权限刷新、15s 定时刷新及收到偏好变更时，原子写入 `~/Library/Application Support/a2orca/helper-status.json`（含 `pid`、`version`、`bundleIdentifier`、`accessibilityTrusted`、`screenCaptureGranted`、`updatedAt`），退出时若 `pid` 归属自身则清理；CLI 子进程**绝不自调 `AXIsProcessTrusted()` / `CGPreflightScreenCaptureAccess()`**（避免 macOS TCC 将 CLI 子进程归属给父进程 Orca/终端而报假绿灯）。
+  - `A2Orca --status-json`：单行 JSON 输出 `version`、`bundleIdentifier`、`helperRunning`、`helperPids`、`accessibilityTrusted`、`screenCaptureGranted` 及 `settings`（`defaultNewChat`、`autoAppShot`、`showInDock`、`launchAtLogin`、`targetBot`）；仅当 `helperRunning == true` 且状态文件 PID 属于存活 `helperPids` 且未过期（≤120s）时输出布尔权限值，其余情况（未运行、缺失、PID 不匹配、过期）一律输出 `null`
+  - `A2Orca --set-pref <defaultNewChat|autoAppShot|showInDock|launchAtLogin> <true|false>`：持久化后广播 `com.onorca.entry.prefsChanged` 分布式通知并携带 `object: "<key>=<true|false>"`，运行中的 Helper 主线程直接写入自身 `Settings`、即时更新 `NSApp.setActivationPolicy` 与 `helper-status.json`，彻底消除跨进程 `UserDefaults` 磁盘缓存延迟（`launchAtLogin` 走 `LaunchAgentManager`）
   - `A2Orca --open-privacy <accessibility|screen>`：打开对应 macOS 隐私设置页（仅由用户操作触发）
   - `A2Orca --trigger <compose|shot>`：通过 `com.onorca.entry.triggerCompose` / `triggerShot` 通知运行中的 Helper 触发派活或框选截图（未运行则返回非 0 与清晰报错）
 - 自带图标：`app/make-icon.sh` 用一段内置的 CoreGraphics 画图代码出 1024 PNG，再 `sips` + `iconutil` 打包成 `.icns`，`build.sh` 自动调用（没有第三方依赖）
@@ -32,7 +33,23 @@ cd ~/Projects/a2orca          # 或你的 worktree
 ./app/make-icon.sh                    # 出 app/.build/A2Orca.icns 与 1024 PNG
 ```
 
-`install.sh` 会做四件事：编译 → 清掉旧流程留在 `dist/` 的副本 → 装到 `/Applications/A2Orca.app`（旧实例先退出再替换）→ 注销并删除构建副本，最后以 `open -g -a /Applications/A2Orca.app --args --background` 静默后台启动（清理全部非白名单 `ORCA_*` 变量、不弹主窗口、不抢焦点；Dock 图标默认显示运行点，菜单栏图标同时保留）。注意：`open -g -a ... --args --background` 仅在 App 尚未运行时生效（若 App 已在运行，请用 `A2Orca --show` 或点 Dock 图标唤出控制台；App 内置单实例保护，重复拉起 `--background` 会静默退出、普通拉起会唤起已有实例的控制台）。
+`install.sh` 会做四件事：编译 → 清掉旧流程留在 `dist/` 的副本 → 装到 `/Applications/A2Orca.app`（旧实例先退出再替换）→ 注销并删除构建副本，最后以 `open -g -a /Applications/A2Orca.app --args --background` 静默后台启动（清理全部非白名单 `ORCA_*` 变量、不弹主窗口、不抢焦点；3.0.0 起默认无感驻留、不在 Dock 显示图标，菜单栏图标与 Orca 插件入口同时可用）。注意：`open -g -a ... --args --background` 仅在 App 尚未运行时生效（若 App 已在运行，请用 Orca 插件面板、`A2Orca --show` 或 `open -a A2Orca` 唤出控制台；App 内置单实例保护，重复拉起 `--background` 会静默退出、普通拉起会唤起已有实例的控制台）。
+
+### 安装 Orca 原生插件（`orca-plugin/`）
+
+3.0.0 配套的 Orca 原生插件位于仓库 `orca-plugin/`（`id: "a2orca-control"`，`execution: "trusted-worker"`，`capabilities: ["notifications:show"]`）。安装与审批须由用户亲自核对权限与指纹后执行：
+
+```sh
+# 1. 只读校验并查看贡献项、权限与摘要
+orca plugin validate ./orca-plugin --json
+orca plugin inspect ./orca-plugin --json
+
+# 2. 发起安装，首次返回 approval_required（exit 3）并打印本次授权指纹 <fingerprint>
+orca plugin install ./orca-plugin --json
+
+# 3. 核对权限清单无误后，用上一步输出的真实 <fingerprint> 显式批准
+orca plugin install ./orca-plugin --approve <fingerprint> --json
+```
 
 构建产物放在 `app/.build/A2Orca.app`，不是仓库根。`app/.build` 是点开头的目录，LaunchServices/Spotlight 默认不索引，所以 Launchpad 里只会看到 `/Applications` 那一份；`install.sh` 装完还会把构建副本 `lsregister -u` 注销并删掉，并对装好的包 `lsregister -f` 重新登记。
 
@@ -67,7 +84,7 @@ open app/.build/A2Orca.app            # 只想试一下；不要拖进 /Applicat
 /Applications/A2Orca.app/Contents/MacOS/A2Orca --self-check   # 0 通过 / 1 失败
 ```
 
-`--self-check` 会打印双击 `⌥` 检测器（含 `resetForBlocked`）、热键换算、发送/重发/切换默认 bot argv（含 `--from app:a2orca`、`--new-chat`、`--image`、`--title`、`retry [id]`、`target <bot>` 与 `ORCA_*` 前缀环境变量清理）、截图坐标与刘海屏裁剪、双击 `⌥` 2.3.0 AppShot 分流与 `WindowTargetSelector`、AX 三态、Esc 判定、动态 `defaultNewChat` 路由、HistoryStore 解析、单实例与外部前台应用追踪、强制激活策略、状态项可见性、bot 数量（51 项，已移除过时的 Carbon F19 热键探针，全过退出 0）；它不弹窗、不申请权限、不发送任何东西。最后两项权限只打印原始值、标注「仅供参考」，**不计入通过率**——从终端或 CLI 跑时这两个值可能继承调用方的授权（比如终端本身已授权），并不代表 app 本体被授权。`verify.sh` 还会以 `.prohibited` 离屏方式编译并运行 `app/tests/offscreen-ui/main.swift`（覆盖强制跨应用激活与五场景自动聚焦指令框、`WindowTargetSelector` 窗口筛选与 3.0s 共享预算、2.3.0 并行 AppShot + 选字分流、面板截图/强调选字双展示与「框选」/「×」按钮及移图框选取消保留按钮、控制台主窗口离屏构造/切页/设置联动/重发报错反馈/后台异步加载、HistoryStore 文件名先截断解析、BotCatalog 共享目录锁与坏 JSON 防覆盖保护、LaunchAgentManager 临时目录 plist 读写、ExternalAppTracker 焦点还原（含过滤已退出应用）与单实例策略、双击 `⌥` 状态机含左右键重叠与 `resetForBlocked`、AX 三态严格判定与慢 App 剪贴板回退、面板 Esc 闭环、IME 组字保护、发送中防误关、标准编辑快捷键、Enter/⌘Enter/⇧Enter 动态路由、并发取消剪贴板与多屏坐标，全程零弹窗）。
+`--self-check` 会打印双击 `⌥` 检测器（含 `resetForBlocked`）、热键换算、发送/重发/切换默认 bot argv（含 `--from app:a2orca`、`--new-chat`、`--image`、`--title`、`retry [id]`、`target <bot>` 与 `ORCA_*` 前缀环境变量清理）、截图坐标与刘海屏裁剪、双击 `⌥` 2.3.0 AppShot 分流与 `WindowTargetSelector`、AX 三态、Esc 判定、动态 `defaultNewChat` 路由、HistoryStore 解析、单实例与外部前台应用追踪、强制激活策略、3.0.0 `showInDock` 默认 `false` 与 `HelperCLI`（`--status-json` 从状态文件读真实权限、缺失/PID 不匹配返回 `null`、`--set-pref` 携带 `key=value` 通知负载、`--trigger` / `--open-privacy`）、状态项可见性、bot 数量（54 项，全过退出 0）；它不弹窗、不申请权限、不发送任何东西。最后两项权限只打印原始值、标注「仅供参考」，**不计入通过率**——从终端或 CLI 跑时这两个值可能继承调用方的授权（比如终端本身已授权），并不代表 app 本体被授权。`verify.sh` 还会以 `.prohibited` 离屏方式编译并运行 `app/tests/offscreen-ui/main.swift`（覆盖强制跨应用激活与五场景自动聚焦指令框、`WindowTargetSelector` 窗口筛选与 3.0s 共享预算、2.3.0 并行 AppShot + 选字分流、面板截图/强调选字双展示与「框选」/「×」按钮及移图框选取消保留按钮、控制台主窗口离屏构造/切页/设置联动/重发报错反馈/后台异步加载、HistoryStore 文件名先截断解析、BotCatalog 共享目录锁与坏 JSON 防覆盖保护、LaunchAgentManager 临时目录 plist 读写、ExternalAppTracker 焦点还原（含过滤已退出应用）与单实例策略、3.0.0 `HelperStatusStore` 原子落盘/清理、`--status-json` 真实权限与 `null` 降级边界、携带 `key=value` 的分布式通知热更新、双击 `⌥` 状态机含左右键重叠与 `resetForBlocked`、AX 三态严格判定与慢 App 剪贴板回退、面板 Esc 闭环、IME 组字保护、发送中防误关、标准编辑快捷键、Enter/⌘Enter/⇧Enter 动态路由、并发取消剪贴板与多屏坐标，全程零弹窗）。
 
 ## 控制台主窗口、Dock 显示与菜单栏入口
 
@@ -161,7 +178,7 @@ h   = appKitH
 |---|---|
 | 没给辅助功能 | **「辅助功能」是外部 App 响应全局「双击 `⌥`」与读取选中文字的前提**（未授权前 `NSEvent` 全局监听在外部 App 收不到键盘事件，仅可从菜单栏点「框选截图」或在本 App 窗口内点「试着派活」/ 本地触发）；本 App 窗口内触发若已授录屏会切入框选截图并提示补授辅助功能，双权限缺失则仅发轻量通知绝不弹空面板 |
 | 给了辅助功能但没选中文字 | 原生单一文本控件（`AXTextField`/`AXTextArea`/`AXComboBox`）经 `AXSelectedText==""` 与 `AXSelectedTextRange.length==0` 双确认空时直接跳过 `⌘C`（~15ms 内秒切框选截图且不碰剪贴板）；其余容器/WebArea 或不支持 AX 的 App 走 `0.55s`/`0.65s` 稳健 `⌘C` 探测并原样还原剪贴板（带 `TransientType`）。确认无选字后：有录屏自动进入框选截图，无录屏发轻量通知，绝不弹空面板 |
-| 菜单栏图标看不到（被挤出去） | Dock 图标默认开启，随时点 Dock 图标或运行 `--show` / `open -a A2Orca` 打开控制台（不再弹红色横幅打扰） |
+| 菜单栏图标看不到（被挤出去） | 推荐在 Orca 右侧栏 A2Orca 插件面板管理，或运行 `--show` / `open -a A2Orca` 打开控制台（亦可在设置里开启 Dock 图标） |
 | 面板打开时桥失败 | 面板和草稿都留着，状态行红字给出原因，可原地重试；发送中拦截 Esc 防误关丢草稿 |
 | 找不到 `~/.orca/bots` 下的任何 bot | 发轻量通知指出检查目录（不弹阻塞弹窗），不发送 |
 | `~/.local/bin/a2orca` 不存在 | 状态行红字提示先按 v1 文档建软链，不静默失败 |

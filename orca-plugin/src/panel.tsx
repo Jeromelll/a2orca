@@ -47,10 +47,29 @@ function formatStatusBadge(snapshot: A2OrcaSnapshot): { label: string; tone: Ton
   if (!snapshot.installed) return { label: '未安装', tone: 'warning' }
   if (!snapshot.cliSupported) return { label: '需升级', tone: 'warning' }
   if (!snapshot.helperRunning) return { label: '未启动', tone: 'neutral' }
-  if (snapshot.accessibilityTrusted && snapshot.screenCaptureGranted) {
+  if (snapshot.accessibilityTrusted === true && snapshot.screenCaptureGranted === true) {
     return { label: '运行中', tone: 'success' }
   }
-  return { label: '待授权', tone: 'warning' }
+  if (snapshot.accessibilityTrusted === false || snapshot.screenCaptureGranted === false) {
+    return { label: '待授权', tone: 'warning' }
+  }
+  return { label: '检测中', tone: 'neutral' }
+}
+
+function formatPermissionBadge(
+  value: boolean | null,
+  helperRunning: boolean
+): { label: string; tone: Tone; buttonLabel: string } {
+  if (!helperRunning) {
+    return { label: '未检测', tone: 'neutral', buttonLabel: '打开设置' }
+  }
+  if (value === true) {
+    return { label: '已授权', tone: 'success', buttonLabel: '打开设置' }
+  }
+  if (value === false) {
+    return { label: '未授权', tone: 'warning', buttonLabel: '去授权' }
+  }
+  return { label: '检测中', tone: 'neutral', buttonLabel: '打开设置' }
 }
 
 function formatEntryStatus(status: HistoryEntryItem['status']): { label: string; icon: IconName; tone: Tone } {
@@ -211,8 +230,8 @@ export default function A2OrcaControlPanel() {
     bundleIdentifier: 'com.onorca.entry',
     helperRunning: false,
     helperPids: [],
-    accessibilityTrusted: false,
-    screenCaptureGranted: false,
+    accessibilityTrusted: null,
+    screenCaptureGranted: null,
     settings: {
       defaultNewChat: true,
       autoAppShot: true,
@@ -229,6 +248,12 @@ export default function A2OrcaControlPanel() {
   const badge = formatStatusBadge(snap)
   const canControlHelper = snap.installed && snap.cliSupported
   const canTrigger = canControlHelper && snap.helperRunning
+  const accessibilityView = formatPermissionBadge(snap.accessibilityTrusted, snap.helperRunning)
+  const screenView = formatPermissionBadge(snap.screenCaptureGranted, snap.helperRunning)
+  const awaitingPermissionReport =
+    snap.helperRunning &&
+    snap.cliSupported &&
+    (snap.accessibilityTrusted === null || snap.screenCaptureGranted === null)
 
   const botOptions =
     snap.bots.length > 0
@@ -307,7 +332,7 @@ export default function A2OrcaControlPanel() {
                 size="sm"
                 variant="outline"
                 icon="refresh"
-                disabled={!snap.installed || busy}
+                disabled={!canControlHelper || busy}
                 onPress={onRestartHelper}
               >
                 重启
@@ -317,7 +342,7 @@ export default function A2OrcaControlPanel() {
                 size="sm"
                 tone="accent"
                 icon="play"
-                disabled={!snap.installed || busy}
+                disabled={!canControlHelper || busy}
                 onPress={onStartHelper}
               >
                 启动 Helper
@@ -328,7 +353,7 @@ export default function A2OrcaControlPanel() {
               variant="outline"
               tone="danger"
               icon="stop"
-              disabled={!snap.helperRunning || busy}
+              disabled={!canControlHelper || !snap.helperRunning || busy}
               onPress={onStopHelper}
             >
               停止
@@ -353,16 +378,24 @@ export default function A2OrcaControlPanel() {
         </Stack>
       </Card>
 
-      <Card title="系统权限" description="辅助功能决定全局双击 ⌥，屏幕录制决定 AppShot 与框选截图">
+      <Card title="系统权限" description="真实权限由运行中的 Helper 本体上报，绝不继承终端或 Orca 权限">
         <Stack gap="sm">
+          {!snap.helperRunning ? (
+            <Callout tone="neutral" title="权限暂未检测" icon="info">
+              <Text size="xs">Helper 未运行，启动后可检测真实权限。</Text>
+            </Callout>
+          ) : awaitingPermissionReport ? (
+            <Callout tone="neutral" title="正在等待权限上报" icon="info">
+              <Text size="xs">待 Helper 上报真实权限，请稍候刷新。</Text>
+            </Callout>
+          ) : null}
+
           <Row justify="between" align="center" gap="xs">
             <Row gap="xs" align="center">
               <Text size="sm" weight="medium">
                 辅助功能
               </Text>
-              <Badge tone={snap.accessibilityTrusted ? 'success' : 'warning'}>
-                {snap.accessibilityTrusted ? '已授权' : '未授权'}
-              </Badge>
+              <Badge tone={accessibilityView.tone}>{accessibilityView.label}</Badge>
             </Row>
             <Button
               size="xs"
@@ -370,7 +403,7 @@ export default function A2OrcaControlPanel() {
               disabled={!canControlHelper || busy}
               onPress={() => void onOpenPrivacy('accessibility')}
             >
-              {snap.accessibilityTrusted ? '打开设置' : '去授权'}
+              {accessibilityView.buttonLabel}
             </Button>
           </Row>
 
@@ -379,9 +412,7 @@ export default function A2OrcaControlPanel() {
               <Text size="sm" weight="medium">
                 屏幕录制
               </Text>
-              <Badge tone={snap.screenCaptureGranted ? 'success' : 'warning'}>
-                {snap.screenCaptureGranted ? '已授权' : '未授权'}
-              </Badge>
+              <Badge tone={screenView.tone}>{screenView.label}</Badge>
             </Row>
             <Button
               size="xs"
@@ -389,7 +420,7 @@ export default function A2OrcaControlPanel() {
               disabled={!canControlHelper || busy}
               onPress={() => void onOpenPrivacy('screen')}
             >
-              {snap.screenCaptureGranted ? '打开设置' : '去授权'}
+              {screenView.buttonLabel}
             </Button>
           </Row>
 

@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
     private var triggerShotObserver: NSObjectProtocol?
     private var workspaceActivationObserver: NSObjectProtocol?
     private var optionMonitor: OptionDoubleTapMonitor?
+    private var statusSyncTimer: Timer?
     /// 持续追踪最近激活的非本 App 外部前台应用，供控制台内「试着派活 / 框选截图」关闭后还原焦点。
     private lazy var externalAppTracker: ExternalAppTracker<NSRunningApplication> = ExternalAppTracker(
         isSelf: { [weak self] app in self?.isSelfApplication(app) ?? false },
@@ -49,6 +50,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         startExternalAppTracking()
         startOptionMonitor()
         observeShowRequests()
+        publishHelperStatus()
+        startStatusSyncTimer()
 
         // 启动行为：
         // - `--background`（app/install.sh 或开机 LaunchAgent）：静默后台常驻（Dock 显示运行点，绝不弹主窗口、不抢焦点）；
@@ -62,6 +65,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        statusSyncTimer?.invalidate()
+        statusSyncTimer = nil
         optionMonitor?.stop()
         optionMonitor = nil
         HotKeyCenter.shared.unregisterAll()
@@ -78,6 +83,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         }
         if let workspaceActivationObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(workspaceActivationObserver)
+        }
+        if !AppProcessGuard.isProhibited {
+            HelperStatusStore.removeIfOwned(
+                pid: ProcessInfo.processInfo.processIdentifier,
+                at: HelperStatusStore.statusURL()
+            )
         }
     }
 
@@ -96,6 +107,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
     /// 每次 App 激活时同步刷新辅助功能授权状态（覆盖运行中被撤销或新授予权限的场景）。
     func applicationDidBecomeActive(_ notification: Notification) {
         optionMonitor?.refreshPermissionAndReinstallIfNeeded()
+        publishHelperStatus()
+    }
+
+    private func publishHelperStatus() {
+        guard !AppProcessGuard.isProhibited else { return }
+        try? HelperStatusStore.writeLiveSnapshot()
+    }
+
+    private func startStatusSyncTimer() {
+        guard !AppProcessGuard.isProhibited else { return }
+        statusSyncTimer?.invalidate()
+        statusSyncTimer = Timer.scheduledTimer(withTimeInterval: 15.0, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.optionMonitor?.refreshPermissionAndReinstallIfNeeded()
+            self.publishHelperStatus()
+        }
     }
 
     private func applyDockVisibilityPolicy(showInDock: Bool) {
@@ -123,6 +150,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
             },
             onTrigger: { [weak self] in
                 self?.triggerUnified(source: .doubleTapOption)
+            },
+            onPermissionRefreshed: { [weak self] in
+                self?.publishHelperStatus()
             }
         )
         monitor.start()
@@ -145,6 +175,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
             self.applyDockVisibilityPolicy(showInDock: showInDock)
             self.dashboard?.refreshStatusAndPermissions()
             self.dashboard?.refreshSettingsControls()
+            self.publishHelperStatus()
         }
 
         triggerComposeObserver = center.addObserver(

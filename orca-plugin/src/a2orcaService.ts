@@ -391,8 +391,8 @@ export function createA2OrcaService(deps: A2OrcaServiceDeps = {}): A2OrcaService
         bundleIdentifier: DEFAULT_BUNDLE_ID,
         helperRunning: false,
         helperPids: [],
-        accessibilityTrusted: false,
-        screenCaptureGranted: false,
+        accessibilityTrusted: null,
+        screenCaptureGranted: null,
         settings: defaultSettings(configTargetBot),
         bots,
         targetBot: configTargetBot,
@@ -402,21 +402,22 @@ export function createA2OrcaService(deps: A2OrcaServiceDeps = {}): A2OrcaService
     }
 
     if (!installInfo.cliSupported) {
+      const legacyPids = await findInstalledHelperPids()
       return {
         installed: true,
         cliSupported: false,
         appPath,
         version: installInfo.version,
         bundleIdentifier: DEFAULT_BUNDLE_ID,
-        helperRunning: false,
-        helperPids: [],
-        accessibilityTrusted: false,
-        screenCaptureGranted: false,
+        helperRunning: legacyPids.length > 0,
+        helperPids: legacyPids,
+        accessibilityTrusted: null,
+        screenCaptureGranted: null,
         settings: defaultSettings(configTargetBot),
         bots,
         targetBot: configTargetBot,
         checkedAt,
-        error: `已安装的 A2Orca 版本（${installInfo.version ?? '未知'}）低于 3.0.0，请升级后启用原生控制协议。`
+        error: `已安装的 A2Orca 版本（${installInfo.version ?? '未知'}）低于 3.0.0，请升级到 3.0.0 后再由插件托管。`
       }
     }
 
@@ -425,6 +426,7 @@ export function createA2OrcaService(deps: A2OrcaServiceDeps = {}): A2OrcaService
       env: cleanEnv()
     })
     if (res.code !== 0) {
+      const fallbackPids = await findInstalledHelperPids()
       const reason = res.timedOut
         ? '查询 A2Orca 状态超时（3s）'
         : `查询 A2Orca 状态失败（exit ${res.code}）：${res.stderr.trim() || '无输出'}`
@@ -434,10 +436,10 @@ export function createA2OrcaService(deps: A2OrcaServiceDeps = {}): A2OrcaService
         appPath,
         version: installInfo.version,
         bundleIdentifier: DEFAULT_BUNDLE_ID,
-        helperRunning: false,
-        helperPids: [],
-        accessibilityTrusted: false,
-        screenCaptureGranted: false,
+        helperRunning: fallbackPids.length > 0,
+        helperPids: fallbackPids,
+        accessibilityTrusted: null,
+        screenCaptureGranted: null,
         settings: defaultSettings(configTargetBot),
         bots,
         targetBot: configTargetBot,
@@ -458,6 +460,10 @@ export function createA2OrcaService(deps: A2OrcaServiceDeps = {}): A2OrcaService
         : []
       const helperRunning =
         typeof parsed.helperRunning === 'boolean' ? parsed.helperRunning : helperPids.length > 0
+      const accessibilityTrusted =
+        typeof parsed.accessibilityTrusted === 'boolean' ? parsed.accessibilityTrusted : null
+      const screenCaptureGranted =
+        typeof parsed.screenCaptureGranted === 'boolean' ? parsed.screenCaptureGranted : null
       return {
         installed: true,
         cliSupported: true,
@@ -466,8 +472,8 @@ export function createA2OrcaService(deps: A2OrcaServiceDeps = {}): A2OrcaService
         bundleIdentifier: nonEmptyString(parsed.bundleIdentifier) ?? DEFAULT_BUNDLE_ID,
         helperRunning,
         helperPids,
-        accessibilityTrusted: Boolean(parsed.accessibilityTrusted),
-        screenCaptureGranted: Boolean(parsed.screenCaptureGranted),
+        accessibilityTrusted,
+        screenCaptureGranted,
         settings: {
           defaultNewChat:
             typeof rawSettings.defaultNewChat === 'boolean' ? rawSettings.defaultNewChat : true,
@@ -485,16 +491,17 @@ export function createA2OrcaService(deps: A2OrcaServiceDeps = {}): A2OrcaService
         error: null
       }
     } catch {
+      const fallbackPids = await findInstalledHelperPids()
       return {
         installed: true,
         cliSupported: true,
         appPath,
         version: installInfo.version,
         bundleIdentifier: DEFAULT_BUNDLE_ID,
-        helperRunning: false,
-        helperPids: [],
-        accessibilityTrusted: false,
-        screenCaptureGranted: false,
+        helperRunning: fallbackPids.length > 0,
+        helperPids: fallbackPids,
+        accessibilityTrusted: null,
+        screenCaptureGranted: null,
         settings: defaultSettings(configTargetBot),
         bots,
         targetBot: configTargetBot,
@@ -510,8 +517,24 @@ export function createA2OrcaService(deps: A2OrcaServiceDeps = {}): A2OrcaService
       const snapshot = await getSnapshot()
       return { ok: false, message: `未找到 ${appPath}，请先运行 ./app/install.sh 安装。`, snapshot }
     }
+    if (!installInfo.cliSupported) {
+      const snapshot = await getSnapshot()
+      return {
+        ok: false,
+        message: '已安装的 A2Orca 版本低于 3.0.0，请先升级到 3.0.0 再由插件托管。',
+        snapshot
+      }
+    }
     const before = await getSnapshot()
     if (before.helperRunning) {
+      const installedPids = await findInstalledHelperPids()
+      if (installedPids.length === 0) {
+        return {
+          ok: false,
+          message: `检测到非 ${appPath} 路径的 A2Orca 实例正在运行（PID: ${before.helperPids.join(', ') || '未知'}），请先退出该实例后再由插件启动。`,
+          snapshot: before
+        }
+      }
       return { ok: true, message: 'A2Orca 后台 Helper 已在运行中。', snapshot: before }
     }
 
@@ -528,32 +551,54 @@ export function createA2OrcaService(deps: A2OrcaServiceDeps = {}): A2OrcaService
       }
     }
 
+    let installedPids = await findInstalledHelperPids()
     let snapshot = await getSnapshot()
-    for (let attempt = 0; attempt < 10 && !snapshot.helperRunning; attempt += 1) {
+    for (let attempt = 0; attempt < 12 && (!snapshot.helperRunning || installedPids.length === 0); attempt += 1) {
       await sleep(200)
+      installedPids = await findInstalledHelperPids()
       snapshot = await getSnapshot()
+    }
+    if (!snapshot.helperRunning || installedPids.length === 0) {
+      return {
+        ok: false,
+        message: '已发送后台启动指令，但 2.5 秒内未检测到已安装的 A2Orca Helper 进程。',
+        snapshot
+      }
     }
     return {
       ok: true,
-      message: snapshot.helperRunning
-        ? '已静默启动 A2Orca 后台 Helper。'
-        : '已发送后台启动指令，请稍候刷新状态。',
+      message: '已静默启动 A2Orca 后台 Helper。',
       snapshot
     }
   }
 
   async function stopHelper(): Promise<ActionResult> {
-    const pids = await findInstalledHelperPids()
-    if (pids.length === 0) {
+    const installInfo = await readInstalledVersion()
+    if (installInfo.installed && !installInfo.cliSupported) {
       const snapshot = await getSnapshot()
+      return {
+        ok: false,
+        message: '已安装的 A2Orca 版本低于 3.0.0，请先升级到 3.0.0 再由插件托管。',
+        snapshot
+      }
+    }
+
+    const targetPids = await findInstalledHelperPids()
+    if (targetPids.length === 0) {
+      const snapshot = await getSnapshot()
+      if (snapshot.helperRunning) {
+        return {
+          ok: false,
+          message: `检测到非 ${appPath} 路径的 A2Orca 实例仍在运行（PID: ${snapshot.helperPids.join(', ') || '未知'}），插件仅允许停止 ${appPath}。`,
+          snapshot
+        }
+      }
       return { ok: true, message: 'A2Orca 后台 Helper 当前未运行。', snapshot }
     }
 
-    let sent = 0
-    for (const pid of pids) {
+    for (const pid of targetPids) {
       try {
         killProcess(pid, 'SIGTERM')
-        sent += 1
       } catch (err) {
         const code = (err as NodeJS.ErrnoException)?.code
         if (code !== 'ESRCH') {
@@ -567,14 +612,30 @@ export function createA2OrcaService(deps: A2OrcaServiceDeps = {}): A2OrcaService
       }
     }
 
-    let snapshot = await getSnapshot()
-    for (let attempt = 0; attempt < 10 && snapshot.helperRunning; attempt += 1) {
+    let remaining = (await findInstalledHelperPids()).filter((p) => targetPids.includes(p))
+    for (let attempt = 0; attempt < 12 && remaining.length > 0; attempt += 1) {
       await sleep(200)
-      snapshot = await getSnapshot()
+      remaining = (await findInstalledHelperPids()).filter((p) => targetPids.includes(p))
+    }
+
+    const snapshot = await getSnapshot()
+    if (remaining.length > 0) {
+      return {
+        ok: false,
+        message: `发送 SIGTERM 后超过 2.5 秒仍有 A2Orca 进程未退出（PID: ${remaining.join(', ')}）。`,
+        snapshot
+      }
+    }
+    if (snapshot.helperRunning) {
+      return {
+        ok: false,
+        message: `目标进程已退出，但仍有非 ${appPath} 路径的 A2Orca 实例在运行（PID: ${snapshot.helperPids.join(', ') || '未知'}）。`,
+        snapshot
+      }
     }
     return {
       ok: true,
-      message: sent > 0 ? '已停止 A2Orca 后台 Helper。' : 'A2Orca 后台 Helper 当前未运行。',
+      message: '已停止 A2Orca 后台 Helper。',
       snapshot
     }
   }
@@ -585,14 +646,52 @@ export function createA2OrcaService(deps: A2OrcaServiceDeps = {}): A2OrcaService
       const snapshot = await getSnapshot()
       return { ok: false, message: `未找到 ${appPath}，请先运行 ./app/install.sh 安装。`, snapshot }
     }
+    if (!installInfo.cliSupported) {
+      const snapshot = await getSnapshot()
+      return {
+        ok: false,
+        message: '已安装的 A2Orca 版本低于 3.0.0，请先升级到 3.0.0 再由插件托管。',
+        snapshot
+      }
+    }
+
+    const oldPids = await findInstalledHelperPids()
     const stopRes = await stopHelper()
     if (!stopRes.ok) return stopRes
-    const startRes = await startHelper()
-    if (!startRes.ok) return startRes
+
+    const openRes = await execFile('/usr/bin/open', ['-g', '-a', appPath, '--args', '--background'], {
+      timeoutMs: 10000,
+      env: cleanEnv()
+    })
+    if (openRes.code !== 0) {
+      const snapshot = await getSnapshot()
+      return {
+        ok: false,
+        message: `重启启动阶段失败：${openRes.stderr.trim() || `exit ${openRes.code}`}`,
+        snapshot
+      }
+    }
+
+    let newPids = await findInstalledHelperPids()
+    let snapshot = await getSnapshot()
+    const hasFreshPid = () =>
+      newPids.length > 0 && newPids.some((pid) => !oldPids.includes(pid)) && snapshot.helperRunning
+    for (let attempt = 0; attempt < 12 && !hasFreshPid(); attempt += 1) {
+      await sleep(200)
+      newPids = await findInstalledHelperPids()
+      snapshot = await getSnapshot()
+    }
+    if (!hasFreshPid()) {
+      return {
+        ok: false,
+        message: '重启未能确认新的 A2Orca 后台 Helper 进程启动，请刷新查看状态。',
+        snapshot
+      }
+    }
     return {
       ok: true,
       message: '已重启 A2Orca 后台 Helper。',
-      snapshot: startRes.snapshot
+      snapshot
     }
   }
 

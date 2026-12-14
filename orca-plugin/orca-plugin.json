@@ -17,7 +17,7 @@
         "text": "A2Orca",
         "icon": "zap",
         "tone": "neutral",
-        "tooltip": "A2Orca 后台 Helper 状态（点击查看控制面板提示）",
+        "tooltip": "A2Orca 后台 Helper 状态（点击查看摘要，右侧栏打开控制面板）",
         "command": "a2orca.openPanel"
       }
     ],
@@ -33,7 +33,7 @@
     "commands": [
       {
         "id": "a2orca.openPanel",
-        "title": "A2Orca: 打开控制面板"
+        "title": "A2Orca: 查看运行状态摘要"
       },
       {
         "id": "a2orca.restartHelper",

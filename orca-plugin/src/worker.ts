@@ -15,24 +15,35 @@ export type StatusBarPatch = {
 
 export function buildStatusBarPatch(snapshot: A2OrcaSnapshot): StatusBarPatch {
   if (snapshot.helperRunning) {
-    if (snapshot.accessibilityTrusted && snapshot.screenCaptureGranted) {
+    if (snapshot.accessibilityTrusted === true && snapshot.screenCaptureGranted === true) {
       return {
         id: STATUS_BAR_ITEM_ID,
         text: 'A2Orca',
         icon: 'check',
         tone: 'success',
-        tooltip: `A2Orca ${snapshot.version ?? ''} 运行中 · 双击 ⌥ 派活`.trim()
+        tooltip: `A2Orca ${snapshot.version ?? ''} 运行中 · 双击 ⌥ 派活（点击查看摘要）`.trim()
       }
     }
-    const missing: string[] = []
-    if (!snapshot.accessibilityTrusted) missing.push('辅助功能')
-    if (!snapshot.screenCaptureGranted) missing.push('屏幕录制')
+    if (snapshot.accessibilityTrusted === false || snapshot.screenCaptureGranted === false) {
+      const missing: string[] = []
+      if (snapshot.accessibilityTrusted === false) missing.push('辅助功能')
+      if (snapshot.screenCaptureGranted === false) missing.push('屏幕录制')
+      return {
+        id: STATUS_BAR_ITEM_ID,
+        text: 'A2Orca · 待授权',
+        icon: 'warning',
+        tone: 'warning',
+        tooltip: `A2Orca 运行中，尚缺权限：${missing.join('、')}（点击查看摘要，右侧栏打开控制面板）`
+      }
+    }
     return {
       id: STATUS_BAR_ITEM_ID,
-      text: 'A2Orca · 待授权',
-      icon: 'warning',
-      tone: 'warning',
-      tooltip: `A2Orca 运行中，尚缺权限：${missing.join('、')}`
+      text: 'A2Orca · 检测中',
+      icon: 'zap',
+      tone: 'neutral',
+      tooltip: !snapshot.cliSupported
+        ? `已安装旧版 A2Orca ${snapshot.version ?? ''}（运行中），请升级至 3.0.0`
+        : 'A2Orca 运行中，待 Helper 上报真实权限状态'
     }
   }
 
@@ -45,7 +56,7 @@ export function buildStatusBarPatch(snapshot: A2OrcaSnapshot): StatusBarPatch {
       ? '未检测到 /Applications/A2Orca.app，请先安装 A2Orca'
       : !snapshot.cliSupported
         ? `已安装 A2Orca ${snapshot.version ?? ''}，需升级至 3.0.0 以上`
-        : 'A2Orca 后台 Helper 未启动（可在右侧栏 A2Orca 面板启动）'
+        : 'A2Orca 后台 Helper 未启动（请在右侧栏 A2Orca 面板启动）'
   }
 }
 
@@ -127,7 +138,9 @@ export function createWorkerModule(options: WorkerFactoryOptions = {}) {
       refreshInFlight = true
       try {
         const snapshot = await service.getSnapshot()
+        if (generation !== activeGeneration) return
         await pushStatusBar(snapshot)
+        orca.panels.post('a2orca.snapshot', snapshot)
       } catch (err) {
         orca.log(`status poll failed: ${(err as Error).message}`)
       } finally {
@@ -212,14 +225,18 @@ export function createWorkerModule(options: WorkerFactoryOptions = {}) {
       orca.commands.register('a2orca.openPanel', async () => {
         const snapshot = await syncSnapshotAndBroadcast()
         const statusText = snapshot.helperRunning
-          ? snapshot.accessibilityTrusted && snapshot.screenCaptureGranted
-            ? `运行中（v${snapshot.version ?? '3.0.0'}）`
-            : '运行中但待授权'
+          ? !snapshot.cliSupported
+            ? `运行中（旧版 v${snapshot.version ?? '未知'}，需升级至 3.0.0）`
+            : snapshot.accessibilityTrusted === true && snapshot.screenCaptureGranted === true
+              ? `运行中（v${snapshot.version ?? '3.0.0'}，权限已就绪）`
+              : snapshot.accessibilityTrusted === false || snapshot.screenCaptureGranted === false
+                ? '运行中但待授权'
+                : '运行中，待 Helper 上报真实权限'
           : snapshot.installed
             ? '后台 Helper 未启动'
             : '尚未安装 A2Orca.app'
-        const summary = `A2Orca 状态：${statusText}。请在 Orca 右侧栏点击 A2Orca 面板进行控制。`
-        await notifySafe('A2Orca 控制面板', summary)
+        const summary = `A2Orca 状态：${statusText}。请点击 Orca 右侧栏 A2Orca 图标打开控制面板。`
+        await notifySafe('A2Orca 运行状态摘要', summary)
         return summary
       }),
 
