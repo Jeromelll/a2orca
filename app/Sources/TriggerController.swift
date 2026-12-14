@@ -67,12 +67,19 @@ enum TextTriggerPolicy {
     }
 }
 
+/// 单次选区读取的凭证：携带唯一代数 id 与线程安全取消令牌。
+struct SelectionReadTicket {
+    let id: UInt64
+    let cancellation: ReadCancellationToken
+}
+
 /// 保护 `readingSelection` 标志位的状态闸：
 /// - 防止重复触发导致并发读选区；
-/// - 带超时看门狗，即使底层 AX/剪贴板卡死也会在超时后自动复位，且丢弃过期回调。
+/// - 带超时看门狗，即使底层 AX/剪贴板卡死也会在超时后自动取消后台令牌、复位状态并丢弃过期回调。
 final class SelectionReadGate {
     private(set) var isReading = false
     private var activeToken: UInt64 = 0
+    private var activeCancellation: ReadCancellationToken?
     private var watchdog: DispatchWorkItem?
     private let queue: DispatchQueue
 
@@ -80,20 +87,24 @@ final class SelectionReadGate {
         self.queue = queue
     }
 
-    func begin(timeout: TimeInterval = 2.5, onTimeout: @escaping () -> Void) -> UInt64? {
+    func begin(timeout: TimeInterval = 2.5, onTimeout: @escaping () -> Void) -> SelectionReadTicket? {
         guard !isReading else { return nil }
         isReading = true
         activeToken &+= 1
         let token = activeToken
+        let cancellation = ReadCancellationToken()
+        activeCancellation = cancellation
         let item = DispatchWorkItem { [weak self] in
             guard let self, self.isReading, self.activeToken == token else { return }
+            cancellation.cancel()
+            self.activeCancellation = nil
             self.isReading = false
             self.watchdog = nil
             onTimeout()
         }
         watchdog = item
         queue.asyncAfter(deadline: .now() + timeout, execute: item)
-        return token
+        return SelectionReadTicket(id: token, cancellation: cancellation)
     }
 
     @discardableResult
@@ -101,6 +112,7 @@ final class SelectionReadGate {
         guard isReading, activeToken == token else { return false }
         watchdog?.cancel()
         watchdog = nil
+        activeCancellation = nil
         isReading = false
         return true
     }
@@ -108,6 +120,8 @@ final class SelectionReadGate {
     func reset() {
         watchdog?.cancel()
         watchdog = nil
+        activeCancellation?.cancel()
+        activeCancellation = nil
         isReading = false
         activeToken &+= 1
     }
@@ -120,7 +134,7 @@ final class TextTriggerCoordinator {
     private let isAccessibilityTrusted: () -> Bool
     private let promptAccessibility: () -> Void
     private let hotKeyDisplay: () -> String
-    private let readSelection: (TextTriggerSource, pid_t?) -> String?
+    private let readSelection: (TextTriggerSource, pid_t?, ReadCancellationToken) -> String?
     private let openPanel: (_ text: String, _ notice: String?, _ shouldRestoreFocus: Bool) -> Void
     private let notify: (_ title: String, _ message: String) -> Void
     private let readQueue: DispatchQueue
@@ -134,7 +148,7 @@ final class TextTriggerCoordinator {
         isAccessibilityTrusted: @escaping () -> Bool,
         promptAccessibility: @escaping () -> Void,
         hotKeyDisplay: @escaping () -> String,
-        readSelection: @escaping (TextTriggerSource, pid_t?) -> String?,
+        readSelection: @escaping (TextTriggerSource, pid_t?, ReadCancellationToken) -> String?,
         openPanel: @escaping (_ text: String, _ notice: String?, _ shouldRestoreFocus: Bool) -> Void,
         notify: @escaping (_ title: String, _ message: String) -> Void,
         readQueue: DispatchQueue = DispatchQueue.global(qos: .userInitiated),
@@ -181,9 +195,9 @@ final class TextTriggerCoordinator {
             return
         }
 
-        guard let token = gate.begin(timeout: readTimeout, onTimeout: { [weak self] in
+        guard let ticket = gate.begin(timeout: readTimeout, onTimeout: { [weak self] in
             guard let self else { return }
-            NSLog("A2Orca selection read timed out after %.2fs; reading gate reset", self.readTimeout)
+            NSLog("A2Orca selection read timed out after %.2fs; cancellation signaled & reading gate reset", self.readTimeout)
             switch source {
             case .hotKey:
                 self.notify("A2Orca 读取选区超时", "目标应用响应过慢，请重试或稍后再按 \(display)。")
@@ -196,10 +210,10 @@ final class TextTriggerCoordinator {
 
         readQueue.async { [weak self] in
             guard let self else { return }
-            let text = self.readSelection(source, sourcePID)
+            let text = self.readSelection(source, sourcePID, ticket.cancellation)
             self.mainQueue.async { [weak self] in
                 guard let self else { return }
-                guard self.gate.finish(token: token) else {
+                guard self.gate.finish(token: ticket.id) else {
                     NSLog("A2Orca selection read completed after timeout; discarding stale result")
                     return
                 }

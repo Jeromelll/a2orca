@@ -38,7 +38,12 @@ func check(_ name: String, _ condition: @autoclosure () -> Bool, _ detail: Strin
     print("  \(ok ? "✓" : "✗") \(name)\(suffix)")
 }
 
-func makeEscEvent(windowNumber: Int, modifiers: NSEvent.ModifierFlags = []) -> NSEvent {
+func makeKeyEvent(
+    windowNumber: Int,
+    characters: String,
+    keyCode: UInt16,
+    modifiers: NSEvent.ModifierFlags = []
+) -> NSEvent {
     NSEvent.keyEvent(
         with: .keyDown,
         location: .zero,
@@ -46,15 +51,41 @@ func makeEscEvent(windowNumber: Int, modifiers: NSEvent.ModifierFlags = []) -> N
         timestamp: ProcessInfo.processInfo.systemUptime,
         windowNumber: windowNumber,
         context: nil,
-        characters: "\u{1b}",
-        charactersIgnoringModifiers: "\u{1b}",
+        characters: characters,
+        charactersIgnoringModifiers: characters.lowercased(),
         isARepeat: false,
-        keyCode: 53
+        keyCode: keyCode
     )!
+}
+
+func makeEscEvent(windowNumber: Int, modifiers: NSEvent.ModifierFlags = []) -> NSEvent {
+    makeKeyEvent(windowNumber: windowNumber, characters: "\u{1b}", keyCode: 53, modifiers: modifiers)
+}
+
+func makeF5Event(windowNumber: Int) -> NSEvent {
+    let scalar = String(UnicodeScalar(NSF5FunctionKey)!)
+    return makeKeyEvent(windowNumber: windowNumber, characters: scalar, keyCode: UInt16(kVK_F5), modifiers: [])
+}
+
+/// 仅供编辑快捷键分发测试：覆写 cut/copy/paste 防止触碰真实 NSPasteboard.general。
+final class RecordingTextView: NSTextView {
+    var cutCount = 0
+    var copyCount = 0
+    var pasteCount = 0
+    var selectAllCount = 0
+
+    override func cut(_ sender: Any?) { cutCount += 1 }
+    override func copy(_ sender: Any?) { copyCount += 1 }
+    override func paste(_ sender: Any?) { pasteCount += 1 }
+    override func selectAll(_ sender: Any?) {
+        selectAllCount += 1
+        super.selectAll(sender)
+    }
 }
 
 func makeController(
     text: String = "被选中的一段测试文字",
+    installMonitor: Bool = false,
     sendHandler: ComposePanelController.SendHandler? = nil
 ) -> (ComposePanelController, SpyPanelDelegate) {
     let bots = [
@@ -74,20 +105,23 @@ func makeController(
     let controller = ComposePanelController(context: context, sendHandler: sendHandler)
     let spy = SpyPanelDelegate()
     controller.delegate = spy
-    controller.prepareOffscreenForTesting(origin: CGPoint(x: -10000, y: -10000))
+    controller.prepareOffscreenForTesting(origin: CGPoint(x: -10000, y: -10000), installMonitor: installMonitor)
     return (controller, spy)
 }
 
 // 必须先设为 .prohibited：不进 Dock、不激活、不弹窗。
 let app = NSApplication.shared
 app.setActivationPolicy(.prohibited)
+AppMainMenu.install(on: app)
 
-// 独立测试 defaults suite，绝不碰真实 com.onorca.entry
+// 独立测试 defaults suite，绝不碰真实 com.onorca.entry（在 exit 前显式清理，不靠顶层 defer）。
 let testSuiteName = "com.onorca.a2orca.test"
 let testDefaults = UserDefaults(suiteName: testSuiteName)!
 testDefaults.removePersistentDomain(forName: testSuiteName)
-defer {
+
+func cleanupAndExit(_ code: Int32) -> Never {
     testDefaults.removePersistentDomain(forName: testSuiteName)
+    exit(code)
 }
 
 print("A2Orca 离屏自动化测试（activationPolicy=.prohibited）")
@@ -125,12 +159,132 @@ do {
     check("正常状态：instructionTextView.keyDown(Esc) 触发 cancel", spy.cancelCount == 1 && controller.isCancelled)
 }
 
+// complete: 误触发保护（F5 / ⌥Esc 绝不能关面板丢草稿）
 do {
-    let (controller, spy) = makeController()
-    let tv = controller.testContentTextView
-    _ = controller.testPanel.makeFirstResponder(tv)
+    let (controller, spy) = makeController(text: "重要草稿内容")
+    let panel = controller.testPanel
+    let tv = controller.testInstructionTextView
+    tv.string = "未发出的指令"
+    _ = panel.makeFirstResponder(tv)
+
+    let plainEsc = makeEscEvent(windowNumber: panel.windowNumber)
+    let optEsc = makeEscEvent(windowNumber: panel.windowNumber, modifiers: [.option])
+    let f5 = makeF5Event(windowNumber: panel.windowNumber)
+
+    check(
+        "shouldTreatCommandAsEscape：cancelOperation 返回 true",
+        ComposePanelController.shouldTreatCommandAsEscape(#selector(NSResponder.cancelOperation(_:)), currentEvent: nil)
+    )
+    check(
+        "shouldTreatCommandAsEscape：complete: 无当前事件返回 false",
+        !ComposePanelController.shouldTreatCommandAsEscape(#selector(NSResponder.complete(_:)), currentEvent: nil)
+    )
+    check(
+        "shouldTreatCommandAsEscape：complete: + F5 返回 false",
+        !ComposePanelController.shouldTreatCommandAsEscape(#selector(NSResponder.complete(_:)), currentEvent: f5)
+    )
+    check(
+        "shouldTreatCommandAsEscape：complete: + ⌥Esc 返回 false",
+        !ComposePanelController.shouldTreatCommandAsEscape(#selector(NSResponder.complete(_:)), currentEvent: optEsc)
+    )
+    check(
+        "shouldTreatCommandAsEscape：complete: + 纯 Esc 返回 true",
+        ComposePanelController.shouldTreatCommandAsEscape(#selector(NSResponder.complete(_:)), currentEvent: plainEsc)
+    )
+
     tv.doCommand(by: #selector(NSResponder.complete(_:)))
-    check("正常状态：NSTextView doCommand(complete:) 触发 cancel", spy.cancelCount == 1 && controller.isCancelled)
+    panel.sendEvent(optEsc)
+    panel.sendEvent(f5)
+    check(
+        "F5 / ⌥Esc / 非纯 Esc 的 complete: 不关闭面板且草稿完整",
+        spy.cancelCount == 0 && !controller.isCancelled
+            && controller.testContentTextView.string == "重要草稿内容"
+            && tv.string == "未发出的指令"
+    )
+}
+
+// Local Esc monitor 真实测试（装 monitor → 经 NSApp.postEvent / nextEvent / sendEvent 喂事件 → 关面板并移除 monitor）
+do {
+    let (controller, spy) = makeController(installMonitor: true)
+    let panel = controller.testPanel
+    check("local monitor 测试：面板未上屏且 monitor 已安装", !panel.isVisible && controller.hasActiveEscapeMonitor)
+
+    // 喂 ⌥Esc（windowNumber=0，只能靠 local monitor 触达）：monitor 放行，不关面板
+    let optEsc = makeEscEvent(windowNumber: 0, modifiers: [.option])
+    check("local monitor 对 ⌥Esc 返回原事件（不消费）", controller.processLocalMonitorEvent(optEsc) != nil)
+    app.postEvent(optEsc, atStart: true)
+    if let ev = app.nextEvent(matching: .keyDown, until: Date(timeIntervalSinceNow: 0.05), inMode: .default, dequeue: true) {
+        app.sendEvent(ev)
+    }
+    check("local monitor 收到 ⌥Esc（经 NSApp.sendEvent）：不关面板且 monitor 保持安装", spy.cancelCount == 0 && controller.hasActiveEscapeMonitor)
+
+    // 喂普通字母键 'a'：monitor 放行，不关面板
+    let letterA = makeKeyEvent(windowNumber: 0, characters: "a", keyCode: UInt16(kVK_ANSI_A))
+    check("local monitor 对普通键 'a' 返回原事件（不消费）", controller.processLocalMonitorEvent(letterA) != nil)
+    app.postEvent(letterA, atStart: true)
+    if let ev = app.nextEvent(matching: .keyDown, until: Date(timeIntervalSinceNow: 0.05), inMode: .default, dequeue: true) {
+        app.sendEvent(ev)
+    }
+    check("local monitor 收到普通键 'a'（经 NSApp.sendEvent）：不关面板且 monitor 保持安装", spy.cancelCount == 0 && controller.hasActiveEscapeMonitor)
+
+    // 喂纯 Esc（windowNumber=0，event.window == nil 且 panel 非 keyWindow，
+    // 唯有真实 NSEvent.addLocalMonitorForEvents 回调能拦截并关面板）
+    let plainEsc = makeEscEvent(windowNumber: 0)
+    app.postEvent(plainEsc, atStart: true)
+    let dequeued = app.nextEvent(matching: .keyDown, until: Date(timeIntervalSinceNow: 0.05), inMode: .default, dequeue: true)
+    if let dequeued {
+        app.sendEvent(dequeued)
+    }
+    check(
+        "local monitor 收到纯 Esc（经 NSApp.postEvent→nextEvent→sendEvent）：真实拦截、触发 cancel 并移除 monitor",
+        dequeued != nil && spy.cancelCount == 1 && controller.isCancelled && !controller.hasActiveEscapeMonitor,
+        "dequeued=\(dequeued != nil) cancelCount=\(spy.cancelCount) monitor=\(controller.hasActiveEscapeMonitor)"
+    )
+
+    // 再单独验证 processLocalMonitorEvent 对纯 Esc 返回 nil（消费事件）
+    let (controller2, spy2) = makeController(installMonitor: true)
+    let consumed = controller2.processLocalMonitorEvent(makeEscEvent(windowNumber: 0))
+    check("local monitor 对纯 Esc 返回 nil（消费事件）并卸载 monitor", consumed == nil && spy2.cancelCount == 1 && !controller2.hasActiveEscapeMonitor)
+}
+
+// NSApp.mainMenu 与面板内标准编辑快捷键（⌘V / ⌘C / ⌘X / ⌘A / ⌘Z / ⇧⌘Z）
+do {
+    check("NSApp.mainMenu 已装配", app.mainMenu != nil)
+    let editMenu = app.mainMenu?.items.compactMap(\.submenu).first(where: { $0.title == "编辑" })
+    let editKeys = Set((editMenu?.items ?? []).map(\.keyEquivalent))
+    check(
+        "Edit 菜单包含 ⌘Z / ⌘X / ⌘C / ⌘V / ⌘A",
+        ["z", "x", "c", "v", "a"].allSatisfy { editKeys.contains($0) },
+        "keys=\(editKeys)"
+    )
+
+    let (controller, _) = makeController()
+    let panel = controller.testPanel
+    let recorder = RecordingTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 60))
+    recorder.allowsUndo = true
+    recorder.string = "hello world"
+    panel.contentView?.addSubview(recorder)
+    _ = panel.makeFirstResponder(recorder)
+
+    let cmdA = makeKeyEvent(windowNumber: panel.windowNumber, characters: "a", keyCode: UInt16(kVK_ANSI_A), modifiers: [.command])
+    let cmdC = makeKeyEvent(windowNumber: panel.windowNumber, characters: "c", keyCode: UInt16(kVK_ANSI_C), modifiers: [.command])
+    let cmdX = makeKeyEvent(windowNumber: panel.windowNumber, characters: "x", keyCode: UInt16(kVK_ANSI_X), modifiers: [.command])
+    let cmdV = makeKeyEvent(windowNumber: panel.windowNumber, characters: "v", keyCode: UInt16(kVK_ANSI_V), modifiers: [.command])
+    let cmdZ = makeKeyEvent(windowNumber: panel.windowNumber, characters: "z", keyCode: UInt16(kVK_ANSI_Z), modifiers: [.command])
+    let shiftCmdZ = makeKeyEvent(windowNumber: panel.windowNumber, characters: "Z", keyCode: UInt16(kVK_ANSI_Z), modifiers: [.command, .shift])
+
+    check("面板 performKeyEquivalent 处理 ⌘A 并全选文本", panel.performKeyEquivalent(with: cmdA) && recorder.selectAllCount == 1 && recorder.selectedRange().length == "hello world".count)
+    check("面板 performKeyEquivalent 处理 ⌘C", panel.performKeyEquivalent(with: cmdC) && recorder.copyCount == 1)
+    check("面板 performKeyEquivalent 处理 ⌘X", panel.performKeyEquivalent(with: cmdX) && recorder.cutCount == 1)
+    check("面板 performKeyEquivalent 处理 ⌘V", panel.performKeyEquivalent(with: cmdV) && recorder.pasteCount == 1)
+
+    // 真实 instructionTextView 测 ⌘Z / ⇧⌘Z 撤销与重做（不碰系统剪贴板）
+    let tv = controller.testInstructionTextView
+    _ = panel.makeFirstResponder(tv)
+    tv.insertText("abc", replacementRange: NSRange(location: 0, length: 0))
+    check("真实输入框写入后为 abc", tv.string == "abc")
+    check("面板 performKeyEquivalent 处理 ⌘Z 并撤销", panel.performKeyEquivalent(with: cmdZ) && tv.string == "")
+    check("面板 performKeyEquivalent 处理 ⇧⌘Z 并重做", panel.performKeyEquivalent(with: shiftCmdZ) && tv.string == "abc")
 }
 
 do {
@@ -294,7 +448,7 @@ do {
         isAccessibilityTrusted: { false },
         promptAccessibility: { promptCount += 1 },
         hotKeyDisplay: { "⌥⌘O" },
-        readSelection: { _, _ in fatalError("未授权时不该读选区") },
+        readSelection: { _, _, _ in fatalError("未授权时不该读选区") },
         openPanel: { _, _, _ in openedPanels += 1 },
         notify: { title, msg in notifications.append((title, msg)) }
     )
@@ -314,7 +468,7 @@ for (label, sample) in [("nil", Optional<String>.none), ("空串", ""), ("全空
         isAccessibilityTrusted: { true },
         promptAccessibility: { },
         hotKeyDisplay: { "⌥⌘O" },
-        readSelection: { _, _ in sample },
+        readSelection: { _, _, _ in sample },
         openPanel: { _, _, _ in openedPanels += 1 },
         notify: { title, msg in notifications.append((title, msg)) },
         readQueue: .global(qos: .userInitiated),
@@ -341,7 +495,7 @@ do {
         isAccessibilityTrusted: { true },
         promptAccessibility: { },
         hotKeyDisplay: { "⌥⌘O" },
-        readSelection: { _, _ in "  let x = 1\n  let y = 2" },
+        readSelection: { _, _, _ in "  let x = 1\n  let y = 2" },
         openPanel: { text, notice, shouldRestore in
             openedText = text
             openedNotice = notice
@@ -368,7 +522,7 @@ do {
         isAccessibilityTrusted: { false },
         promptAccessibility: { },
         hotKeyDisplay: { "⌥⌘O" },
-        readSelection: { _, _ in nil },
+        readSelection: { _, _, _ in nil },
         openPanel: { text, notice, _ in openedText = text; openedNotice = notice },
         notify: { _, _ in }
     )
@@ -385,7 +539,7 @@ do {
         isAccessibilityTrusted: { true },
         promptAccessibility: { },
         hotKeyDisplay: { "⌥⌘O" },
-        readSelection: { _, _ in readCalled = true; return "" },
+        readSelection: { _, _, _ in readCalled = true; return "" },
         openPanel: { text, notice, _ in openedText = text; openedNotice = notice },
         notify: { _, _ in }
     )
@@ -394,36 +548,46 @@ do {
     check("手动入口（前台为本 App）：跳过跨进程读选区直接开手输面板", !readCalled && openedText == "" && openedNotice != nil)
 }
 
-// 2.5 readingSelection 超时看门狗防卡死 + 过期回调丢弃
+// 2.5 readingSelection 超时看门狗防卡死 + 取消令牌 + 过期回调丢弃
 do {
     let gate = SelectionReadGate(queue: .main)
     var timedOut = 0
-    let token1 = gate.begin(timeout: 0.08) { timedOut += 1 }
-    check("SelectionReadGate 首次 begin 成功且 isReading == true", token1 != nil && gate.isReading)
+    let ticket1 = gate.begin(timeout: 0.08) { timedOut += 1 }
+    check("SelectionReadGate 首次 begin 成功且 isReading == true", ticket1 != nil && gate.isReading)
+    check("SelectionReadGate 初始 cancellation.isCancelled == false", ticket1?.cancellation.isCancelled == false)
     check("SelectionReadGate 读取期间重入 begin 返回 nil", gate.begin(timeout: 0.08) { } == nil)
 
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.14))
     check("SelectionReadGate 超时后自动复位 isReading == false 并触发超时回调", !gate.isReading && timedOut == 1)
-    check("SelectionReadGate 过期 token 的 finish 返回 false（丢弃迟到结果）", !gate.finish(token: token1!))
+    check("SelectionReadGate 超时后自动标记 cancellation.isCancelled == true", ticket1?.cancellation.isCancelled == true)
+    check("SelectionReadGate 过期 token 的 finish 返回 false（丢弃迟到结果）", !gate.finish(token: ticket1!.id))
 
-    let token2 = gate.begin(timeout: 0.5) { timedOut += 1 }
-    check("SelectionReadGate 超时复位后下次热键可正常进入", token2 != nil && gate.isReading)
-    check("SelectionReadGate 正常 finish 返回 true 且复位 isReading", gate.finish(token: token2!) && !gate.isReading)
+    let ticket2 = gate.begin(timeout: 0.5) { timedOut += 1 }
+    check("SelectionReadGate 超时复位后下次热键可正常进入", ticket2 != nil && gate.isReading)
+    check("SelectionReadGate 正常 finish 返回 true 且复位 isReading", gate.finish(token: ticket2!.id) && !gate.isReading)
 }
 
-// 2.5b TextTriggerCoordinator 端到端超时恢复与迟到结果丢弃
+// 2.5b TextTriggerCoordinator 端到端超时恢复 + 后台取消令牌生效 + 迟到结果丢弃
 do {
     var openedTexts: [String] = []
     var notifications: [(String, String)] = []
     var shouldHang = true
+    var sawCancelInHungRead = false
     let coordinator = TextTriggerCoordinator(
         isBlocked: { false },
         isAccessibilityTrusted: { true },
         promptAccessibility: { },
         hotKeyDisplay: { "⌥⌘O" },
-        readSelection: { _, _ in
+        readSelection: { _, _, cancellation in
             if shouldHang {
-                usleep(180_000)
+                let end = Date().addingTimeInterval(0.25)
+                while Date() < end {
+                    if cancellation.isCancelled {
+                        sawCancelInHungRead = true
+                        return nil
+                    }
+                    usleep(10_000)
+                }
                 return "迟到的过期选区"
             }
             return "恢复后的新选区"
@@ -443,9 +607,8 @@ do {
     check("读选区卡死超时：isReading 自动复位为 false", !coordinator.isReading)
     check("读选区卡死超时：发超时通知且不开面板", notifications.count == 1 && openedTexts.isEmpty)
 
-    // 等迟到的后台线程跑完，确认过期选区被丢弃不会突然弹窗
-    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.18))
-    check("读选区卡死后迟到结果被丢弃，绝不补弹面板", openedTexts.isEmpty)
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.12))
+    check("读选区超时后后台线程收到 cancellation.isCancelled 立即中止且不补弹面板", sawCancelInHungRead && openedTexts.isEmpty)
 
     // 下一次热键正常恢复
     shouldHang = false
@@ -524,6 +687,109 @@ do {
     pb.setString("临时复制", forType: .string)
     emptySnap.restore(to: pb)
     check("空剪贴板还原后仍为空（不残留选区文字）", (pb.pasteboardItems ?? []).isEmpty)
+
+    // 取消令牌：取消后绝不触碰剪贴板、绝不执行 postCopy
+    pb.clearContents()
+    pb.setString("用户原始剪贴板", forType: .string)
+    let changeBeforeCancel = pb.changeCount
+    let preCancelled = ReadCancellationToken()
+    preCancelled.cancel()
+    var postCopyCalled = 0
+    let cancelRes = SelectionReader.copySelectionUsingPasteboard(
+        pb,
+        cancellation: preCancelled,
+        waitModifiers: { true },
+        postCopy: { postCopyCalled += 1 }
+    )
+    check(
+        "已取消的读取绝不调用 clearContents/postCopy，剪贴板原样未动",
+        cancelRes == nil && postCopyCalled == 0 && pb.changeCount == changeBeforeCancel && pb.string(forType: .string) == "用户原始剪贴板"
+    )
+
+    // 取消发生在等待修饰键之后、clearContents 之前：同样不碰剪贴板
+    let midCancel = ReadCancellationToken()
+    var postCopyCalled2 = 0
+    let midRes = SelectionReader.copySelectionUsingPasteboard(
+        pb,
+        cancellation: midCancel,
+        waitModifiers: {
+            midCancel.cancel()
+            return true
+        },
+        postCopy: { postCopyCalled2 += 1 }
+    )
+    check(
+        "修饰键等待结束瞬间已取消：绝不调用 clearContents/postCopy",
+        midRes == nil && postCopyCalled2 == 0 && pb.string(forType: .string) == "用户原始剪贴板"
+    )
+
+    // 分步写入剪贴板（先 clearContents 改变 changeCount，80ms 后才写入文本，超过旧的 25ms）：
+    // 必须持续轮询到 deadline，成功读出文本并在之后完整还原原剪贴板。
+    pb.clearContents()
+    pb.setString("原剪贴板内容-分步测", forType: .string)
+    let stagedResult = SelectionReader.copySelectionUsingPasteboard(
+        pb,
+        cancellation: ReadCancellationToken(),
+        waitModifiers: { true },
+        postCopy: {
+            pb.clearContents()
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.08) {
+                pb.setString("分步写入的选中文字", forType: .string)
+            }
+        },
+        totalTimeout: 0.35
+    )
+    check("分步写剪贴板（80ms 后落文本）：持续轮询成功读出且原剪贴板完整还原",
+          stagedResult == "分步写入的选中文字" && pb.string(forType: .string) == "原剪贴板内容-分步测",
+          "got=\(String(describing: stagedResult)) pb=\(String(describing: pb.string(forType: .string)))")
+
+    // 并发取消隔离：旧读取在轮询中被取消，同时新读取启动——必须串行隔离，新读取拿到正确选区，最终原剪贴板完好。
+    pb.clearContents()
+    pb.setString("并发前的原始剪贴板", forType: .string)
+    let oldToken = ReadCancellationToken()
+    let newToken = ReadCancellationToken()
+    let oldStarted = DispatchSemaphore(value: 0)
+    let group = DispatchGroup()
+    var oldResult: String? = "UNSET"
+    var newResult: String?
+
+    group.enter()
+    DispatchQueue.global(qos: .userInitiated).async {
+        oldResult = SelectionReader.copySelectionUsingPasteboard(
+            pb,
+            cancellation: oldToken,
+            waitModifiers: { true },
+            postCopy: {
+                // 慢应用无响应，触发等待；通知主线程发起取消与新读取
+                oldStarted.signal()
+            },
+            totalTimeout: 0.4
+        )
+        group.leave()
+    }
+    _ = oldStarted.wait(timeout: .now() + 1.0)
+    oldToken.cancel()
+
+    group.enter()
+    DispatchQueue.global(qos: .userInitiated).async {
+        newResult = SelectionReader.copySelectionUsingPasteboard(
+            pb,
+            cancellation: newToken,
+            waitModifiers: { true },
+            postCopy: {
+                pb.clearContents()
+                pb.setString("新热键选中文字", forType: .string)
+            },
+            totalTimeout: 0.4
+        )
+        group.leave()
+    }
+    _ = group.wait(timeout: .now() + 2.0)
+    check(
+        "超时取消并发剪贴板：旧读取返回 nil，新读取拿到正确文字，最终原剪贴板未污染",
+        oldResult == nil && newResult == "新热键选中文字" && pb.string(forType: .string) == "并发前的原始剪贴板",
+        "old=\(String(describing: oldResult)) new=\(String(describing: newResult)) pb=\(String(describing: pb.string(forType: .string)))"
+    )
 }
 
 print("")
@@ -605,4 +871,4 @@ do {
 print("")
 print("汇总：\(total - failed)/\(total) 项通过")
 if failed > 0 { print("有 \(failed) 项失败") }
-exit(failed == 0 ? 0 : 1)
+cleanupAndExit(failed == 0 ? 0 : 1)

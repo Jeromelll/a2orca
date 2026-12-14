@@ -474,6 +474,7 @@ if [ -f "$OFFSCREEN_HARNESS_SRC" ]; then
     "$ROOT/app/Sources/Permissions.swift" \
     "$ROOT/app/Sources/SelectionReader.swift" \
     "$ROOT/app/Sources/HotKey.swift" \
+    "$ROOT/app/Sources/AppMainMenu.swift" \
     "$ROOT/app/Sources/ComposePanel.swift" \
     "$ROOT/app/Sources/TriggerController.swift" \
     "$OFFSCREEN_HARNESS_SRC" -o "$OFFSCREEN_HARNESS" </dev/null >"$TMP/offscreen-build.log" 2>&1
@@ -502,9 +503,9 @@ if [ -x "$SIGN_SCRIPT" ] && bash -n "$SIGN_SCRIPT" 2>/dev/null; then
   run_guarded 60 "$SIGN_SCRIPT" --check </dev/null >"$TMP/sign-check.log" 2>&1
   SIGN_STATUS=$?
   if [ "$SIGN_STATUS" -eq 0 ]; then
-    ok "签名身份已存在可用（--check 退出 0）"
+    ok "签名身份已存在（--check 只读零弹窗，退出 0）"
   elif [ "$SIGN_STATUS" -eq 1 ]; then
-    ok "签名身份还没建（--check 退出 1，构建会退回 ad-hoc 并警告）"
+    ok "签名身份还没建（--check 只读零弹窗，退出 1，构建会退回 ad-hoc 并警告）"
   else
     bad "make-signing-identity.sh --check 异常退出 $SIGN_STATUS"
     tail -10 "$TMP/sign-check.log"

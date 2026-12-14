@@ -44,6 +44,9 @@ final class ComposePanel: NSPanel {
                 return true
             }
         }
+        if AppMainMenu.performEditKeyEquivalent(event, in: self) {
+            return true
+        }
         return super.performKeyEquivalent(with: event)
     }
 
@@ -92,6 +95,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
     private let sendButton = NSButton(title: "发送", target: nil, action: nil)
     private let cancelButton = NSButton(title: "取消", target: nil, action: nil)
     private var keyMonitor: Any?
+    private var offscreenMonitorActive = false
     private var sending = false
     /// 桥返回 exit 2＝已经写进 outbox。这时再发一次就是重复条目，所以禁掉发送。
     private var queued = false
@@ -114,6 +118,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
     var testContentTextView: NSTextView { contentTextView }
     var testBotPopup: NSPopUpButton { botPopup }
     var testStatusText: String { statusLabel.stringValue }
+    var hasActiveEscapeMonitor: Bool { keyMonitor != nil }
 
     init(context: ComposeContext, sendHandler: SendHandler? = nil) {
         self.context = context
@@ -381,10 +386,14 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
     }
 
     /// 仅供离屏测试使用：不激活 App、不上屏、不调 orderFront，仅把面板摆到离屏坐标并设好 firstResponder。
-    func prepareOffscreenForTesting(origin: CGPoint = CGPoint(x: -10000, y: -10000)) {
+    /// `installMonitor: true` 用于单测真实验证 local Esc monitor 拦截与卸载。
+    func prepareOffscreenForTesting(origin: CGPoint = CGPoint(x: -10000, y: -10000), installMonitor: Bool = false) {
         panel.layoutIfNeeded()
         panel.setFrameOrigin(origin)
         panel.makeFirstResponder(instructionTextView)
+        if installMonitor {
+            installEscapeMonitor(offscreen: true)
+        }
     }
 
     /// 关掉并从 NSApp 的窗口列表里摘掉，别让每次派活都留下一个空窗口对象。
@@ -410,6 +419,20 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         return event.modifierFlags.intersection([.command, .control, .option]).isEmpty
     }
 
+    /// 决定 NSTextViewDelegate 的 commandSelector 是否应视作 Esc 关闭请求。
+    /// - `cancelOperation:` 视为取消；
+    /// - `complete:` 仅在当前事件确为无修饰键纯 Esc 时才视为取消，避免 F5 / ⌥Esc 误关面板丢草稿。
+    static func shouldTreatCommandAsEscape(_ commandSelector: Selector, currentEvent: NSEvent?) -> Bool {
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            return true
+        }
+        if commandSelector == #selector(NSResponder.complete(_:)) {
+            guard let currentEvent else { return false }
+            return isPlainEscapeEvent(currentEvent)
+        }
+        return false
+    }
+
     private func firstResponderHasMarkedText(explicitTextView: NSTextView? = nil) -> Bool {
         if let explicitTextView, explicitTextView.hasMarkedText() {
             return true
@@ -423,22 +446,30 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         return false
     }
 
-    private func installEscapeMonitor() {
+    private func installEscapeMonitor(offscreen: Bool = false) {
         removeEscapeMonitor()
+        offscreenMonitorActive = offscreen
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, self.panel.isVisible else { return event }
-            guard ComposePanelController.isPlainEscapeEvent(event) else { return event }
-            guard event.window === self.panel || self.panel.isKeyWindow else { return event }
-            switch self.handleEscapeKeyEvent() {
-            case .passToInputMethod:
-                return event
-            case .blockedWhileSending, .closePanel:
-                return nil
-            }
+            guard let self else { return event }
+            return self.processLocalMonitorEvent(event)
+        }
+    }
+
+    /// local Esc monitor 的核心过滤与消费逻辑（供 real local monitor 与离屏测试共用）。
+    func processLocalMonitorEvent(_ event: NSEvent) -> NSEvent? {
+        guard panel.isVisible || offscreenMonitorActive else { return event }
+        guard ComposePanelController.isPlainEscapeEvent(event) else { return event }
+        guard event.window === panel || panel.isKeyWindow || offscreenMonitorActive else { return event }
+        switch handleEscapeKeyEvent() {
+        case .passToInputMethod:
+            return event
+        case .blockedWhileSending, .closePanel:
+            return nil
         }
     }
 
     private func removeEscapeMonitor() {
+        offscreenMonitorActive = false
         if let keyMonitor {
             NSEvent.removeMonitor(keyMonitor)
             self.keyMonitor = nil
@@ -567,8 +598,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
             attemptSend()
             return true
         }
-        if commandSelector == #selector(NSResponder.cancelOperation(_:))
-            || commandSelector == #selector(NSResponder.complete(_:)) {
+        if ComposePanelController.shouldTreatCommandAsEscape(commandSelector, currentEvent: NSApp.currentEvent) {
             switch handleEscapeCommand(from: textView) {
             case .passToInputMethod:
                 return false

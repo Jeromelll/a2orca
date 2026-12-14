@@ -10,7 +10,7 @@
 #
 # 用法：
 #   app/make-signing-identity.sh            建（已存在且可用就跳过）
-#   app/make-signing-identity.sh --check    只查状态，不写任何东西（退出码 0=可用，1=不可用）
+#   app/make-signing-identity.sh --check    只查身份是否存在，不触碰私钥、不触发钥匙串弹窗（0=存在，1=不存在）
 #   app/make-signing-identity.sh --dry-run  只生成证书和 p12 并打印属性，不导入钥匙串
 set -euo pipefail
 
@@ -75,16 +75,19 @@ describe_identity() {
 # ---- 已有身份：查，不重建 -------------------------------------------------
 
 if has_identity; then
+  if [ "$MODE" = "check" ]; then
+    # --check 严格只读：绝不对探针调用 codesign 访问私钥，防止私钥 ACL 未放行时触发钥匙串弹窗打扰。
+    echo "✓ 已存在签名身份：$IDENTITY"
+    describe_identity
+    echo "（--check：只检查身份是否存在，不触碰私钥，不触发钥匙串弹窗）"
+    exit 0
+  fi
   result="$(probe_sign)"
   rc="${result%%|*}"
   if [ "$rc" = "0" ]; then
     echo "✓ 已有可用的签名身份：$IDENTITY"
     describe_identity
-    if [ "$MODE" = "check" ]; then
-      echo "（--check：可用，app/build.sh 会用它签名）"
-    else
-      echo "跳过创建：身份已存在且能用，重建只会让 TCC 认不出旧授权。"
-    fi
+    echo "跳过创建：身份已存在且能用，重建只会让 TCC 认不出旧授权。"
     exit 0
   fi
   echo "！钥匙串里已经有「${IDENTITY}」，但 codesign 现在签不了（exit ${rc}）。"

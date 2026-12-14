@@ -1,8 +1,31 @@
 import AppKit
 import Carbon.HIToolbox
 
+/// 线程安全的读取取消令牌：用于选区读取超时或框选取消后通知后台线程立即中止，
+/// 避免旧读取继续执行 `clearContents` / `postCommandC` / `restore` 污染剪贴板或向新前台 App 发迟到的 `⌘C`。
+final class ReadCancellationToken {
+    private let lock = NSLock()
+    private var cancelled = false
+
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        lock.unlock()
+    }
+}
+
 /// 取「当前前台 App 里选中的文字」。两条路：无障碍 API，再退到模拟 ⌘C。
 enum SelectionReader {
+    /// 串行化剪贴板「快照 → 清空 → ⌘C → 轮询 → 还原」临界区，
+    /// 确保超时旧任务与新一次热键绝不同时读写剪贴板。
+    private static let copyLock = NSLock()
+
     /// 只有包含非空白字符才算有效选中文字（纯空格/换行不算有效选区）。
     static func isValidSelection(_ text: String?) -> Bool {
         guard let text else { return false }
@@ -11,11 +34,19 @@ enum SelectionReader {
 
     /// 1) `AXUIElementCreateSystemWide`（失败时退到前台 App 的 `AXUIElementCreateApplication`）
     /// → 焦点元素 → `kAXSelectedTextAttribute`（失败时再试 `kAXSelectedTextRangeAttribute` + `kAXStringForRangeParameterizedAttribute`）。
-    /// 所有 AX IPC 均设 0.4s 超时，防止卡死主流程。未授权或无有效选中文字时返回 nil。
-    static func selectedTextViaAccessibility(frontmostPID: pid_t? = nil) -> String? {
+    /// 所有 AX IPC 均设短超时并检查取消令牌，防止卡死主流程。未授权或无有效选中文字时返回 nil。
+    static func selectedTextViaAccessibility(
+        frontmostPID: pid_t? = nil,
+        cancellation: ReadCancellationToken = ReadCancellationToken(),
+        axTimeout: Float = 0.4
+    ) -> String? {
+        guard !cancellation.isCancelled else { return nil }
         guard Permissions.accessibilityTrusted else { return nil }
-        guard let element = focusedElement(frontmostPID: frontmostPID) else { return nil }
-        AXUIElementSetMessagingTimeout(element, 0.4)
+        guard let element = focusedElement(frontmostPID: frontmostPID, cancellation: cancellation, axTimeout: axTimeout) else {
+            return nil
+        }
+        guard !cancellation.isCancelled else { return nil }
+        AXUIElementSetMessagingTimeout(element, axTimeout)
 
         var value: CFTypeRef?
         let status = AXUIElementCopyAttributeValue(
@@ -23,6 +54,7 @@ enum SelectionReader {
             kAXSelectedTextAttribute as CFString,
             &value
         )
+        guard !cancellation.isCancelled else { return nil }
         if status == .success, let text = value as? String, isValidSelection(text) {
             return text
         }
@@ -30,6 +62,7 @@ enum SelectionReader {
         // 部分 WebView / 编辑器不暴露 kAXSelectedTextAttribute，但支持 SelectedTextRange + StringForRange。
         var rangeRef: CFTypeRef?
         if AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &rangeRef) == .success,
+           !cancellation.isCancelled,
            let rangeVal = rangeRef,
            CFGetTypeID(rangeVal) == AXValueGetTypeID() {
             var range = CFRange(location: 0, length: 0)
@@ -41,6 +74,7 @@ enum SelectionReader {
                     rangeVal,
                     &rangedText
                 ) == .success,
+                   !cancellation.isCancelled,
                    let text = rangedText as? String,
                    isValidSelection(text) {
                     return text
@@ -50,9 +84,14 @@ enum SelectionReader {
         return nil
     }
 
-    private static func focusedElement(frontmostPID: pid_t?) -> AXUIElement? {
+    private static func focusedElement(
+        frontmostPID: pid_t?,
+        cancellation: ReadCancellationToken,
+        axTimeout: Float
+    ) -> AXUIElement? {
+        guard !cancellation.isCancelled else { return nil }
         let system = AXUIElementCreateSystemWide()
-        AXUIElementSetMessagingTimeout(system, 0.4)
+        AXUIElementSetMessagingTimeout(system, axTimeout)
         var focused: CFTypeRef?
         if AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
            let element = focused,
@@ -60,10 +99,11 @@ enum SelectionReader {
             return (element as! AXUIElement)
         }
 
+        guard !cancellation.isCancelled else { return nil }
         // Electron / Chrome / Cursor 在部分状态下 SystemWide 查不到焦点元素，退到前台 App 句柄。
         if let pid = frontmostPID {
             let appElement = AXUIElementCreateApplication(pid)
-            AXUIElementSetMessagingTimeout(appElement, 0.4)
+            AXUIElementSetMessagingTimeout(appElement, axTimeout)
             var appFocused: CFTypeRef?
             if AXUIElementCopyAttributeValue(appElement, kAXFocusedUIElementAttribute as CFString, &appFocused) == .success,
                let element = appFocused,
@@ -79,17 +119,47 @@ enum SelectionReader {
     /// **不要在主线程调**：调用方放到后台队列，别用 usleep 冻住 App。
     static func selectedTextViaCopy(
         waitMilliseconds: UInt32 = 120,
-        modifierTimeout: TimeInterval = 1.0
+        modifierTimeout: TimeInterval = 1.0,
+        cancellation: ReadCancellationToken = ReadCancellationToken()
     ) -> String? {
+        guard !cancellation.isCancelled else { return nil }
         guard Permissions.accessibilityTrusted else { return nil }
-        // 热键是 ⌥⌘O / ⌥⇧⌘S：刚按完时手指往往还压着 ⌥⌘，此刻发 ⌘C 会叠成 ⌥⌘C
-        // （Finder 变「拷贝路径」、Chrome 开控制台）。等物理修饰键松手再发。
-        guard waitForModifiersReleased(timeout: modifierTimeout) else {
-            NSLog("A2Orca selectedTextViaCopy aborted: physical modifiers still held after %.2fs", modifierTimeout)
-            return nil
-        }
+        let totalTimeout = max(0.55, TimeInterval(waitMilliseconds) / 1000.0 + 0.43)
+        return copySelectionUsingPasteboard(
+            NSPasteboard.general,
+            cancellation: cancellation,
+            waitModifiers: {
+                let ok = waitForModifiersReleased(timeout: modifierTimeout, cancellation: cancellation)
+                if !ok && !cancellation.isCancelled {
+                    NSLog("A2Orca selectedTextViaCopy aborted: physical modifiers still held after %.2fs", modifierTimeout)
+                }
+                return ok
+            },
+            postCopy: { postCommandC() },
+            totalTimeout: totalTimeout
+        )
+    }
 
-        let pasteboard = NSPasteboard.general
+    /// 可注入剪贴板、修饰键等待与触发复制动作的核心读取逻辑（供离屏测试在私有剪贴板上验证取消、并发与分步写入）。
+    static func copySelectionUsingPasteboard(
+        _ pasteboard: NSPasteboard,
+        cancellation: ReadCancellationToken,
+        waitModifiers: () -> Bool,
+        postCopy: () -> Void,
+        totalTimeout: TimeInterval = 0.55,
+        initialWaitMicroseconds: useconds_t = 25_000,
+        pollIntervalMicroseconds: useconds_t = 15_000
+    ) -> String? {
+        guard !cancellation.isCancelled else { return nil }
+        guard waitModifiers() else { return nil }
+        guard !cancellation.isCancelled else { return nil }
+
+        copyLock.lock()
+        defer { copyLock.unlock() }
+
+        // 拿到锁后再次检查取消：若等待锁期间已经超时取消，绝不触碰剪贴板也不发 ⌘C。
+        guard !cancellation.isCancelled else { return nil }
+
         let snapshot = PasteboardSnapshot(pasteboard)
         defer { snapshot.restore(to: pasteboard) }
 
@@ -97,48 +167,53 @@ enum SelectionReader {
         // 基线必须记在 clearContents() 之后：clearContents() 自己就会让 changeCount +1，
         // 记在前面的话 `changeCount != before` 永远成立，读到的只是清空后的空剪贴板。
         let before = pasteboard.changeCount
-        postCommandC()
+        guard !cancellation.isCancelled else { return nil }
+        postCopy()
 
-        // 先小等 25ms 让快应用尽快返回，总轮询上限至少 550ms（覆盖 Electron/Chrome/微信等慢应用）。
-        let totalTimeout = max(0.55, TimeInterval(waitMilliseconds) / 1000.0 + 0.43)
+        // 先小等让快应用尽快返回，随后持续轮询至 deadline（或取消）。
+        // 分步写入的 App 先改 changeCount、稍后才写入文本：不能提前 break，否则 defer 还原后会反被延迟写入顶掉原剪贴板。
         let deadline = Date().addingTimeInterval(totalTimeout)
-        usleep(25_000)
+        if initialWaitMicroseconds > 0 {
+            let firstStep = min(initialWaitMicroseconds, pollIntervalMicroseconds)
+            var slept: useconds_t = 0
+            while slept < initialWaitMicroseconds && !cancellation.isCancelled {
+                usleep(firstStep)
+                slept += firstStep
+            }
+        }
+
         var copied: String?
         while Date() < deadline {
-            if pasteboard.changeCount != before {
-                if let text = pasteboard.string(forType: .string), isValidSelection(text) {
-                    copied = text
-                    break
-                }
-                // 剪贴板已变动但尚无纯文本（可能分步写入或复制了非文本内容），短等一次再看。
-                usleep(25_000)
-                if let text = pasteboard.string(forType: .string), isValidSelection(text) {
-                    copied = text
-                }
+            if cancellation.isCancelled { return nil }
+            if pasteboard.changeCount != before,
+               let text = pasteboard.string(forType: .string),
+               isValidSelection(text) {
+                copied = text
                 break
             }
-            usleep(15_000)
+            usleep(pollIntervalMicroseconds)
         }
-        if copied == nil,
+        if copied == nil, !cancellation.isCancelled,
            pasteboard.changeCount != before,
            let text = pasteboard.string(forType: .string),
            isValidSelection(text) {
             copied = text
         }
 
-        return copied
+        return cancellation.isCancelled ? nil : copied
     }
 
     private static let watchedModifiers: CGEventFlags = [.maskCommand, .maskAlternate, .maskControl, .maskShift]
 
-    /// 物理修饰键全部松开才返回 true；超时仍按着就返回 false（宁可不复制，也不发错组合键）。
-    private static func waitForModifiersReleased(timeout: TimeInterval) -> Bool {
+    /// 物理修饰键全部松开才返回 true；超时仍按着或已取消返回 false（宁可不复制，也不发错组合键）。
+    private static func waitForModifiersReleased(timeout: TimeInterval, cancellation: ReadCancellationToken) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
+            if cancellation.isCancelled { return false }
             if isModifierFree() { return true }
             usleep(15_000)
         }
-        return isModifierFree()
+        return !cancellation.isCancelled && isModifierFree()
     }
 
     private static func isModifierFree() -> Bool {

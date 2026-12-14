@@ -32,6 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        AppMainMenu.install()
         Screenshot.sweepStale()
         setupStatusItem()
         if !HotKeyCenter.shared.installEventHandler() {
@@ -276,9 +277,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
             isAccessibilityTrusted: { Permissions.accessibilityTrusted },
             promptAccessibility: { Permissions.promptAccessibilityIfNeeded() },
             hotKeyDisplay: { HotKeySpec.parse(Settings.textHotKey)?.display ?? Settings.textHotKey },
-            readSelection: { _, pid in
-                SelectionReader.selectedTextViaAccessibility(frontmostPID: pid)
-                    ?? SelectionReader.selectedTextViaCopy()
+            readSelection: { _, pid, cancellation in
+                SelectionReader.selectedTextViaAccessibility(frontmostPID: pid, cancellation: cancellation)
+                    ?? SelectionReader.selectedTextViaCopy(cancellation: cancellation)
             },
             openPanel: { [weak self] text, notice, shouldRestoreFocus in
                 guard let self else { return }
@@ -324,15 +325,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
             return
         }
 
-        // 截图模式下选中文字可有可无；只用无障碍读，不模拟 ⌘C，免得动剪贴板。
-        let selectionText = SelectionReader.selectedTextViaAccessibility(frontmostPID: sourceApp?.processIdentifier) ?? ""
+        // 截图模式下选中文字可有可无；放到后台短超时异步读取，避免前台 App 卡顿时拖慢遮罩弹出。
+        let shotSelectionBox = LockedSelectionBox()
+        let shotSelectionCancel = ReadCancellationToken()
+        let sourcePID = sourceApp?.processIdentifier
+        DispatchQueue.global(qos: .userInitiated).async {
+            let text = SelectionReader.selectedTextViaAccessibility(
+                frontmostPID: sourcePID,
+                cancellation: shotSelectionCancel,
+                axTimeout: 0.2
+            ) ?? ""
+            shotSelectionBox.set(text)
+        }
+
         let controller = SelectionOverlayController()
         overlay = controller
         controller.begin { [weak self] rect in
             guard let self else { return }
             self.overlay = nil
             guard let rect else {
-                // Esc 或选区太小：静默取消，把焦点还给来源 App。
+                // Esc 或选区太小：取消后台 AX 读取并把焦点还给来源 App。
+                shotSelectionCancel.cancel()
                 self.restoreFocus(self.externalRestoreApp(sourceApp))
                 return
             }
@@ -341,6 +354,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
             self.capturingScreenshot = true
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 let url = Screenshot.capture(appKitRect: rect)
+                let selectionText = shotSelectionBox.get()
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.capturingScreenshot = false
@@ -457,6 +471,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
 
     @objc private func quit() {
         NSApp.terminate(nil)
+    }
+}
+
+/// 截图模式下后台异步读取可选 AX 选中文字的线程安全容器。
+private final class LockedSelectionBox {
+    private let lock = NSLock()
+    private var value = ""
+
+    func set(_ text: String) {
+        lock.lock()
+        value = text
+        lock.unlock()
+    }
+
+    func get() -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
     }
 }
 
