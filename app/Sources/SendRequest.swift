@@ -21,8 +21,10 @@ struct SendOutcome {
         let detail = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
         if code == 0 { return "已送出。" }
         if code == 2 {
-            // 桥对退出码 2 已经说了「已入队，可重发」，原样显示，别叠第二层前缀。
-            return detail.isEmpty ? "没送出去，已入队（可用 a2orca retry 重发）。" : detail
+            // exit 2 = 桥已经写进 outbox。再按 Enter 会多出一条重复条目，
+            // 所以这里明确指向 `a2orca retry`，而且调用方会禁掉发送按钮。
+            let hint = "已入队 outbox（不会自动重发）。要重发运行 a2orca retry；别再按 Enter，会多一条重复。"
+            return detail.isEmpty ? hint : "\(detail)\n\(hint)"
         }
         if code == -1 { return detail }
         let why = detail.isEmpty ? "（没有输出）" : "：\(detail)"
@@ -32,6 +34,31 @@ struct SendOutcome {
 
 enum Bridge {
     static func environment() -> [String: String] { ProcessInfo.processInfo.environment }
+
+    /// GUI 启动（Finder / Launchpad / 登录项）的进程只拿到
+    /// `PATH=/usr/bin:/bin:/usr/sbin:/sbin`，而发送桥的 shebang 是 `#!/usr/bin/env node`。
+    /// 不补 PATH 时每次发送都是 exit 127（`env: node: No such file or directory`）。
+    /// 顺序照 native/host.sh、workflows/gen.mjs 的做法：homebrew → ~/.local/bin → /usr/local/bin。
+    static let pathPrefixes = ["/opt/homebrew/bin", "~/.local/bin", "/usr/local/bin"]
+
+    /// 给子进程用的环境：在继承值的基础上把 node 所在目录补到 PATH 前面。
+    static func childEnvironment(base: [String: String] = environment()) -> [String: String] {
+        var env = base
+        let home = BotCatalog.homeDirectory(env: base).path
+        var path: [String] = []
+        for prefix in pathPrefixes {
+            let directory = prefix.hasPrefix("~/") ? home + String(prefix.dropFirst(1)) : prefix
+            if !path.contains(directory) { path.append(directory) }
+        }
+        let inherited = (base["PATH"] ?? "").split(separator: ":").map(String.init)
+        let fallback = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+        for directory in (inherited.isEmpty ? fallback : inherited) where !path.contains(directory) {
+            path.append(directory)
+        }
+        env["PATH"] = path.joined(separator: ":")
+        if (env["HOME"] ?? "").isEmpty { env["HOME"] = home }
+        return env
+    }
 
     /// 发送桥固定在这个位置；`A2ORCA_BIN` 只给自检和临时测试用。
     static func executableURL(env: [String: String] = environment()) -> URL {
@@ -48,10 +75,11 @@ enum Bridge {
             argv.append("--file")
             argv.append(file)
         }
-        let instruction = request.instruction.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !instruction.isEmpty {
+        // 指令原样传，不 trim、不裁行：以 `-` 开头、含换行、含引号、带缩进的指令
+        // 都要完整到桥（trim 过的版本会吃掉缩进和行尾换行）。只有「全是空白」才算没写。
+        if !request.instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             argv.append("--instruction")
-            argv.append(instruction)
+            argv.append(request.instruction)
         }
         return argv
     }
@@ -72,6 +100,7 @@ enum Bridge {
         let process = Process()
         process.executableURL = url
         process.arguments = arguments(for: request)
+        process.environment = childEnvironment()
 
         let inputPipe = Pipe()
         let outputPipe = Pipe()

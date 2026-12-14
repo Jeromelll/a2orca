@@ -160,7 +160,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
         stack.addArrangedSubview(row(accessibilityLabel, accessibilityButton))
         stack.addArrangedSubview(row(screenCaptureLabel, screenCaptureButton))
 
-        let permissionNote = NSTextField(wrappingLabelWithString: "授权在「系统设置 → 隐私与安全性」里完成，不用重启 App；屏幕录制改完系统会要求退出重开一次。")
+        let permissionNote = NSTextField(wrappingLabelWithString: "授权在「系统设置 → 隐私与安全性」里完成。列表里如果还留着旧的 A2Orca 条目，那是上一个包留下的，勾上也不生效：先点「−」删掉，再用上面的「去授权」重新添加。辅助功能加完即时生效；屏幕录制要退出重开一次 A2Orca。")
         permissionNote.font = NSFont.systemFont(ofSize: 11)
         permissionNote.textColor = .secondaryLabelColor
         permissionNote.preferredMaxLayoutWidth = 440

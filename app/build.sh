@@ -99,15 +99,29 @@ PLIST
 
 plutil -lint "$BUNDLE/Contents/Info.plist" >/dev/null
 
-# ad-hoc 签名：没有开发者证书也能拿到稳定的 code identity，
-# 但每次重编译签名指纹都会变——TCC 会把新包当成新程序，权限可能要重新授。
-if ! codesign -s - --force --deep "$BUNDLE" >/dev/null 2>&1; then
-  echo "codesign（ad-hoc）失败" >&2
-  codesign -s - --force --deep "$BUNDLE"
-  exit 1
+# 签名：优先用固定的自签身份（app/make-signing-identity.sh 建的），退而求其次 ad-hoc。
+# 为什么：ad-hoc 每次重编译 cdhash 都变，macOS 会把新包当成另一个程序，
+# 升级一次就要重新授一次辅助功能 / 屏幕录制；固定证书的 designated requirement
+# 写的是证书指纹，重编译重装都不变。
+SIGNING_IDENTITY="A2Orca Self-Signed"
+SIGNED_WITH=""
+if security find-identity -p codesigning 2>/dev/null | grep -qF "\"${SIGNING_IDENTITY}\"" \
+  && codesign -f -s "$SIGNING_IDENTITY" --deep "$BUNDLE" >/dev/null 2>&1; then
+  SIGNED_WITH="$SIGNING_IDENTITY"
+  echo "已用固定身份签名：${SIGNING_IDENTITY}（TCC 认得住，重装不用重新授权）"
+else
+  echo "警告：用不了「${SIGNING_IDENTITY}」这个签名身份，退回 ad-hoc。" >&2
+  echo "      ad-hoc 每次重编译 CDHash 都会变：升级后要在系统设置里把旧的 A2Orca 删掉再重勾权限。" >&2
+  echo "      建一次固定身份（不需要管理员）：app/make-signing-identity.sh" >&2
+  if ! codesign -s - --force --deep "$BUNDLE" >/dev/null 2>&1; then
+    echo "codesign（ad-hoc）也失败了" >&2
+    codesign -s - --force --deep "$BUNDLE"
+    exit 1
+  fi
+  SIGNED_WITH="ad-hoc"
 fi
 
 codesign --verify --deep --strict "$BUNDLE"
-echo "已生成：$BUNDLE"
+echo "已生成：${BUNDLE}（签名：${SIGNED_WITH}）"
 echo "自检：$BIN --self-check"
 echo "（这是构建副本，不要直接双击或者拖进 /Applications；装用 app/install.sh）"

@@ -13,6 +13,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
     private var hotKeyErrors: [String] = []
     private var guide: OnboardingWindowController?
     private var showObserver: NSObjectProtocol?
+    /// 正在后台读选区（模拟 ⌘C 要等修饰键、轮询剪贴板）；期间别再开第二个面板。
+    private var readingSelection = false
     /// nil = 还没查过；false = 确认被挤出屏幕。
     private var statusItemOffScreen: Bool?
     private let launchShowsGuide: Bool
@@ -104,6 +106,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
             screenText
         )
         guard offScreen == true else { return }
+        // 只自动开窗一次。主人已经知道菜单栏满了，之后每次启动都弹窗就是骚扰；
+        // 之后离屏只在引导窗口里显示红色横幅，`--show` / `open -a` 随时能把窗口叫出来。
+        guard !Settings.didWarnOffScreen else {
+            NSLog("A2Orca status item off screen；已经提醒过，不再自动开窗（用 --show 叫）")
+            return
+        }
+        Settings.didWarnOffScreen = true
         showGuide(reason: .statusItemOffScreen)
     }
 
@@ -181,29 +190,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
     private func registerHotKeys() {
         hotKeyErrors = []
 
-        let textString = Settings.textHotKey
-        let shotString = Settings.shotHotKey
-
-        guard let textSpec = HotKeySpec.parse(textString) else {
-            hotKeyErrors.append("\(textString) 解析不出来")
-            return
-        }
-        guard let shotSpec = HotKeySpec.parse(shotString) else {
-            hotKeyErrors.append("\(shotString) 解析不出来")
-            return
-        }
-        if !HotKeyCenter.shared.register(id: hotKeyIDs.text, spec: textSpec, action: { [weak self] in
-            self?.triggerText()
-        }) {
-            hotKeyErrors.append("\(textSpec.display) 被别的程序占用")
-        }
-        if !HotKeyCenter.shared.register(id: hotKeyIDs.shot, spec: shotSpec, action: { [weak self] in
-            self?.triggerShot()
-        }) {
-            hotKeyErrors.append("\(shotSpec.display) 被别的程序占用")
+        // 两条热键各自解析、各自注册：一条写错不影响另一条；失败的那条把旧注册注销掉，
+        // 别留着一个和界面提示不一致的热键。
+        let entries: [(id: UInt32, label: String, text: String, action: () -> Void)] = [
+            (hotKeyIDs.text, "选中派活", Settings.textHotKey, { [weak self] in self?.triggerText() }),
+            (hotKeyIDs.shot, "框选截图", Settings.shotHotKey, { [weak self] in self?.triggerShot() }),
+        ]
+        var summary: [String] = []
+        for entry in entries {
+            guard let spec = HotKeySpec.parse(entry.text) else {
+                HotKeyCenter.shared.unregister(id: entry.id)
+                hotKeyErrors.append("\(entry.label)热键 \(entry.text) 解析不出来")
+                continue
+            }
+            if HotKeyCenter.shared.register(id: entry.id, spec: spec, action: entry.action) {
+                summary.append("\(spec.display) \(entry.label)")
+            } else {
+                HotKeyCenter.shared.unregister(id: entry.id)
+                hotKeyErrors.append("\(spec.display) 被别的程序占用")
+            }
         }
         statusItem?.button?.toolTip = hotKeyErrors.isEmpty
-            ? "A2Orca：\(textSpec.display) 选中派活 · \(shotSpec.display) 框选截图"
+            ? "A2Orca：" + summary.joined(separator: " · ")
             : "A2Orca：热键注册失败（见菜单）"
     }
 
@@ -219,23 +227,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
     }
 
     private func triggerText() {
-        guard !isBlocked() else { return }
+        guard !isBlocked(), !readingSelection else { return }
         let sourceApp = NSWorkspace.shared.frontmostApplication
         Permissions.promptAccessibilityIfNeeded()
 
-        var notice: String?
-        var text = SelectionReader.selectedTextViaAccessibility() ?? ""
-        if text.isEmpty {
-            if Permissions.accessibilityTrusted {
-                text = SelectionReader.selectedTextViaCopy() ?? ""
-            } else {
-                notice = "还没有辅助功能权限：已弹出系统授权提示。授权后重按热键；这一版也可以直接手输。"
+        guard Permissions.accessibilityTrusted else {
+            presentPanel(
+                sourceApp: sourceApp,
+                text: "",
+                screenshot: nil,
+                notice: "还没有辅助功能权限：已弹出系统授权提示。授权后重按热键（即时生效）；这一版也可以直接手输。",
+                restoreApp: nil
+            )
+            return
+        }
+
+        // 无障碍读 + 模拟 ⌘C 都要跨进程：放后台，别在主线程 usleep 500ms 把 App 卡住。
+        readingSelection = true
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let text = SelectionReader.selectedTextViaAccessibility()
+                ?? SelectionReader.selectedTextViaCopy()
+                ?? ""
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.readingSelection = false
+                let notice = text.isEmpty
+                    ? "没读到选中文字（这个 App 可能不暴露选区）。直接手输要发的内容就行。"
+                    : nil
+                self.presentPanel(sourceApp: sourceApp, text: text, screenshot: nil, notice: notice, restoreApp: nil)
             }
         }
-        if text.isEmpty, notice == nil {
-            notice = "没读到选中文字（这个 App 可能不暴露选区）。直接手输要发的内容就行。"
-        }
-        presentPanel(sourceApp: sourceApp, text: text, screenshot: nil, notice: notice, restoreApp: nil)
     }
 
     private func triggerShot() {
@@ -266,14 +287,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
                 self.restoreFocus(sourceApp)
                 return
             }
-            let url = Screenshot.capture(appKitRect: rect)
-            self.presentPanel(
-                sourceApp: sourceApp,
-                text: selectionText,
-                screenshot: url,
-                notice: url == nil ? "截图失败：screencapture 没有出图。可以手输内容再发。" : nil,
-                restoreApp: sourceApp
-            )
+            // 遮罩刚关掉；screencapture 也是外部进程，两样都别占主线程。
+            // （遮罩移出合成的 60ms 等待在 SelectionOverlayController.finish 里。）
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let url = Screenshot.capture(appKitRect: rect)
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.presentPanel(
+                        sourceApp: sourceApp,
+                        text: selectionText,
+                        screenshot: url,
+                        notice: url == nil ? "截图失败：screencapture 没有出图。可以手输内容再发。" : nil,
+                        restoreApp: sourceApp
+                    )
+                }
+            }
         }
     }
 
@@ -338,10 +366,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
     }
 
     func composePanelDidCancel(_ controller: ComposePanelController) {
+        // 发送中点取消：桥可能正在读这张截图，别现在删（任务里标了 1 天后清扫）。
+        let inFlight = controller.isSending
         controller.close()
         if composePanel === controller { composePanel = nil }
-        // 取消掉的截图没有用途，直接删。
-        Screenshot.remove(controller.screenshotURL)
+        if !inFlight { Screenshot.remove(controller.screenshotURL) }
         restoreFocus(controller.restoreApp)
     }
 

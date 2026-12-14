@@ -30,16 +30,36 @@ else
   echo "2/4 没有旧流程留下的 dist 副本"
 fi
 
+# 旧包的签名身份（designated requirement）。TCC 认的是签名不是包路径：
+# 身份变了（例如从固定证书退回 ad-hoc）就要在系统设置里删掉旧条目重勾。
+OLD_REQUIREMENT=""
+if [ -d "$TARGET" ]; then
+  OLD_REQUIREMENT="$(codesign -dr - "$TARGET" 2>/dev/null | sed -n -e 's/^# *designated => //p' -e 's/^designated => //p')"
+fi
+
 if [ -d "$TARGET" ]; then
   echo "3/4 旧版本在跑的话先退出，再替换"
   # 不走 osascript：那会让终端向系统申请「控制 A2Orca」的 AppleEvents 权限，不值得。
-  for _ in $(seq 1 20); do
-    pgrep -f "$TARGET/Contents/MacOS/$NAME" >/dev/null 2>&1 || break
-    sleep 0.2
-  done
+  # 先发 TERM 再等，不是先空等几秒——旧写法先 dry-loop 4 秒才发信号，每次都白等。
   if pgrep -f "$TARGET/Contents/MacOS/$NAME" >/dev/null 2>&1; then
-    pkill -f "$TARGET/Contents/MacOS/$NAME" >/dev/null 2>&1 || true
-    sleep 0.3
+    pkill -TERM -f "$TARGET/Contents/MacOS/$NAME" >/dev/null 2>&1 || true
+    for _ in $(seq 1 25); do
+      pgrep -f "$TARGET/Contents/MacOS/$NAME" >/dev/null 2>&1 || break
+      sleep 0.2
+    done
+  fi
+  if pgrep -f "$TARGET/Contents/MacOS/$NAME" >/dev/null 2>&1; then
+    echo "   SIGTERM 等了 5 秒没退，改用 SIGKILL"
+    pkill -KILL -f "$TARGET/Contents/MacOS/$NAME" >/dev/null 2>&1 || true
+    for _ in $(seq 1 15); do
+      pgrep -f "$TARGET/Contents/MacOS/$NAME" >/dev/null 2>&1 || break
+      sleep 0.2
+    done
+  fi
+  if pgrep -f "$TARGET/Contents/MacOS/$NAME" >/dev/null 2>&1; then
+    echo "旧版 A2Orca 还在跑（pid $(pgrep -f "$TARGET/Contents/MacOS/$NAME" | tr '\n' ' ')），不敢删正在用的包。" >&2
+    echo "先手动退出 A2Orca，再重跑：app/install.sh" >&2
+    exit 1
   fi
   rm -rf "$TARGET"
 else
@@ -52,6 +72,19 @@ if ! ditto "$SOURCE" "$TARGET" 2>/dev/null; then
   exit 1
 fi
 echo "   已安装：$TARGET"
+
+NEW_REQUIREMENT="$(codesign -dr - "$TARGET" 2>/dev/null | sed -n -e 's/^# *designated => //p' -e 's/^designated => //p')"
+if [ -n "$OLD_REQUIREMENT" ] && [ "$OLD_REQUIREMENT" != "$NEW_REQUIREMENT" ]; then
+  cat <<REQ
+   签名身份变了（TCC 记的是签名，不是包路径）：
+     旧：$OLD_REQUIREMENT
+     新：$NEW_REQUIREMENT
+   系统设置里现在那条 A2Orca 是旧包留下的，勾了也不生效：
+     隐私与安全性 → 辅助功能 / 屏幕录制 → 选中 A2Orca → 点「−」删掉
+     → 打开引导窗口，用它下面的「去授权」重新加一次。
+   这是最后一次：以后只要签名身份还是 A2Orca Self-Signed，重编译、重装都不用重新授权。
+REQ
+fi
 
 # 关键一步：构建副本先注销再删掉，Launchpad / 聚焦只会看到 /Applications 这一份。
 if [ -d "$SOURCE" ]; then
@@ -77,12 +110,12 @@ cat <<'TXT'
 1. 辅助功能（读选中文字）
    第一次按 ⌥⌘O 时会自己弹系统提示；也可以点菜单栏图标 →「权限…」→「去授权」。
    系统设置 → 隐私与安全性 → 辅助功能 → 打开 A2Orca。
-   授权后不用重启 App，直接重按热键。
+   授权后即时生效，不用重启 App，直接重按热键。
 
 2. 屏幕录制（框选截图）
    第一次按 ⌥⇧⌘S 时会自己弹系统提示；也可以从「权限…」里点「请求屏幕录制权限」。
    系统设置 → 隐私与安全性 → 屏幕录制 → 打开 A2Orca。
-   系统会要求退出并重新打开 App 才生效（macOS 对屏幕录制的要求，不是 App 的行为）。
+   这一项 macOS 要求退出并重新打开 App 才生效，不是 App 自己的行为。
 
 热键：
   选中文字派活    ⌥⌘O
@@ -97,4 +130,11 @@ cat <<'TXT'
 
 Launchpad 里应该只有一个 A2Orca（就是 /Applications 这份）。
 仓库里不会再有 .app：构建副本在 app/.build/（点开头，不参与索引），装完就删。
+
+签名：正常用固定的自签身份「A2Orca Self-Signed」（app/make-signing-identity.sh 建的）。
+同一个身份重编译重装，TCC 授权会延续，升级不用重新勾。
+如果你在换包前就授权过老版本：系统设置里那条 A2Orca 是旧包留下的，删掉它，
+再用引导窗口的「去授权」重新加一次——这是最后一次，之后重编译重装都不必再授权。
+如果构建时警告「退回 ad-hoc」，先跑一次 app/make-signing-identity.sh（可能要主人在
+钥匙串弹窗点一次「始终允许」）；否则每次升级后都要把系统设置里旧的 A2Orca 删掉再重勾。
 TXT

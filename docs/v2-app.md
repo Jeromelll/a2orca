@@ -1,6 +1,6 @@
 # v2：菜单栏 App（A2Orca）
 
-*最后更新：2026-12-13*
+*最后更新：2026-12-14*
 
 v1 的四个入口（Chrome 划词、Automator 服务、终端、管道）继续照旧可用。v2 是同一套发送桥上的另一个入口：一个住在菜单栏的小 App，选中文字或框选一块屏幕，按键 → 在鼠标边弹出非激活面板 → Enter 派活。
 
@@ -33,9 +33,27 @@ cd ~/Projects/a2orca          # 或你的 worktree
 只想编译不安装：
 
 ```sh
-./app/build.sh                       # 产物在 app/.build/A2Orca.app，已 ad-hoc 签名
+./app/build.sh                       # 产物在 app/.build/A2Orca.app，用固定自签身份签名
 open app/.build/A2Orca.app            # 只想试一下；不要拖进 /Applications（用 install.sh）
 ```
+
+### 固定签名身份（升级不用重新授权）
+
+`app/build.sh` 默认用自签身份 `A2Orca Self-Signed` 签名。身份不存在时会自动退回 ad-hoc 并打警告。
+
+```sh
+./app/make-signing-identity.sh            # 建（已有可用的身份就跳过）
+./app/make-signing-identity.sh --check    # 只查状态：0=可用，1=不可用
+./app/make-signing-identity.sh --dry-run  # 只生成证书和 p12 看属性，不导入钥匙串
+```
+
+为什么值得：ad-hoc 签名每次重编译 CDHash 都变，macOS 的 TCC 把新包当成另一个程序，升级一次就要重勾一次权限；固定证书后，包的 designated requirement 写的是这张证书的指纹（`identifier "com.onorca.entry" and certificate leaf = H"…"`），重编译、重装都不变。
+
+脚本做的事：`openssl` 生成 10 年自签证书（`keyUsage=digitalSignature`、`extendedKeyUsage=codeSigning`）→ `openssl pkcs12 -export -legacy`（不加 `-legacy` 时 Security.framework 读不了 pkcs12，导入报 MAC 校验失败）→ `security import -T /usr/bin/codesign` 到登录钥匙串。全程不需要管理员，不碰系统钥匙串、不写 TCC 数据库。
+
+唯一需要人动手的一次：私钥 ACL 第一次让 `codesign` 用时，macOS 会弹「codesign 想要使用钥匙串中的密钥」，点「始终允许」。在那之前 `codesign -s "A2Orca Self-Signed"` 报 `errSecInternalComponent`，脚本会识别这个状态、打印「等主人在钥匙串弹窗点始终允许」并以 1 退出，不会假装成功（这时 `build.sh` 会退回 ad-hoc）。点完之后重跑一次就是 ✓，不会重建身份。
+
+`security find-identity -v -p codesigning` 的「Valid identities only」是 0 条属正常：自签证书不在系统信任链上，所以 `-v` 不列它；不带 `-v` 的 `find-identity -p codesigning` 能列出，`codesign -s` 也能用。**判断能不能签要以真签一次为准**，脚本就是这么判的。
 
 手动验收二进制（不开界面）：
 
@@ -50,7 +68,7 @@ open app/.build/A2Orca.app            # 只想试一下；不要拖进 /Applicat
 菜单栏塞满时（Stats 的 CPU/GPU/RAM/SSD/传感器、网络、输入法、几个播放器……），macOS 会把状态项摆到屏幕外，图标就直接不见了——热键还是好的，只是没有可点的入口。所以图标不是唯一入口：
 
 - **第一次启动**会自动弹一个普通窗口（`NSUserDefaults` 里的 `didOnboard` 记住，之后不再自动弹）：一句话说明两个热键、两项权限状态 + 「去授权」、「试着派活」、「设置…」「退出」。
-- **启动 3 秒后**会检查状态项到底在不在屏幕上。不在，就把这个窗口叫出来，并把红色的「菜单栏图标被挤到屏幕外了」提示点亮，附带「精简 Stats 之类占位项」或「直接按热键」的说明。
+- **启动 3 秒后**会检查状态项到底在不在屏幕上。不在，**只自动开这一次窗**（`didWarnOffScreen` 记住，之后不再弹——主人已经知道菜单栏满了，每次启动都弹窗是骚扰），窗口里点亮红色的「菜单栏图标被挤到屏幕外了」横幅，附带「精简 Stats 之类占位项」或「直接按热键」的说明。之后离屏只有横幅，开窗靠 `--show` / `open -a A2Orca`。
 - **随时把窗口叫回来**：
   - 终端：`/Applications/A2Orca.app/Contents/MacOS/A2Orca --show`；已经在跑的话它会通知那个实例把窗口叫出来，然后自己退出 0
   - `open -a A2Orca`（走 `applicationShouldHandleReopen`，已经开着的 App 也会把窗口显示出来）
@@ -69,7 +87,9 @@ App 不会跑 `tccutil`、不会改系统库文件，只在第一次真正用到
 1. 系统设置 → 隐私与安全性 → 辅助功能
 2. 打开 `A2Orca`
 
-授权后不用重启 App，直接重按热键即可。
+辅助功能加完即时生效，直接重按热键即可（屏幕录制不同，见下面第 3 条）。
+
+如果系统设置里还留着旧的 `A2Orca` 条目（换过包、签名变了留下的），那条勾上也不生效：先点 `−` 删掉，再用「权限…」或引导窗口里的「去授权」重新添加。换到固定签名身份之后，这一步只需要做一次。
 
 **屏幕录制**（`screencapture` 抓选区）：第一次按 `⌥⇧⌘S` 时自动弹提示，或在「权限…」里点「请求屏幕录制权限」。
 
@@ -86,15 +106,21 @@ App 不会跑 `tccutil`、不会改系统库文件，只在第一次真正用到
 1. 在任意 App（浏览器、预览、飞书、终端……）选中文字
 2. 按 `⌥⌘O`
 3. 鼠标边弹出面板：顶部是来源 App 的图标和名字，中间是选中文字（最多 8 行，超出可滚，**也可以直接改**），下面选「发给」哪个 bot，再下面是给这次任务的指令
-4. `Enter` 发送、`⇧Enter` 换行、`Esc` 取消
+4. `Enter` 发送、`⇧Enter` 换行、`Esc` 取消（焦点在下拉、按钮或空白处时 `Esc` 同样管用：面板覆写了 `cancelOperation`，还有一个「取消」按钮）
 
-发送走 `a2orca send --bot <下拉值> --source-app <App 名> --text-file - [--file <截图>] --instruction <输入>`，选中文字经 stdin 送进去。发送成功面板收起，不弹通知，1.6 秒内不再响应热键（防止连按开出两个面板）。失败时**面板留着、草稿留着**，底部状态行红字显示桥返回的原因（退出码 2 表示已入队，可以再按 Enter 重试，或用 `a2orca retry`）。
+发送走 `a2orca send --bot <下拉值> --source-app <App 名> --text-file - [--file <截图>] --instruction <输入>`，选中文字经 stdin 送进去。指令原样传：含换行、含引号、以 `-` 开头、带缩进都不裁不改。发送成功面板收起，不弹通知，1.6 秒内不再响应热键（防止连按开出两个面板）。失败时**面板留着、草稿留着**，底部状态行显示桥返回的原因：
+
+- 一般失败：红字，可以原地按 `Enter` 重发
+- 退出码 2（已经写进 outbox）：橙字提示「要重发运行 `a2orca retry`」，并把发送按钮禁用（标成「已入队」），避免再按 `Enter` 多出一条重复条目
+
+发送中也可以「取消」：面板关掉，后台那一次跑完就把结果丢掉；这时的截图不删（桥可能正在读），留给启动时的一日清扫。
 
 **框选截图派活 `⌥⇧⌘S`**
 
 1. 按热键，屏幕变暗
 2. 拖拽出选区（`Esc` 取消，松手确定）
-3. 自动抓图，走同一个面板：截图作为附件，选中文字可以空着（这时手输内容也行）
+3. 遮罩关掉后等约 60ms 再抓图（`screencapture` 在后台队列跑，完成后回主线程开面板）：WindowServer 把遮罩窗口移出合成约需一帧，立刻截会把 28% 黑遮罩和蓝框截进 PNG
+4. 自动抓图，走同一个面板：截图作为附件，选中文字可以空着（这时手输内容也行）
 
 选区会在拖拽的那块屏幕内裁掉越界部分；两个屏幕各拖各的，不跨屏框选。
 
@@ -120,12 +146,13 @@ h   = appKitH
 | 情况 | 行为 |
 |---|---|
 | 没给辅助功能 | 弹一次系统提示；`⌥⌘O` 打开面板但选中文字为空，可直接手输。`⌘C` 兜底也会被系统忽略，不会乱动剪贴板之外的东西 |
-| 给了辅助功能但目标 App 不暴露选区 | AX 读不到 → 模拟 `⌘C` → 读剪贴板 → **原剪贴板内容原样还原**（每种类型的数据都留了快照）；仍然没有就空着可手输 |
+| 给了辅助功能但目标 App 不暴露选区 | AX 读不到 → 模拟 `⌘C` → 读剪贴板 → **原剪贴板内容原样还原**（每种类型的数据都留了快照，并打上 `org.nspasteboard.TransientType`，剪贴板历史工具不会记这条）；仍读不到就空着可手输 |
 | 没给屏幕录制 | 弹一次系统提示；面板照常打开，状态行提示「还没有屏幕录制权限」，手输内容仍然能发。不崩、不静默 |
 | 菜单栏图标看不到（被挤出去） | 3 秒自检发现后自动把引导窗口叫出来并点亮红色提示；随时可以用 `--show` / `open -a A2Orca` 再叫回来 |
 | 面板打开时桥失败 | 面板和草稿都留着，状态行红字给出原因，可原地重试 |
 | 找不到 `~/.orca/bots` 下的任何 bot | 弹一个说明性的系统对话框，指出检查哪个目录，不发送 |
 | `~/.local/bin/a2orca` 不存在 | 状态行红字提示先按 v1 文档建软链，不静默失败 |
+| GUI 启动后每次发送都失败（退出码 127 / `env: node: No such file or directory`） | 已修：`SendRequest.swift` 给子进程显式设 `PATH`，前缀 `/opt/homebrew/bin:~/.local/bin:/usr/local/bin`。从 Finder / Launchpad / 登录项起的 App 只继承 `/usr/bin:/bin:/usr/sbin:/sbin`，而发送桥的 shebang 是 `#!/usr/bin/env node` |
 
 ## 设置
 
@@ -139,17 +166,17 @@ h   = appKitH
 
 热键走 Carbon `RegisterEventHotKey`，**不需要辅助功能权限**，和应用是否在前台无关；如果某个组合已被别的程序占用，菜单里会出现「热键注册失败：…」的灰条，换个组合即可。
 
-## 重编译之后可能要重新授权
+## 重编译之后要不要重新授权
 
-`build.sh` 用 ad-hoc 签名（`codesign -s -`）。ad-hoc 签名每次重编译的指纹都会变，macOS 的 TCC 会把新包当成另一个程序，之前给的辅助功能/屏幕录制授权可能失效。
+正常情况不用。`build.sh` 默认用固定的自签身份 `A2Orca Self-Signed`，包的 designated requirement 是证书指纹，重编译、重装都不变，TCC 的辅助功能/屏幕录制授权会延续。
 
-重编译后如果发现「读不到选中」或「截图没反应」：
+会需要重新授权的情况只有一个：构建时警告「用不了 A2Orca Self-Signed，退回 ad-hoc」。这时每次重编译 CDHash 都变，TCC 会把新包当成另一个程序：
 
-1. 系统设置 → 隐私与安全性 → 辅助功能 / 屏幕录制
-2. 把列表里的 `A2Orca` 删掉（点 `−`）
-3. 重新按热键，让 App 再弹一次提示并重新授权
+0. 换包后如果系统设置里还有旧的 `A2Orca` 条目，先删掉再用「去授权」重新加一次——固定签名身份下这是最后一次
+1. 先修身份：`app/make-signing-identity.sh`（可能要主人在钥匙串弹窗点一次「始终允许」）
+2. 如果已经用 ad-hoc 包覆盖装过：系统设置 → 隐私与安全性 → 辅助功能 / 屏幕录制 → 把 `A2Orca` 删掉（点 `−`）→ 重新按热键让 App 再弹一次提示
 
-用 `./app/install.sh` 覆盖安装也一样，因为它会重新编译。
+`./app/install.sh` 会在替换前读旧包的签名（designated requirement）、替换后读新包的，两者不同就打印「需要在系统设置里把旧的 A2Orca 删掉再重勾」。
 
 ## 回退到 v1
 
@@ -176,6 +203,8 @@ rm -f ~/Library/Preferences/com.onorca.entry.plist
 ## 这台机器上没能验证的部分
 
 `--self-check` 与 `verify.sh` 覆盖的是无 GUI 能判定的部分：编译、签名、热键换算与 Carbon 注册、argv 拼装、坐标换算、状态项可见性判断、bot 列表（权限两项只打印、标注仅供参考，不计入通过率）。
+
+2026-12-14 补了一条真回归：`verify.sh` 用 `env -i HOME=… PATH=/usr/bin:/bin` 复现 GUI 启动的极简环境，拿真的 `Bridge.send` 跑一次 shebang 为 `#!/usr/bin/env node` 的 stub，断言退出码不再是 127，并断言含换行/引号/前导 `-`/缩进的指令原样到达（harness 在 `app/tests/gui-env-send/main.swift`）。
 
 引导窗口的排版是离屏渲染成 PNG 看过的（有无红色提示两版）；`--show` / `open -a` / 首启三条路径在这台机器上用一份改了 Bundle ID 的临时包跑过，靠 `NSLog` 日志确认窗口确实被叫出来（`reason=firstRun`、`reason=statusItemOffScreen`、`reason=show`），没有靠肉眼。
 

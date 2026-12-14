@@ -23,13 +23,20 @@ enum SelectionReader {
     }
 
     /// 2) 模拟 ⌘C → 读剪贴板 → 把原剪贴板内容还原。
+    /// 会等物理修饰键松手（最多 600ms）、再轮询剪贴板（最多 520ms），
+    /// **不要在主线程调**：调用方放到后台队列，别用 usleep 冻住 App。
     static func selectedTextViaCopy(waitMilliseconds: UInt32 = 120) -> String? {
         guard Permissions.accessibilityTrusted else { return nil }
+        // 热键是 ⌥⌘O / ⌥⇧⌘S：刚按完时手指往往还压着 ⌥，此刻发 ⌘C 会叠成 ⌥⌘C
+        // （Finder 变「拷贝路径」、Chrome 开控制台）。等修饰键真松手再发。
+        guard waitForModifiersReleased(timeout: 0.6) else { return nil }
+
         let pasteboard = NSPasteboard.general
         let snapshot = PasteboardSnapshot(pasteboard)
-        let before = pasteboard.changeCount
-
         pasteboard.clearContents()
+        // 基线必须记在 clearContents() 之后：clearContents() 自己就会让 changeCount +1，
+        // 记在前面的话 `changeCount != before` 永远成立，读到的只是清空后的空剪贴板。
+        let before = pasteboard.changeCount
         postCommandC()
 
         // 先固定等 120ms（应用来不及响应是常态），再最多补等 400ms。
@@ -54,6 +61,22 @@ enum SelectionReader {
 
         snapshot.restore(to: pasteboard)
         return copied
+    }
+
+    private static let watchedModifiers: CGEventFlags = [.maskCommand, .maskAlternate, .maskControl, .maskShift]
+
+    /// 物理修饰键全部松开才返回 true；超时仍按着就返回 false（宁可不复制，也不发错组合键）。
+    private static func waitForModifiersReleased(timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if isModifierFree() { return true }
+            usleep(20_000)
+        }
+        return isModifierFree()
+    }
+
+    private static func isModifierFree() -> Bool {
+        CGEventSource.flagsState(.combinedSessionState).intersection(watchedModifiers).isEmpty
     }
 
     private static func postCommandC() {
@@ -93,8 +116,13 @@ struct PasteboardSnapshot {
         let restored = items.map { slot -> NSPasteboardItem in
             let item = NSPasteboardItem()
             for (type, data) in slot { item.setData(data, forType: type) }
+            // 标成临时内容：剪贴板历史工具（Paste、Maccy 等）不会把它记成新的一条。
+            item.setData(Data(), forType: PasteboardSnapshot.transientType)
             return item
         }
         pasteboard.writeObjects(restored)
     }
+
+    /// 剪贴板历史工具认的「别记这条」标记。
+    static let transientType = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
 }

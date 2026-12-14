@@ -20,6 +20,26 @@ protocol ComposePanelDelegate: AnyObject {
 final class ComposePanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    /// 焦点可能在下拉、按钮或空白区，Esc 不经过 NSTextView 的 doCommandBy；
+    /// 最后一道在窗口这层接住，别让面板一直浮在最上层关不掉。
+    weak var escTarget: ComposePanelController?
+
+    override func cancelOperation(_ sender: Any?) {
+        if let escTarget {
+            escTarget.cancel()
+            return
+        }
+        super.cancelOperation(sender)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53, let escTarget { // Esc
+            escTarget.cancel()
+            return
+        }
+        super.keyDown(with: event)
+    }
 }
 
 /// 非激活浮动面板：来源 App、选中文字、截图、目标 bot、指令、状态行。
@@ -36,7 +56,11 @@ final class ComposePanelController: NSObject, NSTextViewDelegate {
     private let botPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let statusLabel = NSTextField(labelWithString: "")
     private let sendButton = NSButton(title: "发送", target: nil, action: nil)
+    private let cancelButton = NSButton(title: "取消", target: nil, action: nil)
     private var sending = false
+    /// 桥返回 exit 2＝已经写进 outbox。这时再发一次就是重复条目，所以禁掉发送。
+    private var queued = false
+    private var cancelled = false
     private var selectedBot: String
 
     private static let width: CGFloat = 480
@@ -45,6 +69,9 @@ final class ComposePanelController: NSObject, NSTextViewDelegate {
     var isVisible: Bool { panel.isVisible }
     var screenshotURL: URL? { context.screenshot }
     var restoreApp: NSRunningApplication? { context.restoreApp }
+    /// 发送中允许取消（面板关掉，桥在后台跑完就把结果丢掉）；截图这时的取消不删文件，
+    /// 否则桥可能正读到一半。
+    var isSending: Bool { sending }
 
     init(context: ComposeContext) {
         self.context = context
@@ -83,6 +110,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate {
         instructionTextView = instruction.textView
 
         super.init()
+        panel.escTarget = self
         buildUI()
         contentTextView.string = context.text
         statusLabel.stringValue = context.notice ?? "Enter 发送 · ⇧Enter 换行 · Esc 取消"
@@ -176,6 +204,12 @@ final class ComposePanelController: NSObject, NSTextViewDelegate {
         sendButton.keyEquivalent = "\r"
         sendButton.translatesAutoresizingMaskIntoConstraints = false
 
+        cancelButton.target = self
+        cancelButton.action = #selector(cancelClicked)
+        cancelButton.bezelStyle = .rounded
+        cancelButton.keyEquivalent = "\u{1b}"
+        cancelButton.translatesAutoresizingMaskIntoConstraints = false
+
         let botCaption = NSTextField(labelWithString: "发给")
         botCaption.font = NSFont.systemFont(ofSize: 11)
         botCaption.textColor = .secondaryLabelColor
@@ -183,7 +217,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate {
 
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        let botRow = NSStackView(views: [botCaption, botPopup, spacer, sendButton])
+        let botRow = NSStackView(views: [botCaption, botPopup, spacer, cancelButton, sendButton])
         botRow.orientation = .horizontal
         botRow.spacing = 8
         botRow.alignment = .centerY
@@ -300,6 +334,12 @@ final class ComposePanelController: NSObject, NSTextViewDelegate {
         statusLabel.textColor = error ? .systemRed : .secondaryLabelColor
     }
 
+    /// 需要人看一眼、但不算失败（已入队 / 只读提示）。
+    private func setNotice(_ text: String) {
+        statusLabel.stringValue = text
+        statusLabel.textColor = .systemOrange
+    }
+
     @objc private func botChanged() {
         if let title = botPopup.titleOfSelectedItem { selectedBot = title }
     }
@@ -308,8 +348,12 @@ final class ComposePanelController: NSObject, NSTextViewDelegate {
         attemptSend()
     }
 
+    @objc private func cancelClicked() {
+        cancel()
+    }
+
     private func attemptSend() {
-        guard !sending else { return }
+        guard !sending, !queued else { return }
         let text = contentTextView.string
         let instruction = instructionTextView.string
         let hasContent = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -341,15 +385,26 @@ final class ComposePanelController: NSObject, NSTextViewDelegate {
 
     private func finish(_ outcome: SendOutcome) {
         sending = false
-        sendButton.isEnabled = true
-        guard outcome.code == 0 else {
-            // 失败：面板留着、草稿留着，状态行红字给出桥的原因。
-            setStatus(outcome.message, error: true)
-            panel.makeKeyAndOrderFront(nil)
-            panel.makeFirstResponder(instructionTextView)
+        // 用户在发送中途按了取消：面板已经关掉，结果不再回写，也不要再弹回来。
+        guard !cancelled else { return }
+        if outcome.code == 0 {
+            sendButton.isEnabled = true
+            delegate?.composePanelDidSend(self, bot: selectedBot)
             return
         }
-        delegate?.composePanelDidSend(self, bot: selectedBot)
+        // 失败：面板留着、草稿留着，状态行给出桥的原因。
+        if outcome.code == 2 {
+            // 桥已经把内容写进 outbox：再按 Enter 会多一条重复，禁掉发送，只留「取消」。
+            queued = true
+            sendButton.isEnabled = false
+            sendButton.title = "已入队"
+            setNotice(outcome.message)
+        } else {
+            sendButton.isEnabled = true
+            setStatus(outcome.message, error: true)
+        }
+        panel.makeKeyAndOrderFront(nil)
+        panel.makeFirstResponder(instructionTextView)
     }
 
     // MARK: NSTextViewDelegate
@@ -369,7 +424,8 @@ final class ComposePanelController: NSObject, NSTextViewDelegate {
     }
 
     func cancel() {
-        guard !sending else { return }
+        guard !cancelled else { return }
+        cancelled = true
         delegate?.composePanelDidCancel(self)
     }
 }
