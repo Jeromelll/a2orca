@@ -513,6 +513,7 @@ if [ -f "$OFFSCREEN_HARNESS_SRC" ]; then
     "$ROOT/app/Sources/HotKey.swift" \
     "$ROOT/app/Sources/AppMainMenu.swift" \
     "$ROOT/app/Sources/ComposePanel.swift" \
+    "$ROOT/app/Sources/DoubleTapOptionDetector.swift" \
     "$ROOT/app/Sources/TriggerController.swift" \
     "$OFFSCREEN_HARNESS_SRC" -o "$OFFSCREEN_HARNESS" </dev/null >"$TMP/offscreen-build.log" 2>&1
   OFFSCREEN_BUILD_STATUS=$?

@@ -70,6 +70,16 @@ enum SelfCheck {
         let registered = installed && hotKeyCenter.register(id: 99, spec: probe) { }
         if registered { hotKeyCenter.unregister(id: 99) }
         check("Carbon 注册全局热键（事件处理器 + RegisterEventHotKey）", registered, registered ? "已注册并立刻注销" : "注册失败，全局热键不可用")
+
+        // 双击 Option 检测器纯逻辑
+        var detector = DoubleTapOptionDetector()
+        let doubleTapOK = !detector.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 1.00)
+            && !detector.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 1.10)
+            && !detector.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 1.22)
+            && detector.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 1.32)
+        let cooldownOK = !detector.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 1.40)
+            && !detector.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 1.48)
+        check("双击 ⌥ 检测器（正常双击 + 冷却期防三击）", doubleTapOK && cooldownOK)
         print("")
 
         // 2. 发送 argv 拼装
@@ -210,28 +220,43 @@ enum SelfCheck {
         )
         print("")
 
-        // 3.5 空选区拦截与 Esc 判定纯逻辑
-        print("[3.5] 热键空选区拦截与 Esc 判定")
-        let untrustedHotKey = TextTriggerPolicy.decideBeforeReading(
-            source: .hotKey, accessibilityTrusted: false, hotKeyDisplay: "⌥⌘O"
+        // 3.5 双击 ⌥ 一键通吃判定、AX 三态与 Esc 判定纯逻辑
+        print("[3.5] 双击 ⌥ 一键通吃、AX 三态与 Esc 判定")
+        let untrustedNoScreen = TextTriggerPolicy.decideBeforeReading(
+            source: .doubleTapOption, accessibilityTrusted: false, screenCaptureGranted: false
         )
-        if case .notifyOnly = untrustedHotKey {
-            check("未授辅助功能按 ⌥⌘O：仅轻量通知、不开空面板", true)
+        if case .notifyOnly = untrustedNoScreen {
+            check("未授辅助功能+无录屏双击 ⌥：仅轻量通知、不开空面板", true)
         } else {
-            check("未授辅助功能按 ⌥⌘O：仅轻量通知、不开空面板", false, "\(String(describing: untrustedHotKey))")
+            check("未授辅助功能+无录屏双击 ⌥：仅轻量通知、不开空面板", false, "\(String(describing: untrustedNoScreen))")
         }
-        let emptyHotKey = TextTriggerPolicy.decideAfterReading(
-            source: .hotKey, text: "   \n\t ", hotKeyDisplay: "⌥⌘O"
+        let untrustedWithScreen = TextTriggerPolicy.decideBeforeReading(
+            source: .doubleTapOption, accessibilityTrusted: false, screenCaptureGranted: true
         )
-        if case .notifyOnly = emptyHotKey {
-            check("已授权按 ⌥⌘O 但选区为空/空白：仅轻量通知、不开空面板", true)
+        if case .startScreenshot = untrustedWithScreen {
+            check("未授辅助功能+有录屏双击 ⌥：直接切入框选截图、不开空面板", true)
         } else {
-            check("已授权按 ⌥⌘O 但选区为空/空白：仅轻量通知、不开空面板", false, "\(emptyHotKey)")
+            check("未授辅助功能+有录屏双击 ⌥：直接切入框选截图、不开空面板", false, "\(String(describing: untrustedWithScreen))")
         }
-        let validHotKey = TextTriggerPolicy.decideAfterReading(
-            source: .hotKey, text: "hello", hotKeyDisplay: "⌥⌘O"
+        let emptyWithScreen = TextTriggerPolicy.decideAfterReading(
+            source: .doubleTapOption, text: "   \n\t ", screenCaptureGranted: true
         )
-        check("已授权按 ⌥⌘O 抓到有效文字：允许打开面板", validHotKey == .openPanel(text: "hello", notice: nil))
+        check("双击 ⌥ 无选字且有录屏：自动切入框选截图", emptyWithScreen == .startScreenshot(notice: nil))
+        let emptyNoScreen = TextTriggerPolicy.decideAfterReading(
+            source: .doubleTapOption, text: "", screenCaptureGranted: false
+        )
+        if case .notifyOnly = emptyNoScreen {
+            check("双击 ⌥ 无选字且无录屏：仅轻量通知、不开空面板", true)
+        } else {
+            check("双击 ⌥ 无选字且无录屏：仅轻量通知、不开空面板", false, "\(emptyNoScreen)")
+        }
+        let validSelection = TextTriggerPolicy.decideAfterReading(
+            source: .doubleTapOption, text: "hello", screenCaptureGranted: true
+        )
+        check("双击 ⌥ 抓到有效文字：打开文字派活面板", validSelection == .openPanel(text: "hello", notice: nil))
+        var skippedCopy = true
+        let emptyAX = SelectionReader.readSelection(probeAX: { .confirmedEmpty }, copyFallback: { skippedCopy = false; return "bad" })
+        check("AX 明确空选区（range.length==0）跳过 ⌘C 回退", emptyAX == nil && skippedCopy)
         check(
             "Esc 判定：IME 组字态交给输入法，发送中拦截防丢草稿，正常状态关闭",
             ComposePanelController.evaluateEscAction(hasMarkedText: true, isSending: false) == .passToInputMethod

@@ -135,7 +135,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
         let bannerTitle = NSTextField(labelWithString: "菜单栏图标被挤到屏幕外了")
         bannerTitle.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
         bannerTitle.textColor = .systemRed
-        let bannerBody = NSTextField(wrappingLabelWithString: "菜单栏太满时 macOS 会把状态项摆到屏幕外，就看不到图标了。可以精简几个常驻读数（比如 Stats 的 CPU/GPU/RAM/SSD/传感器），或者完全不用图标——直接按热键，或者在终端跑 A2Orca --show 把这个窗口叫回来。")
+        let bannerBody = NSTextField(wrappingLabelWithString: "菜单栏太满时 macOS 会把状态项摆到屏幕外，就看不到图标了。可以精简几个常驻读数（比如 Stats 的 CPU/GPU/RAM/SSD/传感器），或者完全不用图标——直接双击 ⌥ 派活，或在终端跑 A2Orca --show 把这个窗口叫回来。")
         bannerBody.font = NSFont.systemFont(ofSize: 11)
         bannerBody.textColor = .systemRed
         bannerBody.preferredMaxLayoutWidth = 400
@@ -232,20 +232,18 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
         let screen = Permissions.screenCaptureGranted
 
         accessibilityLabel.stringValue = accessibility
-            ? "✅ 辅助功能：已授权"
-            : "⚠️ 辅助功能：未授权（读不到选中文字，面板里可以手输）"
+            ? "✅ 辅助功能：已授权（双击 ⌥ 监听与自动抓选字可用）"
+            : "⚠️ 辅助功能：未授权（开启后支持双击 ⌥ 监听与自动抓选字）"
         accessibilityLabel.textColor = accessibility ? .labelColor : .systemOrange
         accessibilityButton.title = accessibility ? "打开设置" : "去授权"
 
         screenCaptureLabel.stringValue = screen
-            ? "✅ 屏幕录制：已授权"
-            : "⚠️ 屏幕录制：未授权（框选截图不可用）"
+            ? "✅ 屏幕录制：已授权（无选字时双击 ⌥ 自动进框选截图）"
+            : "⚠️ 屏幕录制：未授权（无选字自动框选截图需要此权限）"
         screenCaptureLabel.textColor = screen ? .labelColor : .systemOrange
         screenCaptureButton.title = screen ? "打开设置" : "去授权"
 
-        let textKey = HotKeySpec.parse(Settings.textHotKey)?.display ?? Settings.textHotKey
-        let shotKey = HotKeySpec.parse(Settings.shotHotKey)?.display ?? Settings.shotHotKey
-        keyLine.stringValue = "选中文字按 \(textKey) 派活；框选截图按 \(shotKey)。热键是全局的，不用先打开这个窗口。"
+        keyLine.stringValue = "主操作：双击 ⌥（连按两下 Option）—— 有选字直接发文字，没选字直接框选截图。不用先打开这个窗口。"
 
         let offScreen = isStatusItemOffScreen?() ?? false
         banner.isHidden = !offScreen

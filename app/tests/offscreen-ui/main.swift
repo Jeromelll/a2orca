@@ -577,84 +577,215 @@ do {
 print("")
 
 // =========================================================================
-// [2] 触发策略：无权限 / 空选区绝不弹空面板；手动入口允许；reading 状态机防卡死
+// [2] 双击 Option 检测器 + 「双击 ⌥ 一键通吃」触发策略 + reading 状态机
 // =========================================================================
-print("[2] ⌥⌘O 空选区与未授权拦截 / 手动入口 / reading 状态机")
+print("[2] DoubleTapOptionDetector / 双击 ⌥ 一键通吃 / reading 状态机")
 
-// 2.1 未授权时按 ⌥⌘O：绝不弹面板，走轻量通知
+// 2.0 DoubleTapOptionDetector 全套纯逻辑单测
+do {
+    // 左 Option 正常双击
+    var d = DoubleTapOptionDetector()
+    check("左 ⌥ down1 不触发", !d.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 1.00))
+    check("左 ⌥ up1 不触发", !d.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 1.12))
+    check("左 ⌥ down2 不触发", !d.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 1.25))
+    check("左 ⌥ up2 触发双击", d.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 1.35))
+
+    // 冷却期（0.50s）内三击 / 抖动绝不二次触发
+    check("冷却期内 down3 不触发", !d.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 1.45))
+    check("冷却期内 up3 不触发", !d.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 1.52))
+    check("冷却期内 down4 不触发", !d.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 1.60))
+    check("冷却期内 up4 不触发", !d.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 1.70))
+
+    // 冷却期过后（> 1.35 + 0.50 = 1.85）右 Option（keyCode=61）双击正常触发（即使开着 CapsLock）
+    check("冷却期后右 ⌥ down1（带 CapsLock）", !d.handleFlagsChanged(keyCode: 61, modifierFlags: [.option, .capsLock], timestamp: 2.00))
+    check("冷却期后右 ⌥ up1", !d.handleFlagsChanged(keyCode: 61, modifierFlags: [.capsLock], timestamp: 2.10))
+    check("冷却期后右 ⌥ down2", !d.handleFlagsChanged(keyCode: 61, modifierFlags: [.option, .capsLock], timestamp: 2.25))
+    check("冷却期后右 ⌥ up2 触发双击", d.handleFlagsChanged(keyCode: 61, modifierFlags: [.capsLock], timestamp: 2.34))
+
+    // 长按超时（> 0.35s）不触发
+    var dHold = DoubleTapOptionDetector()
+    _ = dHold.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 10.00)
+    _ = dHold.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 10.45) // 0.45s > 0.35s
+    _ = dHold.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 10.55)
+    check("第一次长按超时（0.45s > 0.35s）不触发", !dHold.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 10.65))
+
+    // 第二次长按超时（> 0.35s）不触发
+    var dHold2 = DoubleTapOptionDetector()
+    _ = dHold2.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 10.00)
+    _ = dHold2.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 10.10)
+    _ = dHold2.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 10.20)
+    check("第二次长按超时（0.40s > 0.35s）不触发", !dHold2.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 10.60))
+
+    // 两次间隔超时（> 0.35s）不触发，且第二下自动作为新序列的第一下
+    var dGap = DoubleTapOptionDetector()
+    _ = dGap.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 20.00)
+    _ = dGap.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 20.10)
+    _ = dGap.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 20.60) // 间隔 0.50s > 0.35s
+    check("间隔超时（0.50s > 0.35s）第二下不触发", !dGap.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 20.70))
+    // 紧接再敲一下应与 20.60-20.70 构成有效双击
+    _ = dGap.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 20.85)
+    check("间隔超时后的新首击紧跟第二击可正常触发", dGap.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 20.95))
+
+    // 夹杂其他修饰键（⌥⌘ / ⌥⇧ / ⌥⌃ / fn）立即重置不误触发
+    for (label, extraMod) in [("⌥⌘", NSEvent.ModifierFlags.command), ("⌥⇧", .shift), ("⌥⌃", .control), ("⌥+fn", .function)] {
+        var dm = DoubleTapOptionDetector()
+        _ = dm.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 30.00)
+        _ = dm.handleFlagsChanged(keyCode: 55, modifierFlags: [.option, extraMod], timestamp: 30.05)
+        _ = dm.handleFlagsChanged(keyCode: 55, modifierFlags: [.option], timestamp: 30.10)
+        _ = dm.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 30.15)
+        _ = dm.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 30.25)
+        check("夹杂 \(label) 组合键：重置状态机绝不误触发", !dm.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 30.32))
+    }
+
+    // 夹杂普通按键 keyDown（如 ⌥+← / ⌥+e）立即重置
+    var dk = DoubleTapOptionDetector()
+    _ = dk.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 40.00)
+    dk.handleKeyDown()
+    _ = dk.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 40.10)
+    _ = dk.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 40.20)
+    check("夹杂普通键 keyDown（如 ⌥+←）：重置状态机绝不误触发", !dk.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 40.28))
+
+    // 两次单敲之间夹杂打字 keyDown 也重置
+    var dkMid = DoubleTapOptionDetector()
+    _ = dkMid.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 41.00)
+    _ = dkMid.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 41.08)
+    dkMid.handleKeyDown()
+    _ = dkMid.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 41.18)
+    check("两次 ⌥ 之间夹杂 keyDown：重置状态机绝不误触发", !dkMid.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 41.25))
+
+    // 夹杂鼠标按下（⌥+拖拽）立即重置
+    var dMouse = DoubleTapOptionDetector()
+    _ = dMouse.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 50.00)
+    dMouse.handleMouseDown()
+    _ = dMouse.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 50.10)
+    _ = dMouse.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 50.20)
+    check("夹杂鼠标按下（⌥+拖拽）：重置状态机绝不误触发", !dMouse.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 50.28))
+}
+
+// 2.1 未授辅助功能 + 未授录屏：绝不弹面板也不进截图，仅轻量通知
 do {
     var openedPanels = 0
+    var startedShots = 0
     var notifications: [(String, String)] = []
     var promptCount = 0
 
     let coordinator = TextTriggerCoordinator(
         isBlocked: { false },
         isAccessibilityTrusted: { false },
+        isScreenCaptureGranted: { false },
         promptAccessibility: { promptCount += 1 },
-        hotKeyDisplay: { "⌥⌘O" },
         readSelection: { _, _, _ in fatalError("未授权时不该读选区") },
         openPanel: { _, _, _ in openedPanels += 1 },
+        startScreenshot: { _ in startedShots += 1 },
         notify: { title, msg in notifications.append((title, msg)) }
     )
-    coordinator.trigger(source: .hotKey, isFrontmostSelf: false)
-    check("未授权按 ⌥⌘O：绝不打开面板", openedPanels == 0)
-    check("未授权按 ⌥⌘O：触发非阻塞权限提示", promptCount == 1)
-    check("未授权按 ⌥⌘O：发送轻量通知提醒辅助功能权限", notifications.count == 1 && notifications[0].0.contains("辅助功能"))
-    check("未授权按 ⌥⌘O：isReading 保持 false", !coordinator.isReading)
+    coordinator.trigger(source: .doubleTapOption, isFrontmostSelf: false)
+    check("未授辅助功能+无录屏双击 ⌥：绝不开面板、不进截图", openedPanels == 0 && startedShots == 0)
+    check("未授辅助功能+无录屏双击 ⌥：触发非阻塞权限提示", promptCount == 1)
+    check("未授辅助功能+无录屏双击 ⌥：发送轻量通知", notifications.count == 1 && notifications[0].1.contains("辅助功能"))
+    check("未授辅助功能+无录屏双击 ⌥：isReading 保持 false", !coordinator.isReading)
 }
 
-// 2.2 已授权按 ⌥⌘O 但读到空串 / 全空白 / nil：绝不弹面板
-for (label, sample) in [("nil", Optional<String>.none), ("空串", ""), ("全空白换行", "   \n\t  ")] {
+// 2.1b 未授辅助功能但已授录屏：直接进入框选截图并轻量提示补授辅助功能
+do {
     var openedPanels = 0
-    var notifications: [(String, String)] = []
+    var shotNotices: [String?] = []
     let coordinator = TextTriggerCoordinator(
         isBlocked: { false },
-        isAccessibilityTrusted: { true },
+        isAccessibilityTrusted: { false },
+        isScreenCaptureGranted: { true },
         promptAccessibility: { },
-        hotKeyDisplay: { "⌥⌘O" },
-        readSelection: { _, _, _ in sample },
+        readSelection: { _, _, _ in fatalError("未授辅助功能时不该读选区") },
         openPanel: { _, _, _ in openedPanels += 1 },
-        notify: { title, msg in notifications.append((title, msg)) },
-        readQueue: .global(qos: .userInitiated),
-        mainQueue: .main
+        startScreenshot: { notice in shotNotices.append(notice) },
+        notify: { _, _ in }
     )
-    coordinator.trigger(source: .hotKey, isFrontmostSelf: false)
-    let deadline = Date().addingTimeInterval(1.0)
-    while coordinator.isReading && Date() < deadline {
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
-    }
-    check("已授权按 ⌥⌘O 读到 \(label)：绝不打开空面板", openedPanels == 0)
-    check("已授权按 ⌥⌘O 读到 \(label)：reading 正确复位为 false", !coordinator.isReading)
-    check("已授权按 ⌥⌘O 读到 \(label)：发轻量通知（不弹窗不抢焦点）", notifications.count == 1)
+    coordinator.trigger(source: .doubleTapOption, isFrontmostSelf: false)
+    check("未授辅助功能但有录屏双击 ⌥：不弹空面板，直接切入框选截图并带提示",
+          openedPanels == 0 && shotNotices.count == 1 && (shotNotices[0]?.contains("辅助功能") == true))
 }
 
-// 2.3 已授权按 ⌥⌘O 抓到有效选中文字：正常打开面板且保留原缩进
-do {
-    var openedText: String?
-    var openedNotice: String?
-    var openedRestore: Bool?
+// 2.2 已授辅助功能 + 有录屏 + 读到空/全空白/nil：一键切入框选截图，绝不弹空面板
+for (label, sample) in [("nil", Optional<String>.none), ("空串", ""), ("全空白换行", "   \n\t  ")] {
+    var openedPanels = 0
+    var startedShots = 0
     var notifications = 0
     let coordinator = TextTriggerCoordinator(
         isBlocked: { false },
         isAccessibilityTrusted: { true },
+        isScreenCaptureGranted: { true },
         promptAccessibility: { },
-        hotKeyDisplay: { "⌥⌘O" },
+        readSelection: { _, _, _ in sample },
+        openPanel: { _, _, _ in openedPanels += 1 },
+        startScreenshot: { _ in startedShots += 1 },
+        notify: { _, _ in notifications += 1 },
+        readQueue: .global(qos: .userInitiated),
+        mainQueue: .main
+    )
+    coordinator.trigger(source: .doubleTapOption, isFrontmostSelf: false)
+    let deadline = Date().addingTimeInterval(1.0)
+    while coordinator.isReading && Date() < deadline {
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+    }
+    check("双击 ⌥ 读到 \(label)（已授录屏）：自动进入框选截图、绝不弹空面板",
+          openedPanels == 0 && startedShots == 1 && notifications == 0 && !coordinator.isReading)
+}
+
+// 2.2b 已授辅助功能 + 无录屏 + 读到空：仅发轻量通知提示开启录屏，绝不弹空面板也不强开截图
+do {
+    var openedPanels = 0
+    var startedShots = 0
+    var notifications: [(String, String)] = []
+    let coordinator = TextTriggerCoordinator(
+        isBlocked: { false },
+        isAccessibilityTrusted: { true },
+        isScreenCaptureGranted: { false },
+        promptAccessibility: { },
+        readSelection: { _, _, _ in nil },
+        openPanel: { _, _, _ in openedPanels += 1 },
+        startScreenshot: { _ in startedShots += 1 },
+        notify: { title, msg in notifications.append((title, msg)) },
+        readQueue: .global(qos: .userInitiated),
+        mainQueue: .main
+    )
+    coordinator.trigger(source: .doubleTapOption, isFrontmostSelf: false)
+    let deadline = Date().addingTimeInterval(1.0)
+    while coordinator.isReading && Date() < deadline {
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+    }
+    check("双击 ⌥ 无选字且无录屏权限：仅发轻量通知、绝不弹空面板",
+          openedPanels == 0 && startedShots == 0 && notifications.count == 1 && notifications[0].1.contains("屏幕录制"))
+}
+
+// 2.3 已授辅助功能双击 ⌥ 抓到有效选中文字：直接打开文字派活面板且保留原缩进
+do {
+    var openedText: String?
+    var openedNotice: String?
+    var openedRestore: Bool?
+    var startedShots = 0
+    var notifications = 0
+    let coordinator = TextTriggerCoordinator(
+        isBlocked: { false },
+        isAccessibilityTrusted: { true },
+        isScreenCaptureGranted: { true },
+        promptAccessibility: { },
         readSelection: { _, _, _ in "  let x = 1\n  let y = 2" },
         openPanel: { text, notice, shouldRestore in
             openedText = text
             openedNotice = notice
             openedRestore = shouldRestore
         },
+        startScreenshot: { _ in startedShots += 1 },
         notify: { _, _ in notifications += 1 }
     )
-    coordinator.trigger(source: .hotKey, isFrontmostSelf: false)
+    coordinator.trigger(source: .doubleTapOption, isFrontmostSelf: false)
     let deadline = Date().addingTimeInterval(1.0)
     while openedText == nil && Date() < deadline {
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
     }
-    check("已授权按 ⌥⌘O 抓到有效文字：打开面板且保留原始缩进", openedText == "  let x = 1\n  let y = 2")
-    check("已授权按 ⌥⌘O 抓到有效文字：无多余 notice、无通知、归还焦点标志为 true", openedNotice == nil && notifications == 0 && openedRestore == true)
-    check("已授权按 ⌥⌘O 抓到有效文字：reading 复位为 false", !coordinator.isReading)
+    check("双击 ⌥ 抓到有效文字：打开文字面板且保留原始缩进、不进截图", openedText == "  let x = 1\n  let y = 2" && startedShots == 0)
+    check("双击 ⌥ 抓到有效文字：无多余 notice、无通知、归还焦点标志为 true", openedNotice == nil && notifications == 0 && openedRestore == true)
+    check("双击 ⌥ 抓到有效文字：reading 复位为 false", !coordinator.isReading)
 }
 
 // 2.4 手动入口（引导窗口「试着派活」/ 菜单）：未授权或空选区允许打开手输面板
@@ -664,10 +795,11 @@ do {
     let coordinator = TextTriggerCoordinator(
         isBlocked: { false },
         isAccessibilityTrusted: { false },
+        isScreenCaptureGranted: { false },
         promptAccessibility: { },
-        hotKeyDisplay: { "⌥⌘O" },
         readSelection: { _, _, _ in nil },
         openPanel: { text, notice, _ in openedText = text; openedNotice = notice },
+        startScreenshot: { _ in },
         notify: { _, _ in }
     )
     coordinator.trigger(source: .manual, isFrontmostSelf: true)
@@ -681,10 +813,11 @@ do {
     let coordinator = TextTriggerCoordinator(
         isBlocked: { false },
         isAccessibilityTrusted: { true },
+        isScreenCaptureGranted: { true },
         promptAccessibility: { },
-        hotKeyDisplay: { "⌥⌘O" },
         readSelection: { _, _, _ in readCalled = true; return "" },
         openPanel: { text, notice, _ in openedText = text; openedNotice = notice },
+        startScreenshot: { _ in },
         notify: { _, _ in }
     )
     // 当从引导窗口点击「试着派活」时前台是本 App 自己，不应在自己身上模拟 ⌘C
@@ -707,7 +840,7 @@ do {
     check("SelectionReadGate 过期 token 的 finish 返回 false（丢弃迟到结果）", !gate.finish(token: ticket1!.id))
 
     let ticket2 = gate.begin(timeout: 0.5) { timedOut += 1 }
-    check("SelectionReadGate 超时复位后下次热键可正常进入", ticket2 != nil && gate.isReading)
+    check("SelectionReadGate 超时复位后下次触发可正常进入", ticket2 != nil && gate.isReading)
     check("SelectionReadGate 正常 finish 返回 true 且复位 isReading", gate.finish(token: ticket2!.id) && !gate.isReading)
 }
 
@@ -720,8 +853,8 @@ do {
     let coordinator = TextTriggerCoordinator(
         isBlocked: { false },
         isAccessibilityTrusted: { true },
+        isScreenCaptureGranted: { true },
         promptAccessibility: { },
-        hotKeyDisplay: { "⌥⌘O" },
         readSelection: { _, _, cancellation in
             if shouldHang {
                 let end = Date().addingTimeInterval(0.25)
@@ -737,13 +870,14 @@ do {
             return "恢复后的新选区"
         },
         openPanel: { text, _, _ in openedTexts.append(text) },
+        startScreenshot: { _ in },
         notify: { title, msg in notifications.append((title, msg)) },
         readQueue: DispatchQueue(label: "com.onorca.a2orca.test.hang", attributes: .concurrent),
         mainQueue: .main,
         readTimeout: 0.06
     )
 
-    coordinator.trigger(source: .hotKey, isFrontmostSelf: false)
+    coordinator.trigger(source: .doubleTapOption, isFrontmostSelf: false)
     let t1 = Date().addingTimeInterval(0.35)
     while coordinator.isReading && Date() < t1 {
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
@@ -754,14 +888,14 @@ do {
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.12))
     check("读选区超时后后台线程收到 cancellation.isCancelled 立即中止且不补弹面板", sawCancelInHungRead && openedTexts.isEmpty)
 
-    // 下一次热键正常恢复
+    // 下一次双击 ⌥ 正常恢复
     shouldHang = false
-    coordinator.trigger(source: .hotKey, isFrontmostSelf: false)
+    coordinator.trigger(source: .doubleTapOption, isFrontmostSelf: false)
     let t2 = Date().addingTimeInterval(0.5)
     while openedTexts.isEmpty && Date() < t2 {
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
     }
-    check("超时恢复后下一次 ⌥⌘O 正常读选区并开面板", openedTexts == ["恢复后的新选区"] && !coordinator.isReading)
+    check("超时恢复后下一次双击 ⌥ 正常读选区并开面板", openedTexts == ["恢复后的新选区"] && !coordinator.isReading)
 }
 
 // 2.6 SystemNotifier AppleScript 转义（先截断后转义，防止尾部反斜杠炸脚本）
@@ -789,6 +923,28 @@ check("SelectionReader.isValidSelection 拒绝 nil", !SelectionReader.isValidSel
 check("SelectionReader.isValidSelection 拒绝空串", !SelectionReader.isValidSelection(""))
 check("SelectionReader.isValidSelection 拒绝全空白/换行", !SelectionReader.isValidSelection("  \t\n\r "))
 check("SelectionReader.isValidSelection 接受有效文本", SelectionReader.isValidSelection("  hello  "))
+
+// AX 三态策略：confirmedEmpty 跳过 ⌘C 回退（防 VS Code/Cursor 复制整行 + 秒切截图）；unavailable 才走 ⌘C
+do {
+    var fallbackCalls = 0
+    let hit = SelectionReader.readSelection(
+        probeAX: { .text("AX 选区") },
+        copyFallback: { fallbackCalls += 1; return "不应调用" }
+    )
+    check("AX 返回 .text：直接返回且不触发 ⌘C 回退", hit == "AX 选区" && fallbackCalls == 0)
+
+    let empty = SelectionReader.readSelection(
+        probeAX: { .confirmedEmpty },
+        copyFallback: { fallbackCalls += 1; return "误复制整行" }
+    )
+    check("AX 返回 .confirmedEmpty（range.length==0）：明确判空并跳过 ⌘C 回退", empty == nil && fallbackCalls == 0)
+
+    let fallback = SelectionReader.readSelection(
+        probeAX: { .unavailable },
+        copyFallback: { fallbackCalls += 1; return "⌘C 读到的选区" }
+    )
+    check("AX 返回 .unavailable：回退执行 ⌘C 读选区", fallback == "⌘C 读到的选区" && fallbackCalls == 1)
+}
 
 do {
     let pbName = NSPasteboard.Name("com.onorca.a2orca.test.\(UUID().uuidString)")
@@ -867,8 +1023,8 @@ do {
         midRes == nil && postCopyCalled2 == 0 && pb.string(forType: .string) == "用户原始剪贴板"
     )
 
-    // 分步写入剪贴板（先 clearContents 改变 changeCount，80ms 后才写入文本，超过旧的 25ms）：
-    // 必须持续轮询到 deadline，成功读出文本并在之后完整还原原剪贴板。
+    // 分步写入剪贴板（先 clearContents 改变 changeCount，随后跨过紧凑探测窗口 100ms、在 180ms 后才落文本）：
+    // 一旦看到 changeCount 变化，必须继续等到 totalTimeout（450ms），成功读出并完整还原原剪贴板。
     pb.clearContents()
     pb.setString("原剪贴板内容-分步测", forType: .string)
     let stagedResult = SelectionReader.copySelectionUsingPasteboard(
@@ -877,15 +1033,33 @@ do {
         waitModifiers: { true },
         postCopy: {
             pb.clearContents()
-            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.08) {
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.16) {
                 pb.setString("分步写入的选中文字", forType: .string)
             }
         },
-        totalTimeout: 0.35
+        changeCountTimeout: 0.10,
+        totalTimeout: 0.45
     )
-    check("分步写剪贴板（80ms 后落文本）：持续轮询成功读出且原剪贴板完整还原",
+    check("分步写剪贴板（changeCount 先变、160ms 后落文本）：跨过探测窗持续等到 totalTimeout 读出并完整还原",
           stagedResult == "分步写入的选中文字" && pb.string(forType: .string) == "原剪贴板内容-分步测",
           "got=\(String(describing: stagedResult)) pb=\(String(describing: pb.string(forType: .string)))")
+
+    // 无选区紧凑探测：changeCount 一直不变时在 changeCountTimeout（120ms）快速结束，不白等 500ms
+    pb.clearContents()
+    pb.setString("紧凑探测原始剪贴板", forType: .string)
+    let probeStart = Date()
+    let probeNone = SelectionReader.copySelectionUsingPasteboard(
+        pb,
+        cancellation: ReadCancellationToken(),
+        waitModifiers: { true },
+        postCopy: { /* 模拟无选区，changeCount 不变 */ },
+        changeCountTimeout: 0.12,
+        totalTimeout: 0.50
+    )
+    let probeElapsed = Date().timeIntervalSince(probeStart)
+    check("紧凑探测（无选区 changeCount 不变）：在 ~120ms 提前退出（< 320ms）并还原剪贴板",
+          probeNone == nil && probeElapsed < 0.32 && pb.string(forType: .string) == "紧凑探测原始剪贴板",
+          String(format: "elapsed=%.3fs pb=%@", probeElapsed, String(describing: pb.string(forType: .string))))
 
     // 并发取消隔离：旧读取在轮询中被取消，同时新读取启动——必须串行隔离，新读取拿到正确选区，最终原剪贴板完好。
     pb.clearContents()

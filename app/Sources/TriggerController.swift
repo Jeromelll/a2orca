@@ -1,22 +1,27 @@
 import AppKit
 import Foundation
 
-/// 触发「文字派活」的来源。
-/// 全局热键（⌥⌘O）严格遵守「无权限 / 无选中文字不弹面板」；
-/// 主动手动入口（引导窗口「试着派活」/ 菜单点击）允许打开手输面板。
+/// 触发「派活」的来源。
+/// - `doubleTapOption`：双击 ⌥ 一键通吃（有选字开文字面板，无选字自动进入框选截图，绝不弹空面板）；
+/// - `manual`：主动手动入口（引导窗口「试着派活」/ 菜单点击），允许打开手输面板。
 enum TextTriggerSource: Equatable {
-    case hotKey
+    case doubleTapOption
     case manual
 }
 
-/// 触发判定结果（纯数据，便于离屏单测）。
+/// 触发判定结果（纯数据，便于离屏与 `--self-check` 直接单测）。
 enum TextTriggerAction: Equatable {
+    /// 打开文字派活面板（带选中文字或手动输入提示）。
     case openPanel(text: String, notice: String?)
+    /// 进入框选截图（刚确认无选字或无辅助功能权限时切入；可选轻量提示文案）。
+    case startScreenshot(notice: String?)
+    /// 仅发轻量非阻塞系统通知，绝不弹空面板、绝不抢焦点。
     case notifyOnly(title: String, message: String)
+    /// 静默忽略。
     case ignore(reason: String)
 }
 
-/// 纯策略：决定按热键或手动触发时该开面板还是发轻量通知。
+/// 纯策略：决定「双击 ⌥ 一键通吃」或手动入口在不同权限与选区结果下的唯一动作。
 enum TextTriggerPolicy {
     static func isValidSelection(_ text: String?) -> Bool {
         SelectionReader.isValidSelection(text)
@@ -26,37 +31,46 @@ enum TextTriggerPolicy {
     static func decideBeforeReading(
         source: TextTriggerSource,
         accessibilityTrusted: Bool,
-        hotKeyDisplay: String
+        screenCaptureGranted: Bool
     ) -> TextTriggerAction? {
         if accessibilityTrusted { return nil }
         switch source {
-        case .hotKey:
+        case .doubleTapOption:
+            if screenCaptureGranted {
+                // 已授录屏权限时优先保证能用不卡住：直接进入框选截图，同时轻量提示补授辅助功能即可自动抓选字。
+                return .startScreenshot(
+                    notice: "未授辅助功能权限，已切入框选截图；如需双击 ⌥ 自动抓选字，请到「系统设置 → 隐私与安全性 → 辅助功能」勾选 A2Orca。"
+                )
+            }
             return .notifyOnly(
-                title: "A2Orca 需要辅助功能权限",
-                message: "请到「系统设置 → 隐私与安全性 → 辅助功能」勾选 A2Orca（如有旧条目先点 − 删除再重加），授权后按 \(hotKeyDisplay) 即时生效。"
+                title: "A2Orca 需要系统权限",
+                message: "双击 ⌥ 抓选字需开启「辅助功能」，框选截图需开启「屏幕录制」（系统设置 → 隐私与安全性）。"
             )
         case .manual:
             return .openPanel(
                 text: "",
-                notice: "还没有辅助功能权限：已弹出系统授权提示。授权后重按热键（即时生效）；这一版也可以直接手输。"
+                notice: "还没有辅助功能权限：已弹出系统授权提示。授权后双击 ⌥ 即可自动抓选字；这里也可以直接手输。"
             )
         }
     }
 
-    /// 读选区之后：根据结果与来源决定是否弹出面板。
+    /// 读选区之后：有有效选中文字进文字面板，无选中文字时按来源分流（双击 ⌥ 切入框选截图或轻量通知）。
     static func decideAfterReading(
         source: TextTriggerSource,
         text: String?,
-        hotKeyDisplay: String
+        screenCaptureGranted: Bool
     ) -> TextTriggerAction {
         if let text, isValidSelection(text) {
             return .openPanel(text: text, notice: nil)
         }
         switch source {
-        case .hotKey:
+        case .doubleTapOption:
+            if screenCaptureGranted {
+                return .startScreenshot(notice: nil)
+            }
             return .notifyOnly(
                 title: "A2Orca 未检测到选中文字",
-                message: "请先选中一段文字再按 \(hotKeyDisplay)。"
+                message: "未检测到选中文字；如需双击 ⌥ 自动框选截图，请到「系统设置 → 隐私与安全性 → 屏幕录制」勾选 A2Orca 并退出重开。"
             )
         case .manual:
             return .openPanel(
@@ -127,15 +141,16 @@ final class SelectionReadGate {
     }
 }
 
-/// 编排文字派活流程（依赖全部可注入，供离屏测试无副作用验证）。
+/// 编排「双击 ⌥ 一键通吃」与手动派活流程（依赖全部可注入，供离屏测试无副作用验证）。
 final class TextTriggerCoordinator {
     private let gate: SelectionReadGate
     private let isBlocked: () -> Bool
     private let isAccessibilityTrusted: () -> Bool
+    private let isScreenCaptureGranted: () -> Bool
     private let promptAccessibility: () -> Void
-    private let hotKeyDisplay: () -> String
     private let readSelection: (TextTriggerSource, pid_t?, ReadCancellationToken) -> String?
     private let openPanel: (_ text: String, _ notice: String?, _ shouldRestoreFocus: Bool) -> Void
+    private let startScreenshot: (_ notice: String?) -> Void
     private let notify: (_ title: String, _ message: String) -> Void
     private let readQueue: DispatchQueue
     private let mainQueue: DispatchQueue
@@ -146,10 +161,11 @@ final class TextTriggerCoordinator {
     init(
         isBlocked: @escaping () -> Bool,
         isAccessibilityTrusted: @escaping () -> Bool,
+        isScreenCaptureGranted: @escaping () -> Bool,
         promptAccessibility: @escaping () -> Void,
-        hotKeyDisplay: @escaping () -> String,
         readSelection: @escaping (TextTriggerSource, pid_t?, ReadCancellationToken) -> String?,
         openPanel: @escaping (_ text: String, _ notice: String?, _ shouldRestoreFocus: Bool) -> Void,
+        startScreenshot: @escaping (_ notice: String?) -> Void,
         notify: @escaping (_ title: String, _ message: String) -> Void,
         readQueue: DispatchQueue = DispatchQueue.global(qos: .userInitiated),
         mainQueue: DispatchQueue = .main,
@@ -158,10 +174,11 @@ final class TextTriggerCoordinator {
         self.gate = SelectionReadGate(queue: mainQueue)
         self.isBlocked = isBlocked
         self.isAccessibilityTrusted = isAccessibilityTrusted
+        self.isScreenCaptureGranted = isScreenCaptureGranted
         self.promptAccessibility = promptAccessibility
-        self.hotKeyDisplay = hotKeyDisplay
         self.readSelection = readSelection
         self.openPanel = openPanel
+        self.startScreenshot = startScreenshot
         self.notify = notify
         self.readQueue = readQueue
         self.mainQueue = mainQueue
@@ -170,7 +187,7 @@ final class TextTriggerCoordinator {
 
     func trigger(source: TextTriggerSource, isFrontmostSelf: Bool, sourcePID: pid_t? = nil) {
         guard !isBlocked(), !gate.isReading else {
-            NSLog("A2Orca triggerText skipped (blocked=%@ reading=%@)", isBlocked() ? "yes" : "no", gate.isReading ? "yes" : "no")
+            NSLog("A2Orca trigger skipped (blocked=%@ reading=%@)", isBlocked() ? "yes" : "no", gate.isReading ? "yes" : "no")
             return
         }
 
@@ -179,11 +196,10 @@ final class TextTriggerCoordinator {
             promptAccessibility()
         }
 
-        let display = hotKeyDisplay()
         if let earlyAction = TextTriggerPolicy.decideBeforeReading(
             source: source,
             accessibilityTrusted: trusted,
-            hotKeyDisplay: display
+            screenCaptureGranted: isScreenCaptureGranted()
         ) {
             apply(earlyAction, shouldRestoreFocus: !isFrontmostSelf)
             return
@@ -191,7 +207,18 @@ final class TextTriggerCoordinator {
 
         // 手动从引导窗口点「试着派活」时，前台就是本 App：别在自己身上模拟 ⌘C，直接开手输面板。
         if source == .manual && isFrontmostSelf {
-            openPanel("", "直接手输要发的内容就行，也可以在其他 App 里选中文字后按 \(display)。", false)
+            openPanel("", "直接手输要发的内容就行，也可以在其他 App 里双击 ⌥ 派活。", false)
+            return
+        }
+
+        // 双击 ⌥ 时若前台是本 App 自己，不模拟 ⌘C 读自己，直接走无选区分流（进框选截图或轻量提示）。
+        if source == .doubleTapOption && isFrontmostSelf {
+            let action = TextTriggerPolicy.decideAfterReading(
+                source: .doubleTapOption,
+                text: nil,
+                screenCaptureGranted: isScreenCaptureGranted()
+            )
+            apply(action, shouldRestoreFocus: false)
             return
         }
 
@@ -199,8 +226,8 @@ final class TextTriggerCoordinator {
             guard let self else { return }
             NSLog("A2Orca selection read timed out after %.2fs; cancellation signaled & reading gate reset", self.readTimeout)
             switch source {
-            case .hotKey:
-                self.notify("A2Orca 读取选区超时", "目标应用响应过慢，请重试或稍后再按 \(display)。")
+            case .doubleTapOption:
+                self.notify("A2Orca 读取选区超时", "目标应用响应过慢，请重试或稍后再双击 ⌥。")
             case .manual:
                 self.openPanel("", "读取选中文字超时，可以直接手输内容发送。", !isFrontmostSelf)
             }
@@ -220,7 +247,7 @@ final class TextTriggerCoordinator {
                 let action = TextTriggerPolicy.decideAfterReading(
                     source: source,
                     text: text,
-                    hotKeyDisplay: self.hotKeyDisplay()
+                    screenCaptureGranted: self.isScreenCaptureGranted()
                 )
                 self.apply(action, shouldRestoreFocus: !isFrontmostSelf)
             }
@@ -231,6 +258,9 @@ final class TextTriggerCoordinator {
         switch action {
         case .openPanel(let text, let notice):
             openPanel(text, notice, shouldRestoreFocus)
+        case .startScreenshot(let notice):
+            NSLog("A2Orca switching to screenshot overlay (notice=%@)", notice ?? "none")
+            startScreenshot(notice)
         case .notifyOnly(let title, let message):
             NSLog("A2Orca notify-only (no panel): %@ — %@", title, message)
             notify(title, message)

@@ -20,7 +20,19 @@ final class ReadCancellationToken {
     }
 }
 
-/// 取「当前前台 App 里选中的文字」。两条路：无障碍 API，再退到模拟 ⌘C。
+/// 无障碍 API 读取选区的三态结果：
+/// 区分「明确空选区」与「AX 不可用」，避免在 VS Code / Cursor 等支持 AX 的编辑器里
+/// 没选字时回退 ⌘C 把整行误复制，同时让无选字秒进框选截图且零触碰剪贴板。
+enum AXSelectionResult: Equatable {
+    /// AX 读到非空选中文字（保留原始缩进与换行）。
+    case text(String)
+    /// AX 明确确认焦点元素支持 SelectedTextRange 且 range.length == 0（真没选字），直接跳过 ⌘C 回退。
+    case confirmedEmpty
+    /// AX 未授权 / 焦点元素不支持选区属性 / 报错，需回退模拟 ⌘C 探测剪贴板。
+    case unavailable
+}
+
+/// 取「当前前台 App 里选中的文字」。两条路：无障碍 API（三态判别），仅在 AX 不可用时退到模拟 ⌘C。
 enum SelectionReader {
     /// 串行化剪贴板「快照 → 清空 → ⌘C → 轮询 → 还原」临界区，
     /// 确保超时旧任务与新一次热键绝不同时读写剪贴板。
@@ -32,54 +44,115 @@ enum SelectionReader {
         return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    /// 1) `AXUIElementCreateSystemWide`（失败时退到前台 App 的 `AXUIElementCreateApplication`）
-    /// → 焦点元素 → `kAXSelectedTextAttribute`（失败时再试 `kAXSelectedTextRangeAttribute` + `kAXStringForRangeParameterizedAttribute`）。
-    /// 所有 AX IPC 均设短超时并检查取消令牌，防止卡死主流程。未授权或无有效选中文字时返回 nil。
+    /// 按三态策略组合 AX 与剪贴板回退（纯函数组合器，供单测直接覆盖三分支）。
+    static func readSelection(
+        probeAX: () -> AXSelectionResult,
+        copyFallback: () -> String?
+    ) -> String? {
+        switch probeAX() {
+        case .text(let text):
+            return text
+        case .confirmedEmpty:
+            return nil
+        case .unavailable:
+            return copyFallback()
+        }
+    }
+
+    /// 生产入口：优先三态 AX 探测；仅在 `.unavailable` 时才退到紧凑剪贴板 ⌘C。
+    static func readCurrentSelection(
+        frontmostPID: pid_t? = nil,
+        cancellation: ReadCancellationToken = ReadCancellationToken()
+    ) -> String? {
+        readSelection(
+            probeAX: {
+                probeSelectionViaAccessibility(frontmostPID: frontmostPID, cancellation: cancellation)
+            },
+            copyFallback: {
+                selectedTextViaCopy(cancellation: cancellation)
+            }
+        )
+    }
+
+    /// 1) 三态无障碍选区探测：
+    /// - 读到非空选中文字 → `.text`
+    /// - 明确支持 `kAXSelectedTextRangeAttribute` 且 `range.length == 0` → `.confirmedEmpty`（跳过 ⌘C）
+    /// - 不支持 / 报错 / 无法判定 → `.unavailable`（允许回退 ⌘C）
+    static func probeSelectionViaAccessibility(
+        frontmostPID: pid_t? = nil,
+        cancellation: ReadCancellationToken = ReadCancellationToken(),
+        axTimeout: Float = 0.4
+    ) -> AXSelectionResult {
+        guard !cancellation.isCancelled else { return .unavailable }
+        guard Permissions.accessibilityTrusted else { return .unavailable }
+        guard let element = focusedElement(frontmostPID: frontmostPID, cancellation: cancellation, axTimeout: axTimeout) else {
+            return .unavailable
+        }
+        guard !cancellation.isCancelled else { return .unavailable }
+        AXUIElementSetMessagingTimeout(element, axTimeout)
+
+        var value: CFTypeRef?
+        let textStatus = AXUIElementCopyAttributeValue(
+            element,
+            kAXSelectedTextAttribute as CFString,
+            &value
+        )
+        guard !cancellation.isCancelled else { return .unavailable }
+        if textStatus == .success, let text = value as? String, isValidSelection(text) {
+            return .text(text)
+        }
+
+        // 检查 SelectedTextRange：若明确支持且 length == 0，确认当前确实没选字，直接跳过 ⌘C 回退。
+        var rangeRef: CFTypeRef?
+        let rangeStatus = AXUIElementCopyAttributeValue(
+            element,
+            kAXSelectedTextRangeAttribute as CFString,
+            &rangeRef
+        )
+        guard !cancellation.isCancelled else { return .unavailable }
+        if rangeStatus == .success,
+           let rangeVal = rangeRef,
+           CFGetTypeID(rangeVal) == AXValueGetTypeID() {
+            var range = CFRange(location: 0, length: 0)
+            if AXValueGetValue(rangeVal as! AXValue, .cfRange, &range) {
+                if range.length == 0 {
+                    return .confirmedEmpty
+                }
+                if range.length > 0 {
+                    var rangedText: CFTypeRef?
+                    if AXUIElementCopyParameterizedAttributeValue(
+                        element,
+                        kAXStringForRangeParameterizedAttribute as CFString,
+                        rangeVal,
+                        &rangedText
+                    ) == .success,
+                       !cancellation.isCancelled,
+                       let text = rangedText as? String,
+                       isValidSelection(text) {
+                        return .text(text)
+                    }
+                    // range.length > 0 且 SelectedText 已返回成功但全为空白（如只选中空格/换行）：也判空跳过 ⌘C。
+                    if textStatus == .success, let text = value as? String, !text.isEmpty, !isValidSelection(text) {
+                        return .confirmedEmpty
+                    }
+                }
+            }
+        }
+        return .unavailable
+    }
+
+    /// 便捷包装：只取 AX 读到的有效选中文字。
     static func selectedTextViaAccessibility(
         frontmostPID: pid_t? = nil,
         cancellation: ReadCancellationToken = ReadCancellationToken(),
         axTimeout: Float = 0.4
     ) -> String? {
-        guard !cancellation.isCancelled else { return nil }
-        guard Permissions.accessibilityTrusted else { return nil }
-        guard let element = focusedElement(frontmostPID: frontmostPID, cancellation: cancellation, axTimeout: axTimeout) else {
-            return nil
-        }
-        guard !cancellation.isCancelled else { return nil }
-        AXUIElementSetMessagingTimeout(element, axTimeout)
-
-        var value: CFTypeRef?
-        let status = AXUIElementCopyAttributeValue(
-            element,
-            kAXSelectedTextAttribute as CFString,
-            &value
-        )
-        guard !cancellation.isCancelled else { return nil }
-        if status == .success, let text = value as? String, isValidSelection(text) {
+        if case .text(let text) = probeSelectionViaAccessibility(
+            frontmostPID: frontmostPID,
+            cancellation: cancellation,
+            axTimeout: axTimeout
+        ) {
             return text
-        }
-
-        // 部分 WebView / 编辑器不暴露 kAXSelectedTextAttribute，但支持 SelectedTextRange + StringForRange。
-        var rangeRef: CFTypeRef?
-        if AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &rangeRef) == .success,
-           !cancellation.isCancelled,
-           let rangeVal = rangeRef,
-           CFGetTypeID(rangeVal) == AXValueGetTypeID() {
-            var range = CFRange(location: 0, length: 0)
-            if AXValueGetValue(rangeVal as! AXValue, .cfRange, &range), range.length > 0 {
-                var rangedText: CFTypeRef?
-                if AXUIElementCopyParameterizedAttributeValue(
-                    element,
-                    kAXStringForRangeParameterizedAttribute as CFString,
-                    rangeVal,
-                    &rangedText
-                ) == .success,
-                   !cancellation.isCancelled,
-                   let text = rangedText as? String,
-                   isValidSelection(text) {
-                    return text
-                }
-            }
         }
         return nil
     }
@@ -115,16 +188,17 @@ enum SelectionReader {
     }
 
     /// 2) 模拟 ⌘C → 读剪贴板 → 把原剪贴板内容还原。
-    /// 会等物理修饰键松手（最多 1.0s）、再轮询剪贴板（最多 550ms），
+    /// 首次等待 `changeCount` 变化使用紧凑窗口（默认 180ms），一旦看到变化则继续等到总 deadline（500ms）
+    /// 保障分步写剪贴板的 App 完成写入后再还原。
     /// **不要在主线程调**：调用方放到后台队列，别用 usleep 冻住 App。
     static func selectedTextViaCopy(
-        waitMilliseconds: UInt32 = 120,
-        modifierTimeout: TimeInterval = 1.0,
+        changeCountTimeout: TimeInterval = 0.18,
+        totalTimeout: TimeInterval = 0.50,
+        modifierTimeout: TimeInterval = 0.80,
         cancellation: ReadCancellationToken = ReadCancellationToken()
     ) -> String? {
         guard !cancellation.isCancelled else { return nil }
         guard Permissions.accessibilityTrusted else { return nil }
-        let totalTimeout = max(0.55, TimeInterval(waitMilliseconds) / 1000.0 + 0.43)
         return copySelectionUsingPasteboard(
             NSPasteboard.general,
             cancellation: cancellation,
@@ -136,6 +210,7 @@ enum SelectionReader {
                 return ok
             },
             postCopy: { postCommandC() },
+            changeCountTimeout: changeCountTimeout,
             totalTimeout: totalTimeout
         )
     }
@@ -146,8 +221,9 @@ enum SelectionReader {
         cancellation: ReadCancellationToken,
         waitModifiers: () -> Bool,
         postCopy: () -> Void,
-        totalTimeout: TimeInterval = 0.55,
-        initialWaitMicroseconds: useconds_t = 25_000,
+        changeCountTimeout: TimeInterval = 0.18,
+        totalTimeout: TimeInterval = 0.50,
+        initialWaitMicroseconds: useconds_t = 20_000,
         pollIntervalMicroseconds: useconds_t = 15_000
     ) -> String? {
         guard !cancellation.isCancelled else { return nil }
@@ -170,9 +246,13 @@ enum SelectionReader {
         guard !cancellation.isCancelled else { return nil }
         postCopy()
 
-        // 先小等让快应用尽快返回，随后持续轮询至 deadline（或取消）。
-        // 分步写入的 App 先改 changeCount、稍后才写入文本：不能提前 break，否则 defer 还原后会反被延迟写入顶掉原剪贴板。
-        let deadline = Date().addingTimeInterval(totalTimeout)
+        // 两段超时：
+        // 1) 无选区紧凑探测窗口（默认 180ms）：若一直没看到 changeCount 变化，快速判空进入框选截图；
+        // 2) 分步写入保护窗口（默认 500ms）：一旦看到 changeCount 变化，继续轮询至总 deadline，
+        //    确保延迟落文本的 App 写完后再由 defer 完整还原原剪贴板。
+        let started = Date()
+        let probeDeadline = started.addingTimeInterval(min(changeCountTimeout, totalTimeout))
+        let totalDeadline = started.addingTimeInterval(totalTimeout)
         if initialWaitMicroseconds > 0 {
             let firstStep = min(initialWaitMicroseconds, pollIntervalMicroseconds)
             var slept: useconds_t = 0
@@ -182,13 +262,17 @@ enum SelectionReader {
             }
         }
 
+        var sawChange = false
         var copied: String?
-        while Date() < deadline {
+        while Date() < totalDeadline {
             if cancellation.isCancelled { return nil }
-            if pasteboard.changeCount != before,
-               let text = pasteboard.string(forType: .string),
-               isValidSelection(text) {
-                copied = text
+            if pasteboard.changeCount != before {
+                sawChange = true
+                if let text = pasteboard.string(forType: .string), isValidSelection(text) {
+                    copied = text
+                    break
+                }
+            } else if !sawChange && Date() >= probeDeadline {
                 break
             }
             usleep(pollIntervalMicroseconds)

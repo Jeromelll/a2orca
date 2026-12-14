@@ -1,38 +1,13 @@
 import AppKit
 
-/// 用户设置。热键存规范字符串（`⌥⌘O` 这种），默认 bot 存名字。
+/// 用户设置。默认触发方式为双击 ⌥；这里保存默认 bot 与首启状态。
 enum Settings {
     private static var defaults: UserDefaults { .standard }
 
-    static let fallbackTextHotKey = "⌥⌘O"
-    static let fallbackShotHotKey = "⌥⇧⌘S"
-
-    static var textHotKey: String {
-        get { defaults.string(forKey: "hotkey.text") ?? fallbackTextHotKey }
-        set { defaults.set(newValue, forKey: "hotkey.text") }
-    }
-
-    static var shotHotKey: String {
-        get { defaults.string(forKey: "hotkey.shot") ?? fallbackShotHotKey }
-        set { defaults.set(newValue, forKey: "hotkey.shot") }
-    }
-
-    /// 首启引导窗口是否已经出现过。出现过就不在启动时自动弹（只有离屏横幅那一次例外）。
+    /// 首启引导窗口是否已经出现过。出现过就不在启动时自动弹。
     static var didOnboard: Bool {
         get { defaults.bool(forKey: "didOnboard") }
         set { defaults.set(newValue, forKey: "didOnboard") }
-    }
-
-    /// 因「菜单栏图标被挤到屏幕外」自动开窗过没有。只开一次：主人知道这件事以后，
-    /// 每次启动都弹一个窗口就是骚扰（他明说过不要）。之后离屏只在引导窗口里显示红色横幅。
-    /// 老版本没有这个键：`didOnboard` 已经是 true 就当提醒过了（首启那个窗口自己带离屏横幅），
-    /// 升级后的下一次启动不会再补弹一个。
-    static var didWarnOffScreen: Bool {
-        get {
-            if let value = defaults.object(forKey: "didWarnOffScreen") as? Bool { return value }
-            return didOnboard
-        }
-        set { defaults.set(newValue, forKey: "didWarnOffScreen") }
     }
 
     /// 面板「发给」的默认选项。nil 表示还没设过，按桥的 config.json 走。
@@ -89,8 +64,6 @@ enum TextMetrics {
 }
 
 final class SettingsWindowController: NSWindowController {
-    private let textHotKeyPopup = NSPopUpButton(frame: .zero, pullsDown: false)
-    private let shotHotKeyPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let botPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let noteLabel = NSTextField(labelWithString: "")
     private(set) var bots: [BotInfo] = []
@@ -98,7 +71,7 @@ final class SettingsWindowController: NSWindowController {
 
     convenience init(bots: [BotInfo], onChange: @escaping () -> Void) {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 420, height: 240),
+            contentRect: NSRect(x: 0, y: 0, width: 440, height: 190),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -121,11 +94,13 @@ final class SettingsWindowController: NSWindowController {
         stack.spacing = 12
         stack.translatesAutoresizingMaskIntoConstraints = false
 
-        stack.addArrangedSubview(row(title: "选中文字派活", control: textHotKeyPopup, width: 150))
-        stack.addArrangedSubview(row(title: "框选截图派活", control: shotHotKeyPopup, width: 150))
+        let triggerValue = NSTextField(wrappingLabelWithString: "双击 ⌥（连按两下 Option）：有选字发文字，无选字框选截图")
+        triggerValue.font = NSFont.systemFont(ofSize: 12)
+        triggerValue.preferredMaxLayoutWidth = 280
+        stack.addArrangedSubview(row(title: "主操作", control: triggerValue, width: 280))
         stack.addArrangedSubview(row(title: "默认发给", control: botPopup, width: 220))
 
-        noteLabel.stringValue = "改完立即生效。热键是全局的，和当前前台 App 无关。"
+        noteLabel.stringValue = "改完立即生效。面板内 Enter 新建会话，⌘Enter 复用固定入口会话。"
         noteLabel.font = NSFont.systemFont(ofSize: 11)
         noteLabel.textColor = .secondaryLabelColor
         stack.addArrangedSubview(noteLabel)
@@ -140,19 +115,15 @@ final class SettingsWindowController: NSWindowController {
         ])
         window.contentView = content
 
-        textHotKeyPopup.target = self
-        textHotKeyPopup.action = #selector(hotKeyChanged)
-        shotHotKeyPopup.target = self
-        shotHotKeyPopup.action = #selector(hotKeyChanged)
         botPopup.target = self
         botPopup.action = #selector(botChanged)
     }
 
-    private func row(title: String, control: NSControl, width: CGFloat) -> NSView {
+    private func row(title: String, control: NSView, width: CGFloat) -> NSView {
         let label = NSTextField(labelWithString: title)
         label.font = NSFont.systemFont(ofSize: 12)
         label.alignment = .right
-        label.widthAnchor.constraint(equalToConstant: 104).isActive = true
+        label.widthAnchor.constraint(equalToConstant: 88).isActive = true
         control.translatesAutoresizingMaskIntoConstraints = false
         control.widthAnchor.constraint(equalToConstant: width).isActive = true
         let row = NSStackView(views: [label, control])
@@ -163,14 +134,6 @@ final class SettingsWindowController: NSWindowController {
     }
 
     private func reload() {
-        textHotKeyPopup.removeAllItems()
-        textHotKeyPopup.addItems(withTitles: union(HotKeySpec.textPresets, Settings.textHotKey))
-        textHotKeyPopup.selectItem(withTitle: Settings.textHotKey)
-
-        shotHotKeyPopup.removeAllItems()
-        shotHotKeyPopup.addItems(withTitles: union(HotKeySpec.shotPresets, Settings.shotHotKey))
-        shotHotKeyPopup.selectItem(withTitle: Settings.shotHotKey)
-
         botPopup.removeAllItems()
         let names = bots.map { $0.name }
         botPopup.addItems(withTitles: names.isEmpty ? ["（没找到 bot）"] : names)
@@ -178,27 +141,6 @@ final class SettingsWindowController: NSWindowController {
             botPopup.selectItem(withTitle: bot)
         }
         botPopup.isEnabled = !bots.isEmpty
-    }
-
-    /// 存的组合不在预设里时也要能显示出来，不然下拉会看起来「丢设置」。
-    private func union(_ presets: [String], _ current: String) -> [String] {
-        var out = presets
-        if !current.isEmpty, !out.contains(current) { out.append(current) }
-        return out
-    }
-
-    @objc private func hotKeyChanged() {
-        if let title = textHotKeyPopup.titleOfSelectedItem, HotKeySpec.parse(title) != nil {
-            Settings.textHotKey = title
-        } else {
-            textHotKeyPopup.selectItem(withTitle: Settings.textHotKey)
-        }
-        if let title = shotHotKeyPopup.titleOfSelectedItem, HotKeySpec.parse(title) != nil {
-            Settings.shotHotKey = title
-        } else {
-            shotHotKeyPopup.selectItem(withTitle: Settings.shotHotKey)
-        }
-        onChange?()
     }
 
     @objc private func botChanged() {
@@ -289,8 +231,8 @@ final class PermissionsWindowController: NSWindowController {
         stack.addArrangedSubview(screenRow)
 
         let usage = NSTextField(labelWithString: """
-        辅助功能：读当前选中文字（读不到时退到模拟 ⌘C）。
-        屏幕录制：框选截图（screencapture）。macOS 要求退出并重开 A2Orca 才生效。
+        辅助功能：全局监听双击 ⌥ 并读取当前选中文字（读不到时紧凑回退模拟 ⌘C）。
+        屏幕录制：无选字时双击 ⌥ 自动进入框选截图。macOS 要求退出并重开 A2Orca 才生效。
 
         列表里旧的 A2Orca 条目是上一个包留下的，勾上也不生效：先删掉，再用上面的按钮重新加。
         同一个签名身份的包覆盖安装不需要重新授权；退回 ad-hoc 签名时才会每次都要重勾。

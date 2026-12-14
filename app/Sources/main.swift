@@ -1,6 +1,6 @@
 import AppKit
 
-// A2Orca —— 菜单栏版的「选中即派活 / 框选截图」。
+// A2Orca —— 菜单栏版的「双击 ⌥ 一键通吃：有选字直接发文字，没选字直接框选截图」。
 // v1（Chrome 扩展 + bridge/ + Automator 服务）保持不动；这个 App 只是它的另一个入口。
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ComposePanelDelegate {
@@ -10,18 +10,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
     private var composePanel: ComposePanelController?
     private var overlay: SelectionOverlayController?
     private var lastSuccessAt: Date?
-    private var hotKeyErrors: [String] = []
     private var guide: OnboardingWindowController?
     private var showObserver: NSObjectProtocol?
-    /// 后台读选区与触发编排器（含 SelectionReadGate 超时看门狗，防 reading 状态卡死）。
-    private lazy var textTriggerCoordinator: TextTriggerCoordinator = makeTextTriggerCoordinator()
+    private var optionMonitor: OptionDoubleTapMonitor?
+    /// 后台读选区与「双击 ⌥ 一键通吃」编排器（含 SelectionReadGate 超时看门狗，防 reading 状态卡死）。
+    private lazy var triggerCoordinator: TextTriggerCoordinator = makeTriggerCoordinator()
     /// 正在后台跑 screencapture 期间阻止重入。
     private var capturingScreenshot = false
-    /// nil = 还没查过；false = 确认被挤出屏幕。
+    /// nil = 还没查过；true = 确认被挤出屏幕。
     private var statusItemOffScreen: Bool?
     private let launchShowsGuide: Bool
 
-    private let hotKeyIDs = (text: UInt32(1), shot: UInt32(2))
+    private var pendingSourceApp: NSRunningApplication?
+    private var pendingMouseLocation: CGPoint?
 
     init(launchShowsGuide: Bool) {
         self.launchShowsGuide = launchShowsGuide
@@ -35,10 +36,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         AppMainMenu.install()
         Screenshot.sweepStale()
         setupStatusItem()
-        if !HotKeyCenter.shared.installEventHandler() {
-            NSLog("A2Orca startup: InstallEventHandler failed (status=%d)", HotKeyCenter.shared.lastHandlerInstallStatus)
-        }
-        registerHotKeys()
+        // v2.1.0 改用双击 ⌥ 一键通吃，默认不再注册 ⌥⌘O / ⌥⇧⌘S 复杂 Carbon 热键。
+        HotKeyCenter.shared.unregisterAll()
+        startOptionMonitor()
         observeShowRequests()
 
         if launchShowsGuide {
@@ -47,14 +47,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
             showGuide(reason: .firstRun)
         }
 
-        // 菜单栏满了以后 macOS 会把状态项摆到屏幕外。启动 3 秒后查一次，
-        // 查不到就把引导窗口叫出来并把红色提示点亮，别让主人自己找图标。
+        // 菜单栏满了以后 macOS 会把状态项摆到屏幕外。启动 3 秒后静默探测一次，
+        // 仅记录状态并在主动打开引导窗口时展示红色提示，绝不自动弹窗打扰。
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
             self?.checkStatusItemVisibility()
         }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        optionMonitor?.stop()
+        optionMonitor = nil
         HotKeyCenter.shared.unregisterAll()
         if let showObserver {
             DistributedNotificationCenter.default().removeObserver(showObserver)
@@ -63,8 +65,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
 
     /// 同一个 Bundle ID 只应有一个实例；`open -a` / 二次启动走这里。
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        optionMonitor?.refreshPermissionAndReinstallIfNeeded()
         showGuide(reason: .requested)
         return true
+    }
+
+    private func startOptionMonitor() {
+        let monitor = OptionDoubleTapMonitor(
+            isBlocked: { [weak self] in
+                guard let self else { return true }
+                return self.isBlocked() || self.triggerCoordinator.isReading
+            },
+            onTrigger: { [weak self] in
+                self?.triggerUnified(source: .doubleTapOption)
+            }
+        )
+        monitor.start()
+        optionMonitor = monitor
     }
 
     private func observeShowRequests() {
@@ -73,6 +90,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
             object: nil,
             queue: .main
         ) { [weak self] _ in
+            self?.optionMonitor?.refreshPermissionAndReinstallIfNeeded()
             self?.showGuide(reason: .requested)
         }
     }
@@ -84,7 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
             button.image = StatusIcon.make(size: 16)
             button.imagePosition = .imageOnly
             button.imageScaling = .scaleProportionallyDown
-            button.toolTip = "A2Orca：选中文字或框选截图，一键派活"
+            button.toolTip = "A2Orca：双击 ⌥ 派活（有选字发文字 · 无选字框选截图）"
         }
         let menu = NSMenu()
         menu.delegate = self
@@ -110,22 +128,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
             offScreen == true ? "yes" : "no",
             screenText
         )
-        guard offScreen == true else { return }
-        // 只自动开窗一次。主人已经知道菜单栏满了，之后每次启动都弹窗就是骚扰；
-        // 之后离屏只在引导窗口里显示红色横幅，`--show` / `open -a` 随时能把窗口叫出来。
-        guard !Settings.didWarnOffScreen else {
-            NSLog("A2Orca status item off screen；已经提醒过，不再自动开窗（用 --show 叫）")
-            return
-        }
-        Settings.didWarnOffScreen = true
-        showGuide(reason: .statusItemOffScreen)
     }
 
     private func showGuide(reason: OnboardingReason) {
         if guide == nil {
             let controller = OnboardingWindowController()
             controller.onTryDispatch = { [weak self] in
-                self?.triggerText(source: .manual)
+                self?.triggerUnified(source: .manual)
             }
             controller.onOpenSettings = { [weak self] in
                 self?.openSettings()
@@ -138,12 +147,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
                 if let known = self.statusItemOffScreen { return known }
                 return self.statusItemIsOffScreen() ?? false
             }
-            controller.hotKeyErrorsProvider = { [weak self] in
-                self?.hotKeyErrors ?? []
-            }
             controller.onRefresh = { [weak self] in
-                guard let self, self.statusItemOffScreen == nil else { return }
-                self.statusItemOffScreen = self.statusItemIsOffScreen()
+                guard let self else { return }
+                self.optionMonitor?.refreshPermissionAndReinstallIfNeeded()
+                if self.statusItemOffScreen == nil {
+                    self.statusItemOffScreen = self.statusItemIsOffScreen()
+                }
             }
             guide = controller
         }
@@ -152,40 +161,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
     }
 
     func menuWillOpen(_ menu: NSMenu) {
+        optionMonitor?.refreshPermissionAndReinstallIfNeeded()
         menu.removeAllItems()
 
-        let textItem = NSMenuItem(
-            title: "选中文字派活    \(Settings.textHotKey)",
-            action: #selector(menuTriggerText),
+        let hintItem = NSMenuItem(
+            title: "主操作：双击 ⌥（有选字发文字 / 无选字框选截图）",
+            action: nil,
             keyEquivalent: ""
         )
-        textItem.target = self
-        menu.addItem(textItem)
+        hintItem.isEnabled = false
+        menu.addItem(hintItem)
+
+        menu.addItem(.separator())
 
         let shotItem = NSMenuItem(
-            title: "框选截图派活    \(Settings.shotHotKey)",
+            title: "框选截图",
             action: #selector(menuTriggerShot),
             keyEquivalent: ""
         )
         shotItem.target = self
         menu.addItem(shotItem)
 
-        if !hotKeyErrors.isEmpty {
-            menu.addItem(.separator())
-            for error in hotKeyErrors {
-                let item = NSMenuItem(title: "热键注册失败：\(error)", action: nil, keyEquivalent: "")
-                item.isEnabled = false
-                menu.addItem(item)
-            }
-        }
+        let tryItem = NSMenuItem(
+            title: "试着派活",
+            action: #selector(menuTriggerText),
+            keyEquivalent: ""
+        )
+        tryItem.target = self
+        menu.addItem(tryItem)
 
         menu.addItem(.separator())
+        let guideItem = NSMenuItem(title: "权限与引导…", action: #selector(openGuide), keyEquivalent: "")
+        guideItem.target = self
+        menu.addItem(guideItem)
         let settingsItem = NSMenuItem(title: "设置…", action: #selector(openSettings), keyEquivalent: ",")
         settingsItem.target = self
         menu.addItem(settingsItem)
-        let permissionsItem = NSMenuItem(title: "权限…", action: #selector(openPermissions), keyEquivalent: "")
-        permissionsItem.target = self
-        menu.addItem(permissionsItem)
 
         menu.addItem(.separator())
         let quitItem = NSMenuItem(title: "退出 A2Orca", action: #selector(quit), keyEquivalent: "q")
@@ -193,60 +204,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         menu.addItem(quitItem)
     }
 
-    // MARK: 热键
+    // MARK: 触发调度
 
-    private func registerHotKeys() {
-        hotKeyErrors = []
+    @objc private func menuTriggerText() { triggerUnified(source: .manual) }
+    @objc private func menuTriggerShot() { triggerManualShot() }
+    @objc private func openGuide() { showGuide(reason: .requested) }
 
-        // 两条热键各自解析、各自注册：一条写错不影响另一条；失败的那条把旧注册注销掉，
-        // 别留着一个和界面提示不一致的热键。
-        let entries: [(id: UInt32, label: String, text: String, action: () -> Void)] = [
-            (hotKeyIDs.text, "选中派活", Settings.textHotKey, { [weak self] in self?.triggerText(source: .hotKey) }),
-            (hotKeyIDs.shot, "框选截图", Settings.shotHotKey, { [weak self] in self?.triggerShot() }),
-        ]
-        var summary: [String] = []
-        var registeredSpecs: [HotKeySpec] = []
-        for entry in entries {
-            guard let spec = HotKeySpec.parse(entry.text) else {
-                HotKeyCenter.shared.unregister(id: entry.id)
-                let msg = "\(entry.label)热键 \(entry.text) 解析不出来"
-                NSLog("A2Orca hotkey error: %@", msg)
-                hotKeyErrors.append(msg)
-                continue
-            }
-            if registeredSpecs.contains(spec) {
-                HotKeyCenter.shared.unregister(id: entry.id)
-                let msg = "\(entry.label)热键 \(spec.display) 与另一条热键重复"
-                NSLog("A2Orca hotkey error: %@", msg)
-                hotKeyErrors.append(msg)
-                continue
-            }
-            let result = HotKeyCenter.shared.registerDetailed(id: entry.id, spec: spec, action: entry.action)
-            if result.isRegistered {
-                registeredSpecs.append(spec)
-                summary.append("\(spec.display) \(entry.label)")
-            } else {
-                HotKeyCenter.shared.unregister(id: entry.id)
-                let msg = "\(entry.label)：\(result.reasonText(display: spec.display))"
-                hotKeyErrors.append(msg)
-            }
-        }
-        statusItem?.button?.toolTip = hotKeyErrors.isEmpty
-            ? "A2Orca：" + summary.joined(separator: " · ")
-            : "A2Orca：热键注册失败（见菜单）"
-        if !hotKeyErrors.isEmpty {
-            SystemNotifier.post(
-                title: "A2Orca 热键注册失败",
-                message: hotKeyErrors.joined(separator: "；")
-            )
-        }
-        guide?.refresh()
-    }
-
-    @objc private func menuTriggerText() { triggerText(source: .manual) }
-    @objc private func menuTriggerShot() { triggerShot() }
-
-    /// 一次成功发送后 1.6 秒内不再响应，避免按键重复或连点开出两个面板。
+    /// 一次成功发送后 1.6 秒内不再响应，避免连点或抖动开出两个面板。
     private func isBlocked() -> Bool {
         if let lastSuccessAt, Date().timeIntervalSince(lastSuccessAt) < 1.6 { return true }
         if composePanel?.isVisible == true { return true }
@@ -269,51 +233,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         return app
     }
 
-    private var pendingSourceApp: NSRunningApplication?
-
-    private func makeTextTriggerCoordinator() -> TextTriggerCoordinator {
+    private func makeTriggerCoordinator() -> TextTriggerCoordinator {
         TextTriggerCoordinator(
             isBlocked: { [weak self] in self?.isBlocked() ?? true },
             isAccessibilityTrusted: { Permissions.accessibilityTrusted },
+            isScreenCaptureGranted: { Permissions.screenCaptureGranted },
             promptAccessibility: { Permissions.promptAccessibilityIfNeeded() },
-            hotKeyDisplay: { HotKeySpec.parse(Settings.textHotKey)?.display ?? Settings.textHotKey },
             readSelection: { _, pid, cancellation in
-                SelectionReader.selectedTextViaAccessibility(frontmostPID: pid, cancellation: cancellation)
-                    ?? SelectionReader.selectedTextViaCopy(cancellation: cancellation)
+                SelectionReader.readCurrentSelection(frontmostPID: pid, cancellation: cancellation)
             },
             openPanel: { [weak self] text, notice, shouldRestoreFocus in
                 guard let self else { return }
                 let sourceApp = self.pendingSourceApp
+                let mouseLocation = self.pendingMouseLocation ?? NSEvent.mouseLocation
                 self.pendingSourceApp = nil
+                self.pendingMouseLocation = nil
                 self.presentPanel(
                     sourceApp: sourceApp,
                     text: text,
                     screenshot: nil,
                     notice: notice,
                     restoreApp: shouldRestoreFocus ? self.externalRestoreApp(sourceApp) : nil,
+                    near: mouseLocation,
                     allowBlockingAlerts: false
                 )
             },
+            startScreenshot: { [weak self] notice in
+                guard let self else { return }
+                let sourceApp = self.pendingSourceApp
+                self.pendingSourceApp = nil
+                self.pendingMouseLocation = nil
+                if let notice, !notice.isEmpty {
+                    SystemNotifier.post(title: "A2Orca", message: notice)
+                }
+                // 由双击 ⌥ 无选字自动切入：刚确认无选字，不再重读 AX，零竞态秒开遮罩。
+                self.beginScreenshotCapture(sourceApp: sourceApp, skipAXSelection: true)
+            },
             notify: { [weak self] title, message in
                 self?.pendingSourceApp = nil
+                self?.pendingMouseLocation = nil
                 SystemNotifier.post(title: title, message: message)
             }
         )
     }
 
-    private func triggerText(source: TextTriggerSource) {
-        guard !isBlocked(), !textTriggerCoordinator.isReading else { return }
+    private func triggerUnified(source: TextTriggerSource) {
+        guard !isBlocked(), !triggerCoordinator.isReading else { return }
         let sourceApp = NSWorkspace.shared.frontmostApplication
         pendingSourceApp = sourceApp
-        textTriggerCoordinator.trigger(
+        pendingMouseLocation = NSEvent.mouseLocation
+        triggerCoordinator.trigger(
             source: source,
             isFrontmostSelf: isSelfApplication(sourceApp),
             sourcePID: sourceApp?.processIdentifier
         )
     }
 
-    private func triggerShot() {
-        guard !isBlocked(), !textTriggerCoordinator.isReading else { return }
+    private func triggerManualShot() {
+        guard !isBlocked(), !triggerCoordinator.isReading else { return }
         let sourceApp = NSWorkspace.shared.frontmostApplication
 
         let granted = Permissions.requestScreenCaptureIfNeeded() && Permissions.screenCaptureGranted
@@ -325,17 +302,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
             return
         }
 
-        // 截图模式下选中文字可有可无；放到后台短超时异步读取，避免前台 App 卡顿时拖慢遮罩弹出。
+        // 手动从菜单栏点「框选截图」：前台若是外部 App 则顺带后台短超时读 AX；若前台是本 App 自己则跳过避免误读自身。
+        beginScreenshotCapture(sourceApp: sourceApp, skipAXSelection: isSelfApplication(sourceApp))
+    }
+
+    private func beginScreenshotCapture(sourceApp: NSRunningApplication?, skipAXSelection: Bool) {
+        guard !isBlocked() else { return }
         let shotSelectionBox = LockedSelectionBox()
         let shotSelectionCancel = ReadCancellationToken()
-        let sourcePID = sourceApp?.processIdentifier
-        DispatchQueue.global(qos: .userInitiated).async {
-            let text = SelectionReader.selectedTextViaAccessibility(
-                frontmostPID: sourcePID,
-                cancellation: shotSelectionCancel,
-                axTimeout: 0.2
-            ) ?? ""
-            shotSelectionBox.set(text)
+
+        if !skipAXSelection, let sourcePID = sourceApp?.processIdentifier {
+            DispatchQueue.global(qos: .userInitiated).async {
+                let text = SelectionReader.selectedTextViaAccessibility(
+                    frontmostPID: sourcePID,
+                    cancellation: shotSelectionCancel,
+                    axTimeout: 0.2
+                ) ?? ""
+                shotSelectionBox.set(text)
+            }
         }
 
         let controller = SelectionOverlayController()
@@ -364,6 +348,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
                         screenshot: url,
                         notice: url == nil ? "截图失败：screencapture 没有出图。可以手输内容再发。" : nil,
                         restoreApp: self.externalRestoreApp(sourceApp),
+                        near: NSEvent.mouseLocation,
                         allowBlockingAlerts: false
                     )
                 }
@@ -379,6 +364,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         screenshot: URL?,
         notice: String?,
         restoreApp: NSRunningApplication?,
+        near point: CGPoint = NSEvent.mouseLocation,
         allowBlockingAlerts: Bool = false
     ) {
         if let existing = composePanel {
@@ -417,7 +403,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         let controller = ComposePanelController(context: context)
         controller.delegate = self
         composePanel = controller
-        controller.show(near: NSEvent.mouseLocation)
+        controller.show(near: point)
     }
 
     /// 从菜单栏点进来的场景，前台 App 是我们自己；这时不要把它当来源。
@@ -453,9 +439,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
     @objc func openSettings() {
         let bots = BotCatalog.load()
         if settingsController == nil {
-            settingsController = SettingsWindowController(bots: bots) { [weak self] in
-                self?.registerHotKeys()
-            }
+            settingsController = SettingsWindowController(bots: bots) { }
         } else {
             settingsController?.update(bots: bots)
         }
