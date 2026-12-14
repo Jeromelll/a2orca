@@ -287,6 +287,126 @@ do {
     check("面板 performKeyEquivalent 处理 ⇧⌘Z 并重做", panel.performKeyEquivalent(with: shiftCmdZ) && tv.string == "abc")
 }
 
+// 发送快捷键映射：默认 Enter 与主发送按钮新建会话（newChat=true），⌘Enter 复用入口（newChat=false）
+do {
+    let (controller, _) = makeController()
+    check(
+        "面板默认状态文案包含 Enter 新建会话 与 ⌘Enter 复用入口",
+        controller.testStatusText.contains("Enter 新建会话") && controller.testStatusText.contains("⌘Enter 复用入口"),
+        controller.testStatusText
+    )
+}
+
+do {
+    var captured: SendRequest?
+    let (controller, _) = makeController(text: "测试选中文字") { req, completion in
+        captured = req
+        completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
+    }
+    let tv = controller.testInstructionTextView
+    tv.string = "总结要点"
+    _ = controller.textView(tv, doCommandBy: #selector(NSResponder.insertNewline(_:)))
+    check(
+        "按 Enter 发送：默认 newChat == true 且 from == app:a2orca",
+        captured?.newChat == true && captured?.from == "app:a2orca",
+        "captured=\(String(describing: captured))"
+    )
+}
+
+do {
+    var captured: SendRequest?
+    let (controller, _) = makeController(text: "测试选中文字") { req, completion in
+        captured = req
+        completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
+    }
+    let panel = controller.testPanel
+    let tv = controller.testInstructionTextView
+    tv.string = "续聊到入口"
+    _ = panel.makeFirstResponder(tv)
+    let cmdEnter = makeKeyEvent(
+        windowNumber: panel.windowNumber,
+        characters: "\r",
+        keyCode: UInt16(kVK_Return),
+        modifiers: [.command]
+    )
+    let handled = panel.performKeyEquivalent(with: cmdEnter)
+    check(
+        "按 ⌘Enter 发送：newChat == false（复用入口）且 from == app:a2orca",
+        handled && captured?.newChat == false && captured?.from == "app:a2orca",
+        "handled=\(handled) captured=\(String(describing: captured))"
+    )
+}
+
+do {
+    var captured: SendRequest?
+    let (controller, _) = makeController(text: "IME 保护测 ⌘Enter") { req, completion in
+        captured = req
+        completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
+    }
+    let panel = controller.testPanel
+    let tv = controller.testInstructionTextView
+    _ = panel.makeFirstResponder(tv)
+    tv.setMarkedText("zhong", selectedRange: NSRange(location: 5, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+    let cmdEnter = makeKeyEvent(
+        windowNumber: panel.windowNumber,
+        characters: "\r",
+        keyCode: UInt16(kVK_Return),
+        modifiers: [.command]
+    )
+    let handled = panel.performKeyEquivalent(with: cmdEnter)
+    check("IME 组字态按 ⌘Enter 不误发", !handled && captured == nil)
+}
+
+do {
+    var captured: SendRequest?
+    let (controller, _) = makeController(text: "点击按钮发送") { req, completion in
+        captured = req
+        completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
+    }
+    controller.testSendButton.performClick(nil)
+    check(
+        "点击主发送按钮：newChat == true 且 from == app:a2orca",
+        captured?.newChat == true && captured?.from == "app:a2orca",
+        "captured=\(String(describing: captured))"
+    )
+}
+
+// Bridge.childEnvironment 剔除 ORCA_* 调度身份变量但保留正常配置变量
+do {
+    let polluted: [String: String] = [
+        "HOME": "/Users/test",
+        "PATH": "/usr/bin:/bin",
+        "ORCA_TERMINAL_HANDLE": "structworker_fake",
+        "ORCA_RUN_ID": "run_fake",
+        "ORCA_DISPATCH_ID": "ctx_fake",
+        "ORCA_TASK_ID": "task_fake",
+        "ORCA_SESSION_ID": "sess_fake",
+        "ORCA_AGENT_SESSION_ID": "agent_fake",
+        "ORCA_CALLER_HANDLE": "caller_fake",
+        "ORCA_CLI_COMMAND": "/opt/custom/orca",
+        "ORCA_BIN": "/opt/custom/orca-bin",
+    ]
+    let cleaned = Bridge.childEnvironment(base: polluted)
+    let allStripped = Bridge.strippedOrcaEnvKeys.allSatisfy { cleaned[$0] == nil }
+    check("Bridge.childEnvironment 剔除全部 ORCA_* 会话/调度身份变量", allStripped)
+    check(
+        "Bridge.childEnvironment 保留 ORCA_CLI_COMMAND / ORCA_BIN / HOME / PATH",
+        cleaned["ORCA_CLI_COMMAND"] == "/opt/custom/orca"
+            && cleaned["ORCA_BIN"] == "/opt/custom/orca-bin"
+            && cleaned["HOME"] == "/Users/test"
+            && (cleaned["PATH"] ?? "").contains("/opt/homebrew/bin")
+    )
+
+    let newArgv = Bridge.arguments(for: SendRequest(bot: "主", text: "hi", files: [], instruction: "", sourceApp: "Safari", newChat: true))
+    let reuseArgv = Bridge.arguments(for: SendRequest(bot: "主", text: "hi", files: [], instruction: "", sourceApp: "Safari", newChat: false))
+    check("Bridge.arguments(newChat=true) 含 --from app:a2orca 与 --new-chat",
+          newArgv.contains("--new-chat") && newArgv.contains("--from") && newArgv.contains("app:a2orca"),
+          "\(newArgv)")
+    check("Bridge.arguments(newChat=false) 含 --from app:a2orca 且不含 --new-chat",
+          !reuseArgv.contains("--new-chat") && reuseArgv.contains("--from") && reuseArgv.contains("app:a2orca"),
+          "\(reuseArgv)")
+}
+
 do {
     let (controller, spy) = makeController()
     let popup = controller.testBotPopup

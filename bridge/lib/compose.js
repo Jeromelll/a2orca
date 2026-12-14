@@ -84,7 +84,7 @@ function composeBody(input = {}) {
 function buildSubject(input = {}, prefix) {
   const p = (prefix || input.prefix || "[入口]").trim() || "[入口]";
   const title = normalizeLine(input.title);
-  if (title) return `${p} ${title.slice(0, SUBJECT_TITLE_MAX)}`;
+  if (title) return `${p} ${truncate(title, SUBJECT_TITLE_MAX).text}`;
   const text = normalizeText(input.text);
   if (text) return `${p} 选中内容 ${text.length} 字`;
   const files = fileList(input.files);
@@ -92,9 +92,31 @@ function buildSubject(input = {}, prefix) {
   return `${p} 空内容`;
 }
 
+// 新建独立会话（--new-chat）时的标题：不带误导性的 [入口] 前缀，
+// 优先用用户输入的指令摘要，其次标题，再其次来源 App + 选中内容摘要 / 文件数。
+function buildNewChatSubject(input = {}) {
+  const instruction = normalizeLine(input.instruction);
+  if (instruction) return truncate(instruction, SUBJECT_TITLE_MAX).text;
+  const title = normalizeLine(input.title);
+  if (title) return truncate(title, SUBJECT_TITLE_MAX).text;
+  const sourceApp = normalizeLine(input.sourceApp);
+  const textLine = normalizeLine(input.text);
+  if (textLine) {
+    const raw = sourceApp ? `${sourceApp}：${textLine}` : textLine;
+    return truncate(raw, SUBJECT_TITLE_MAX).text;
+  }
+  const files = fileList(input.files);
+  if (files.length) {
+    const raw = sourceApp ? `${sourceApp}：${files.length} 个文件` : `${files.length} 个文件`;
+    return truncate(raw, SUBJECT_TITLE_MAX).text;
+  }
+  return truncate(sourceApp || "新派活", SUBJECT_TITLE_MAX).text;
+}
+
 module.exports = {
   composeBody,
   buildSubject,
+  buildNewChatSubject,
   truncate,
   normalizeText,
   normalizeLine,

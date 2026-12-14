@@ -101,7 +101,17 @@ if ! "$TARGET/Contents/MacOS/$NAME" --self-check >/dev/null 2>&1; then
 fi
 
 echo "4/4 启动"
-open "$TARGET"
+# 从任何 Orca 终端或 worker 执行安装时，清理调度/会话身份变量再拉起 App，
+# 防止 A2Orca.app 继承 worker 身份导致发出消息显示为 From: STRUCTWORKER_...。
+env \
+  -u ORCA_TERMINAL_HANDLE \
+  -u ORCA_RUN_ID \
+  -u ORCA_DISPATCH_ID \
+  -u ORCA_TASK_ID \
+  -u ORCA_SESSION_ID \
+  -u ORCA_AGENT_SESSION_ID \
+  -u ORCA_CALLER_HANDLE \
+  open "$TARGET"
 
 cat <<'TXT'
 

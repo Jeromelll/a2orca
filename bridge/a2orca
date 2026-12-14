@@ -8,7 +8,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
-const { composeBody, buildSubject } = require("./lib/compose");
+const { composeBody, buildSubject, buildNewChatSubject } = require("./lib/compose");
 const { loadConfig, setTarget, paths } = require("./lib/config");
 const { resolveChat } = require("./lib/entry");
 const { listEntries, byStatus } = require("./lib/outbox");
@@ -18,8 +18,8 @@ const { findOrca, runOrcaJson } = require("./lib/orca");
 const USAGE = [
   "用法：",
   "  a2orca send [--bot <名>] [--instruction <文本>] [--text <文本>|--text-file <路径|->]",
-  "              [--file <路径>]... [--source-app <名>] [--url <url>] [--title <标题>] [--dry-run]",
-  "              [-- 原样正文]",
+  "              [--file <路径>]... [--source-app <名>] [--url <url>] [--title <标题>]",
+  "              [--new-chat] [--from <handle>] [--dry-run] [-- 原样正文]",
   "  a2orca target [<名>]     查看 / 切换目标 bot",
   "  a2orca queue             查看发送队列（outbox）",
   "  a2orca retry             重发所有失败的条目",
@@ -46,12 +46,13 @@ const SEND_FLAGS = {
   "--source-app": "sourceApp",
   "--url": "url",
   "--title": "title",
+  "--from": "from",
 };
 
 // 只有 SEND_FLAGS 里的旗标才当旗标：旗标后面的值不论是否以 -- 开头都照收
 // （--总结、---divider、--notes.txt 都是正常内容）。`--` 之后一律当原样正文。
 function parseSendArgs(argv) {
-  const out = { files: [], dryRun: false };
+  const out = { files: [], dryRun: false, newChat: false };
   const operands = [];
   let raw = false;
   for (let i = 0; i < argv.length; i += 1) {
@@ -66,6 +67,10 @@ function parseSendArgs(argv) {
     }
     if (arg === "--dry-run") {
       out.dryRun = true;
+      continue;
+    }
+    if (arg === "--new-chat") {
+      out.newChat = true;
       continue;
     }
     const key = SEND_FLAGS[arg];
@@ -149,6 +154,8 @@ function cmdSend(argv, env) {
   }
 
   const bot = String(opts.bot || config.targetBot || "主").trim() || "主";
+  const mode = opts.newChat ? "new" : "entry";
+  const from = opts.from || "a2orca";
   const body = composeBody({
     title: opts.title,
     url: opts.url,
@@ -158,18 +165,27 @@ function cmdSend(argv, env) {
     instruction: opts.instruction,
     defaultInstruction: config.defaultInstruction,
   });
-  const subject = buildSubject({ title: opts.title, text, files });
+  const subject =
+    mode === "new"
+      ? buildNewChatSubject({
+          instruction: opts.instruction,
+          title: opts.title,
+          sourceApp: opts.sourceApp,
+          text,
+          files,
+        })
+      : buildSubject({ title: opts.title, text, files });
 
   if (opts.dryRun) {
-    const resolved = resolveChat({ config, bot, mode: "entry" });
-    const argvOut = sendArgv({ bot, chat: resolved.chat, subject, from: resolveFrom({ env }) });
+    const resolved = resolveChat({ config, bot, mode });
+    const argvOut = sendArgv({ bot, chat: resolved.chat, subject, from: resolveFrom({ from, env }) });
     process.stdout.write(
       `${JSON.stringify({ argv: argvOut, body, subject, bot, chatMode: resolved.mode }, null, 2)}\n`
     );
     return 0;
   }
 
-  const result = performSend({ bot, mode: "entry", subject, body, from: "a2orca", env });
+  const result = performSend({ bot, mode, subject, body, from, env });
   if (!result.ok) {
     // 只有 outbox 里真有这一条才说「已入队」；否则用户会以为内容安全落地了。
     const tail = result.queued ? "（已入队，可 a2orca retry）" : "";

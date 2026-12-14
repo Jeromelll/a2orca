@@ -6,6 +6,7 @@ const assert = require("node:assert/strict");
 const {
   composeBody,
   buildSubject,
+  buildNewChatSubject,
   truncate,
   MAX_SELECTION,
   DEFAULT_INSTRUCTION,
@@ -148,4 +149,41 @@ test("truncate：边界不在代理对里时照常切满 12000", () => {
   const cut = truncate("字".repeat(MAX_SELECTION + 5));
   assert.equal(cut.text.length, MAX_SELECTION);
   assert.equal(cut.truncated, true);
+});
+
+test("buildNewChatSubject：新建会话标题不带 [入口]，优先指令摘要再退到标题/来源+正文/文件", () => {
+  const byInstr = buildNewChatSubject({
+    instruction: "  帮我总结这三段\n核心观点  ",
+    title: "网页标题",
+    sourceApp: "Safari",
+    text: "正文内容",
+  });
+  assert.equal(byInstr, "帮我总结这三段 核心观点");
+  assert.equal(byInstr.startsWith("[入口]"), false);
+
+  const byTitle = buildNewChatSubject({
+    instruction: "   ",
+    title: "Q3 财报要点",
+    sourceApp: "Safari",
+    text: "正文内容",
+  });
+  assert.equal(byTitle, "Q3 财报要点");
+
+  const byAppAndText = buildNewChatSubject({
+    sourceApp: "Cursor",
+    text: "  const x = 1;\n  const y = 2; ",
+  });
+  assert.equal(byAppAndText, "Cursor：const x = 1; const y = 2;");
+  assert.equal(byAppAndText.startsWith("[入口]"), false);
+
+  const byTextOnly = buildNewChatSubject({ text: "只有一段选中文字" });
+  assert.equal(byTextOnly, "只有一段选中文字");
+
+  const byFiles = buildNewChatSubject({ sourceApp: "Preview", files: ["/tmp/a.png", "/tmp/b.png"] });
+  assert.equal(byFiles, "Preview：2 个文件");
+
+  const longInstr = "字".repeat(80);
+  const clipped = buildNewChatSubject({ instruction: longInstr });
+  assert.equal(clipped.length, 60);
+  assert.equal(hasLoneSurrogate(buildNewChatSubject({ instruction: "a".repeat(59) + "😀" + "b" })), false);
 });

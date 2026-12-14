@@ -77,6 +77,86 @@ function argValue(argv, flag) {
   return i < 0 ? undefined : argv[i + 1];
 }
 
+test("send --new-chat：每次建新会话、不带 [入口] 前缀、不覆盖 entryChats 也不改名", () => {
+  const t = setup();
+  // 先建一个固定入口会话
+  const first = t.run(["send", "--text", "入口第一条", "--title", "入口标题"], {
+    A2ORCA_STUB_CHAT_ID: "chat-entry-1",
+  });
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(t.config().entryChats["主"], "chat-entry-1");
+
+  // --new-chat + --from app:a2orca 走 dry-run
+  const dry = t.run([
+    "send",
+    "--dry-run",
+    "--new-chat",
+    "--from",
+    "app:a2orca",
+    "--source-app",
+    "Safari",
+    "--text",
+    "一段选中文字",
+    "--instruction",
+    "帮我提炼三条结论",
+  ]);
+  assert.equal(dry.status, 0, dry.stderr);
+  const dryJson = JSON.parse(dry.stdout);
+  assert.equal(dryJson.chatMode, "new");
+  assert.equal(argValue(dryJson.argv, "--chat"), "new");
+  assert.equal(argValue(dryJson.argv, "--from"), "app:a2orca");
+  assert.equal(dryJson.subject, "帮我提炼三条结论");
+  assert.equal(dryJson.subject.startsWith("[入口]"), false);
+
+  // 真实发送 --new-chat：落到 --chat new，不改入口会话记录，也不调用 chat rename
+  const real = t.run(
+    [
+      "send",
+      "--new-chat",
+      "--from",
+      "app:a2orca",
+      "--source-app",
+      "Safari",
+      "--text",
+      "一段选中文字",
+      "--instruction",
+      "帮我提炼三条结论",
+    ],
+    { A2ORCA_STUB_CHAT_ID: "chat-new-99" }
+  );
+  assert.equal(real.status, 0, real.stderr);
+
+  const calls = t.calls();
+  const sends = calls.filter((c) => c[0] === "orchestration" && c[1] === "send");
+  const lastSend = sends[sends.length - 1];
+  assert.equal(argValue(lastSend, "--chat"), "new");
+  assert.equal(argValue(lastSend, "--from"), "app:a2orca");
+  assert.equal(argValue(lastSend, "--subject"), "帮我提炼三条结论");
+  assert.equal(t.config().entryChats["主"], "chat-entry-1");
+  assert.equal(calls.filter((c) => c[0] === "chat" && c[1] === "rename").length, 1);
+});
+
+test("send：复用到入口会话仍保持 [入口] 前缀与 entryChats 复用", () => {
+  const t = setup();
+  t.run(["send", "--text", "初始化入口"], { A2ORCA_STUB_CHAT_ID: "chat-entry-keep" });
+  const dry = t.run([
+    "send",
+    "--dry-run",
+    "--from",
+    "app:a2orca",
+    "--source-app",
+    "Notes",
+    "--text",
+    "续发到入口",
+  ]);
+  assert.equal(dry.status, 0, dry.stderr);
+  const out = JSON.parse(dry.stdout);
+  assert.equal(out.chatMode, "entry");
+  assert.equal(argValue(out.argv, "--chat"), "chat-entry-keep");
+  assert.equal(argValue(out.argv, "--from"), "app:a2orca");
+  assert.ok(out.subject.startsWith("[入口] "));
+});
+
 test("send --dry-run：打印 argv/body/subject，不落盘不发", () => {
   const t = setup();
   const r = t.run(["send", "--dry-run", "--text", "hello", "--title", "标题"]);

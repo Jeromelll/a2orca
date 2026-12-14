@@ -423,15 +423,29 @@ else
   bad "没有生成 $APP_BIN"
 fi
 
-# A1 回归：GUI（launchd）启动的 App 只继承 PATH=/usr/bin:/bin:/usr/sbin:/sbin，
-# 而发送桥的 shebang 是 `#!/usr/bin/env node`。用 env -i 复现那个环境，
-# 拿真的 Bridge.send 跑一次（stub 的 shebang 故意也是 env node）。
+# A1 + 发件人环境隔离回归：GUI（launchd）启动的 App 只继承 PATH=/usr/bin:/bin，
+# 且若由 worker 拉起还可能携带 ORCA_TERMINAL_HANDLE / ORCA_RUN_ID / ORCA_DISPATCH_ID 等变量。
+# 用 env -i 复现该环境，拿真的 Bridge.send 跑新建会话与复用入口两条，验证不再 exit 127、
+# 指令原样到达、带 --from app:a2orca、--new-chat 准确切换且 ORCA_* 身份变量已被清除。
 GUI_HARNESS_SRC="$ROOT/app/tests/gui-env-send/main.swift"
 if [ -f "$GUI_HARNESS_SRC" ]; then
   GUI_STUB="$TMP/gui-stub-send"
   cat > "$GUI_STUB" <<'STUB'
 #!/usr/bin/env node
-process.stdout.write(JSON.stringify(process.argv.slice(2)));
+const keys = [
+  "ORCA_TERMINAL_HANDLE",
+  "ORCA_RUN_ID",
+  "ORCA_DISPATCH_ID",
+  "ORCA_TASK_ID",
+  "ORCA_SESSION_ID",
+  "ORCA_AGENT_SESSION_ID",
+  "ORCA_CALLER_HANDLE",
+  "ORCA_CLI_COMMAND",
+  "A2ORCA_BIN",
+];
+const envOut = {};
+for (const k of keys) envOut[k] = process.env[k] === undefined ? null : process.env[k];
+process.stdout.write(JSON.stringify({ argv: process.argv.slice(2), env: envOut }));
 STUB
   chmod +x "$GUI_STUB"
   GUI_HARNESS="$TMP/gui-env-send"
@@ -445,6 +459,14 @@ STUB
   else
     GUI_INSTRUCTION=$'--总结\n带 "引号" 的指令\n   缩进行'
     run_guarded 90 /usr/bin/env -i HOME="$HOME" PATH="/usr/bin:/bin" \
+      ORCA_TERMINAL_HANDLE="structworker_fake" \
+      ORCA_RUN_ID="run_fake" \
+      ORCA_DISPATCH_ID="ctx_fake" \
+      ORCA_TASK_ID="task_fake" \
+      ORCA_SESSION_ID="sess_fake" \
+      ORCA_AGENT_SESSION_ID="agent_fake" \
+      ORCA_CALLER_HANDLE="caller_fake" \
+      ORCA_CLI_COMMAND="/usr/local/bin/orca" \
       A2ORCA_BIN="$GUI_STUB" "$GUI_HARNESS" "$GUI_INSTRUCTION" \
       </dev/null >"$TMP/gui-env-send.log" 2>&1
     GUI_STATUS=$?
@@ -452,13 +474,23 @@ STUB
       ok "A1 回归：env -i（PATH=/usr/bin:/bin）下发送桥不再是 exit 127"
       expect_contains "A1 回归：含换行/引号/前导 - 的指令原样到达桥" \
         "$(cat "$TMP/gui-env-send.log")" "argv 原样到达"
+      expect_contains "发件人隔离回归：ORCA_* 身份变量已清理且 --from app:a2orca / --new-chat 正确" \
+        "$(cat "$TMP/gui-env-send.log")" "ORCA_* 身份变量已清理且 --from app:a2orca / --new-chat 均通过"
     else
-      bad "A1 回归：GUI 极简环境下发送失败（exit $GUI_STATUS）"
-      tail -10 "$TMP/gui-env-send.log"
+      bad "A1 / 发件人隔离回归失败（exit $GUI_STATUS）"
+      tail -20 "$TMP/gui-env-send.log"
     fi
   fi
 else
   bad "缺 app/tests/gui-env-send/main.swift（A1 回归测试）"
+fi
+
+# 只读校验 app/install.sh 语法与拉起 App 前清理 ORCA_* 身份变量（绝不执行 install.sh）
+if [ -x "$ROOT/app/install.sh" ] && bash -n "$ROOT/app/install.sh" 2>/dev/null; then
+  expect_contains "app/install.sh 启动前 env -u 清理 ORCA_TERMINAL_HANDLE" \
+    "$(cat "$ROOT/app/install.sh")" "-u ORCA_TERMINAL_HANDLE"
+else
+  bad "app/install.sh 缺失或语法错误"
 fi
 
 # 离屏 AppKit / 逻辑回归测试：NSApp.setActivationPolicy(.prohibited)，零可见窗口、零焦点抢占、

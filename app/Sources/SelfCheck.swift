@@ -78,9 +78,18 @@ enum SelfCheck {
             bot: "主", text: "hello", files: [], instruction: "", sourceApp: "Safari"
         ))
         check(
-            "有选中文字、无截图、空指令",
-            simple == ["send", "--bot", "主", "--source-app", "Safari", "--text-file", "-"],
+            "默认新建会话（含 --from app:a2orca 与 --new-chat）",
+            simple == ["send", "--bot", "主", "--source-app", "Safari", "--text-file", "-", "--from", "app:a2orca", "--new-chat"],
             simple.joined(separator: " ")
+        )
+
+        let reuseEntry = Bridge.arguments(for: SendRequest(
+            bot: "主", text: "hello", files: [], instruction: "", sourceApp: "Safari", newChat: false
+        ))
+        check(
+            "复用固定入口会话（不含 --new-chat，保留 --from app:a2orca）",
+            reuseEntry == ["send", "--bot", "主", "--source-app", "Safari", "--text-file", "-", "--from", "app:a2orca"],
+            reuseEntry.joined(separator: " ")
         )
 
         let withShot = Bridge.arguments(for: SendRequest(
@@ -88,7 +97,7 @@ enum SelfCheck {
         ))
         check(
             "有截图、有指令（含空格路径）",
-            withShot == ["send", "--bot", "投研｜周会", "--source-app", "Preview", "--text-file", "-", "--file", "/tmp/a b.png", "--instruction", "看看这个"],
+            withShot == ["send", "--bot", "投研｜周会", "--source-app", "Preview", "--text-file", "-", "--from", "app:a2orca", "--new-chat", "--file", "/tmp/a b.png", "--instruction", "看看这个"],
             withShot.joined(separator: " ")
         )
 
@@ -97,7 +106,7 @@ enum SelfCheck {
         ))
         check(
             "只有截图、指令空白（不传 --instruction，交给桥的默认指令）",
-            emptyText == ["send", "--bot", "主", "--source-app", "", "--text-file", "-", "--file", "/tmp/x.png"],
+            emptyText == ["send", "--bot", "主", "--source-app", "", "--text-file", "-", "--from", "app:a2orca", "--new-chat", "--file", "/tmp/x.png"],
             emptyText.joined(separator: " ")
         )
 
@@ -106,18 +115,25 @@ enum SelfCheck {
         ))
         check(
             "两个附件",
-            twoFiles == ["send", "--bot", "主", "--source-app", "Finder", "--text-file", "-", "--file", "/a.png", "--file", "/b.png", "--instruction", "两图"],
+            twoFiles == ["send", "--bot", "主", "--source-app", "Finder", "--text-file", "-", "--from", "app:a2orca", "--new-chat", "--file", "/a.png", "--file", "/b.png", "--instruction", "两图"],
             twoFiles.joined(separator: " ")
         )
 
         // GUI 启动（Finder / Launchpad / 登录项）只拿到 PATH=/usr/bin:/bin:/usr/sbin:/sbin，
         // 而发送桥的 shebang 是 `#!/usr/bin/env node`：不补 PATH 时每次发送都是 exit 127。
-        // 这里用同样极简的 base 环境重建一遍，再真的把 node 拉起来验一次。
+        // 同时验证 ORCA_* 调度身份变量会被显式清除、不会冒充 worker。
         let home = BotCatalog.homeDirectory().path
         let guiEnv = Bridge.childEnvironment(base: [
             "HOME": home,
             "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+            "ORCA_TERMINAL_HANDLE": "structworker_fake",
+            "ORCA_RUN_ID": "run_fake",
+            "ORCA_DISPATCH_ID": "ctx_fake",
+            "ORCA_CLI_COMMAND": "/usr/local/bin/orca",
         ])
+        let strippedOK = Bridge.strippedOrcaEnvKeys.allSatisfy { guiEnv[$0] == nil }
+            && guiEnv["ORCA_CLI_COMMAND"] == "/usr/local/bin/orca"
+        check("子进程环境剔除 ORCA_* 调度身份变量并保留 ORCA_CLI_COMMAND", strippedOK)
         let guiDirs = (guiEnv["PATH"] ?? "").split(separator: ":").map(String.init)
         let requiredDirs = ["/opt/homebrew/bin", "\(home)/.local/bin", "/usr/local/bin"]
         let pathOK = guiDirs.first == "/opt/homebrew/bin"

@@ -42,11 +42,11 @@ function inOrcaSession(env = process.env) {
   return ORCA_SESSION_ENV.some((key) => String((env && env[key]) || "").trim() !== "");
 }
 
-// a2orca CLI 的默认句柄；Orca 会话里返回空串，sendArgv 就不拼 --from。
+// a2orca CLI / App 的默认句柄；Orca 会话里返回空串，sendArgv 就不拼 --from。
 // 显式传进来的其它句柄（Chrome 的 ext:orca-select）原样保留。
 function resolveFrom({ from, env = process.env } = {}) {
-  const value = from == null ? "a2orca" : String(from);
-  if (value !== "a2orca") return value;
+  const value = from == null ? "a2orca" : String(from).trim() || "a2orca";
+  if (value !== "a2orca" && value !== "app:a2orca") return value;
   return inOrcaSession(env) ? "" : value;
 }
 

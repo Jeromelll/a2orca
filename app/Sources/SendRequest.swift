@@ -7,6 +7,11 @@ struct SendRequest: Equatable {
     var files: [String]
     var instruction: String
     var sourceApp: String
+    /// 默认 true（Enter / 主发送按钮新建独立会话，发完立刻顶到目标 Bot 会话列表顶部）；
+    /// false 表示复用目标 Bot 的固定入口会话（⌘Enter）。
+    var newChat: Bool = true
+    /// 明确的外部发件人句柄，避免在 Orca 内被误归属成拉起 App 的 worker。
+    var from: String = Bridge.defaultFrom
 }
 
 struct SendOutcome {
@@ -35,15 +40,34 @@ struct SendOutcome {
 enum Bridge {
     static func environment() -> [String: String] { ProcessInfo.processInfo.environment }
 
+    /// 发送桥默认发件人句柄（与 CLI 的 `a2orca`、Chrome 扩展的 `ext:orca-select` 区分）。
+    static let defaultFrom = "app:a2orca"
+
+    /// 从子进程环境里剔除的 Orca 会话/调度身份变量：
+    /// 若 App 由 Orca 终端或 worker 拉起，进程会继承这些变量，导致发送消息被 Orca 记成
+    /// `From: STRUCTWORKER_...` 或因冒充调用方而被拒。这里显式清理，同时保留 ORCA_CLI_COMMAND / ORCA_BIN 等配置变量。
+    static let strippedOrcaEnvKeys: Set<String> = [
+        "ORCA_TERMINAL_HANDLE",
+        "ORCA_RUN_ID",
+        "ORCA_DISPATCH_ID",
+        "ORCA_TASK_ID",
+        "ORCA_SESSION_ID",
+        "ORCA_AGENT_SESSION_ID",
+        "ORCA_CALLER_HANDLE",
+    ]
+
     /// GUI 启动（Finder / Launchpad / 登录项）的进程只拿到
     /// `PATH=/usr/bin:/bin:/usr/sbin:/sbin`，而发送桥的 shebang 是 `#!/usr/bin/env node`。
     /// 不补 PATH 时每次发送都是 exit 127（`env: node: No such file or directory`）。
     /// 顺序照 native/host.sh、workflows/gen.mjs 的做法：homebrew → ~/.local/bin → /usr/local/bin。
     static let pathPrefixes = ["/opt/homebrew/bin", "~/.local/bin", "/usr/local/bin"]
 
-    /// 给子进程用的环境：在继承值的基础上把 node 所在目录补到 PATH 前面。
+    /// 给子进程用的环境：剔除 Orca 调度/会话身份变量，并在继承值的基础上把 node 所在目录补到 PATH 前面。
     static func childEnvironment(base: [String: String] = environment()) -> [String: String] {
         var env = base
+        for key in strippedOrcaEnvKeys {
+            env.removeValue(forKey: key)
+        }
         let home = BotCatalog.homeDirectory(env: base).path
         var path: [String] = []
         for prefix in pathPrefixes {
@@ -71,6 +95,14 @@ enum Bridge {
     /// 与 `docs/v2-app.md` 里写的一致：`a2orca send` 的那个 argv。
     static func arguments(for request: SendRequest) -> [String] {
         var argv = ["send", "--bot", request.bot, "--source-app", request.sourceApp, "--text-file", "-"]
+        let fromValue = request.from.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !fromValue.isEmpty {
+            argv.append("--from")
+            argv.append(fromValue)
+        }
+        if request.newChat {
+            argv.append("--new-chat")
+        }
         for file in request.files where !file.isEmpty {
             argv.append("--file")
             argv.append(file)
