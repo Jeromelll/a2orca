@@ -3,7 +3,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { isStaleSessionError, sendArgv } = require("../bridge/lib/send");
+const { isStaleSessionError, sendArgv, resolveFrom } = require("../bridge/lib/send");
 
 test("isStaleSessionError：只有明确的会话失效才算失效", () => {
   const stale = [
@@ -33,8 +33,8 @@ test("isStaleSessionError：只有明确的会话失效才算失效", () => {
   for (const msg of transient) assert.equal(isStaleSessionError(msg), false, msg);
 });
 
-test("sendArgv：入口会话固定 id 与 new 的 argv 形状含 --environment local", () => {
-  assert.deepEqual(sendArgv({ bot: "主", chat: "chat-1", subject: "s", from: "a2orca" }), [
+test("sendArgv：入口会话固定 id 与 new 的 argv 形状含 --environment local 与 --type handoff", () => {
+  assert.deepEqual(sendArgv({ bot: "主", chat: "chat-1", subject: "s", from: "bot:A2ORCA" }), [
     "orchestration",
     "send",
     "--environment",
@@ -50,9 +50,26 @@ test("sendArgv：入口会话固定 id 与 new 的 argv 形状含 --environment 
     "--body-file",
     "-",
     "--from",
-    "a2orca",
+    "bot:A2ORCA",
     "--json",
     "--full",
   ]);
   assert.equal(sendArgv({ bot: "主", chat: null, subject: "s", from: "" }).includes("new"), true);
+});
+
+test("resolveFrom：默认/空/旧别名统一映射为 bot:A2ORCA，Orca 会话内省略，其它显式句柄原样保留", () => {
+  const outsideEnv = {};
+  const orcaAgentEnv = { ORCA_AGENT_SESSION_ID: "sess-1" };
+  const orcaTermEnv = { ORCA_TERMINAL_HANDLE: "term-1" };
+
+  for (const input of [undefined, null, "", "   ", "a2orca", "app:a2orca", "bot:A2ORCA"]) {
+    assert.equal(resolveFrom({ from: input, env: outsideEnv }), "bot:A2ORCA", `outside: ${String(input)}`);
+    assert.equal(resolveFrom({ from: input, env: orcaAgentEnv }), "", `orcaAgent: ${String(input)}`);
+    assert.equal(resolveFrom({ from: input, env: orcaTermEnv }), "", `orcaTerm: ${String(input)}`);
+  }
+
+  // Chrome 扩展及其它显式句柄原样保留，不被改写
+  assert.equal(resolveFrom({ from: "ext:orca-select", env: outsideEnv }), "ext:orca-select");
+  assert.equal(resolveFrom({ from: "ext:orca-select", env: orcaAgentEnv }), "ext:orca-select");
+  assert.equal(resolveFrom({ from: "bot:Custom", env: outsideEnv }), "bot:Custom");
 });

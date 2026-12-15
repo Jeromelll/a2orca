@@ -12,7 +12,7 @@ const { composeBody, buildSubject, buildNewChatSubject } = require("./lib/compos
 const { loadConfig, setTarget, paths } = require("./lib/config");
 const { resolveChat } = require("./lib/entry");
 const { listEntries, byStatus } = require("./lib/outbox");
-const { performSend, resendEntry, sendArgv, resolveFrom } = require("./lib/send");
+const { performSend, resendEntry, sendArgv, resolveFrom, DEFAULT_FROM } = require("./lib/send");
 const { findOrca, runOrcaJson } = require("./lib/orca");
 
 const USAGE = [
@@ -159,7 +159,7 @@ function cmdSend(argv, env) {
 
   const bot = String(opts.bot || config.targetBot || "主").trim() || "主";
   const mode = opts.newChat ? "new" : "entry";
-  const from = opts.from || "a2orca";
+  const from = opts.from || DEFAULT_FROM;
   const body = composeBody({
     title: opts.title,
     url: opts.url,

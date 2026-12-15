@@ -86,8 +86,8 @@ enum SelfCheck {
             bot: "主", text: "hello", files: [], instruction: "", sourceApp: "Safari"
         ))
         check(
-            "默认新建会话（含 --from app:a2orca 与 --new-chat）",
-            simple == ["send", "--bot", "主", "--source-app", "Safari", "--text-file", "-", "--from", "app:a2orca", "--new-chat"],
+            "默认新建会话（含 --from bot:A2ORCA 与 --new-chat）",
+            simple == ["send", "--bot", "主", "--source-app", "Safari", "--text-file", "-", "--from", "bot:A2ORCA", "--new-chat"],
             simple.joined(separator: " ")
         )
 
@@ -95,8 +95,8 @@ enum SelfCheck {
             bot: "主", text: "hello", files: [], instruction: "", sourceApp: "Safari", newChat: false
         ))
         check(
-            "复用固定入口会话（不含 --new-chat，保留 --from app:a2orca）",
-            reuseEntry == ["send", "--bot", "主", "--source-app", "Safari", "--text-file", "-", "--from", "app:a2orca"],
+            "复用固定入口会话（不含 --new-chat，保留 --from bot:A2ORCA）",
+            reuseEntry == ["send", "--bot", "主", "--source-app", "Safari", "--text-file", "-", "--from", "bot:A2ORCA"],
             reuseEntry.joined(separator: " ")
         )
 
@@ -105,7 +105,7 @@ enum SelfCheck {
         ))
         check(
             "有窗口截图、标题与强调选字（含空格路径）",
-            withShot == ["send", "--bot", "投研｜周会", "--source-app", "Preview", "--text-file", "-", "--from", "app:a2orca", "--new-chat", "--title", "财报 PDF", "--image", "/tmp/app shot.png", "--instruction", "看看这个"],
+            withShot == ["send", "--bot", "投研｜周会", "--source-app", "Preview", "--text-file", "-", "--from", "bot:A2ORCA", "--new-chat", "--title", "财报 PDF", "--image", "/tmp/app shot.png", "--instruction", "看看这个"],
             withShot.joined(separator: " ")
         )
 
@@ -114,7 +114,7 @@ enum SelfCheck {
         ))
         check(
             "只有截图、指令空白（传 --image，不传 --instruction 交给桥的默认指令）",
-            emptyText == ["send", "--bot", "主", "--source-app", "", "--text-file", "-", "--from", "app:a2orca", "--new-chat", "--image", "/tmp/x.png"],
+            emptyText == ["send", "--bot", "主", "--source-app", "", "--text-file", "-", "--from", "bot:A2ORCA", "--new-chat", "--image", "/tmp/x.png"],
             emptyText.joined(separator: " ")
         )
 
@@ -123,7 +123,7 @@ enum SelfCheck {
         ))
         check(
             "两个附件",
-            twoFiles == ["send", "--bot", "主", "--source-app", "Finder", "--text-file", "-", "--from", "app:a2orca", "--new-chat", "--file", "/a.png", "--file", "/b.png", "--instruction", "两图"],
+            twoFiles == ["send", "--bot", "主", "--source-app", "Finder", "--text-file", "-", "--from", "bot:A2ORCA", "--new-chat", "--file", "/a.png", "--file", "/b.png", "--instruction", "两图"],
             twoFiles.joined(separator: " ")
         )
         check(

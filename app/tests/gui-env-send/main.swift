@@ -5,7 +5,7 @@ import Foundation
 // 2. 即使父进程带着 worker 的 ORCA_TERMINAL_HANDLE / ORCA_RUN_ID / ORCA_DISPATCH_ID / ORCA_TASK_ID /
 //    ORCA_SESSION_ID / ORCA_AGENT_SESSION_ID / ORCA_CALLER_HANDLE，子进程环境里必须已清除，
 //    同时保留 ORCA_CLI_COMMAND / A2ORCA_BIN / HOME / PATH；
-// 3. 验证默认 newChat=true 带 `--from app:a2orca` 和 `--new-chat`、复用模式 newChat=false 带 `--from app:a2orca` 且不含 `--new-chat`；
+// 3. 验证默认 newChat=true 带 `--from bot:A2ORCA` 和 `--new-chat`、复用模式 newChat=false 带 `--from bot:A2ORCA` 且不含 `--new-chat`；
 // 4. 验证含换行、双引号、前导 `--`、缩进的指令原样到达桥。
 
 let instruction = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : ""
@@ -45,11 +45,11 @@ func verifyCase(label: String, request: SendRequest, expectNewChat: Bool) -> Boo
     }
     if let fromIdx = echoedArgv.firstIndex(of: "--from"),
        fromIdx + 1 < echoedArgv.count,
-       echoedArgv[fromIdx + 1] == "app:a2orca" {
-        print("[\(label)] --from app:a2orca 已到位")
+       echoedArgv[fromIdx + 1] == "bot:A2ORCA" {
+        print("[\(label)] --from bot:A2ORCA 已到位")
     } else {
         ok = false
-        print("失败[\(label)]：缺少 --from app:a2orca")
+        print("失败[\(label)]：缺少 --from bot:A2ORCA")
     }
 
     for (key, value) in echoedEnv where key.hasPrefix("ORCA_") && !Bridge.preservedOrcaEnvKeys.contains(key) {
@@ -99,7 +99,7 @@ let okReuse = verifyCase(
 
 let allOK = okNew && okReuse
 if allOK {
-    print("ORCA_* 身份变量已清理且 --from app:a2orca / --new-chat 均通过")
+    print("ORCA_* 身份变量已清理且 --from bot:A2ORCA / --new-chat 均通过")
 }
 print(allOK ? "PASS" : "FAIL")
 exit(allOK ? 0 : 1)
