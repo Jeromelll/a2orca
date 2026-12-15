@@ -824,9 +824,15 @@ test("send：空输入不发送，stderr 提示并退出 3，不写 outbox", () 
   assert.deepEqual(t.calls(), []);
 });
 
-test("send：失败重试一次，仍失败则 exit 2、标记 failed、弹通知", () => {
+test("send：明确失败（有结构化 error.code）重试一次，仍失败则 exit 2、标记 failed、弹通知", () => {
   const t = setup();
-  const r = t.run(["send", "--text", "x"], { A2ORCA_STUB_FAIL: "agent launch" });
+  const r = t.run(["send", "--text", "x"], {
+    A2ORCA_STUB_FAIL: "agent launch",
+    A2ORCA_STUB_FAIL_JSON: JSON.stringify({
+      ok: false,
+      error: { code: "invalid_argument", message: "stub failure: agent launch" },
+    }),
+  });
   assert.equal(r.status, 2);
   assert.match(r.stderr, /没送出去/);
 
@@ -872,7 +878,10 @@ test("send：入口会话已失效（chat was closed）时 fallback 用 launch �
   t.run(["send", "--text", "first"], { A2ORCA_STUB_CHAT_ID: "chat-dead" });
   const r = t.run(["send", "--text", "second"], {
     A2ORCA_STUB_FAIL: "chat-dead",
-    A2ORCA_STUB_FAIL_MSG: "chat was closed",
+    A2ORCA_STUB_FAIL_JSON: JSON.stringify({
+      ok: false,
+      error: { code: "chat_not_found", message: "chat was closed" },
+    }),
     A2ORCA_STUB_CHAT_ID: "chat-alive",
   });
   assert.equal(r.status, 0, r.stderr);
@@ -902,7 +911,10 @@ test("send：瞬时失败（busy）不抛弃入口会话，重试仍用原 chatI
   t.run(["send", "--text", "first"], { A2ORCA_STUB_CHAT_ID: "chat-fixed" });
   const r = t.run(["send", "--text", "second"], {
     A2ORCA_STUB_FAIL_ONCE: "chat-fixed",
-    A2ORCA_STUB_FAIL_MSG: "temporary runtime busy",
+    A2ORCA_STUB_FAIL_JSON: JSON.stringify({
+      ok: false,
+      error: { code: "runtime_busy", message: "temporary runtime busy" },
+    }),
     A2ORCA_STUB_COUNTER: path.join(t.root, "fail-once.count"),
   });
   assert.equal(r.status, 0, r.stderr);
@@ -1059,6 +1071,177 @@ test("未知子命令 / 缺参数 exit 1 并打印用法", () => {
   const noValue = t.run(["send", "--text"]);
   assert.equal(noValue.status, 1);
   assert.match(noValue.stderr, /--text/);
+});
+
+test("send：launch 结果未知但带 operationId 时用 --retry-launch 原样重放，不再 fresh launch", () => {
+  const t = setup();
+  const r = t.run(["send", "--new-chat", "--text", "x", "--instruction", "任务"], {
+    A2ORCA_STUB_FAIL_ONCE: "agent launch",
+    A2ORCA_STUB_COUNTER: path.join(t.root, "launch-unknown.count"),
+    A2ORCA_STUB_FAIL_JSON: JSON.stringify({
+      ok: false,
+      error: {
+        code: "agent_session_operation_unknown",
+        message: "launch unknown",
+        data: { operationId: "op-1", recoveryCommand: "orca agent launch --retry-launch op-1" },
+      },
+    }),
+    A2ORCA_STUB_CHAT_ID: "chat-replay",
+  });
+  assert.equal(r.status, 0, r.stderr);
+
+  const calls = t.calls();
+  const allLaunches = launches(calls);
+  assert.equal(allLaunches.length, 2);
+  assert.equal(allLaunches[0].includes("--retry-launch"), false);
+  assert.equal(argValue(allLaunches[1], "--retry-launch"), "op-1");
+  assert.equal(allLaunches[1].length, allLaunches[0].length + 2);
+  assert.deepEqual(allLaunches[1].slice(0, allLaunches[0].length), allLaunches[0]);
+  assert.equal(agentSends(calls).length, 0);
+
+  const [entry] = t.outbox();
+  assert.equal(entry.status, "sent");
+  assert.equal(entry.chatId, "chat-replay");
+  assert.equal(entry.attempts, 2);
+});
+
+test("send：agent send 结果未知但带 orchestrationRequestId 时用 --retry-request 原样重放", () => {
+  const t = setup();
+  t.run(["send", "--text", "first"], { A2ORCA_STUB_CHAT_ID: "chat-replay-req" });
+  const r = t.run(["send", "--text", "second"], {
+    A2ORCA_STUB_FAIL_ONCE: "chat-replay-req",
+    A2ORCA_STUB_COUNTER: path.join(t.root, "req-unknown.count"),
+    A2ORCA_STUB_FAIL_JSON: JSON.stringify({
+      ok: false,
+      error: {
+        code: "operation_unknown",
+        message: "send unknown",
+        data: { orchestrationRequestId: "req-1" },
+      },
+    }),
+  });
+  assert.equal(r.status, 0, r.stderr);
+
+  const calls = t.calls();
+  assert.equal(launches(calls).length, 1);
+  const allSends = agentSends(calls);
+  assert.equal(allSends.length, 2);
+  assert.equal(allSends[0].includes("--retry-request"), false);
+  assert.equal(argValue(allSends[1], "--retry-request"), "req-1");
+  assert.equal(argValue(allSends[1], "--id"), "chat-replay-req");
+  assert.equal(allSends[1].length, allSends[0].length + 2);
+  assert.deepEqual(allSends[1].slice(0, allSends[0].length), allSends[0]);
+
+  const sent = t.outbox().filter((e) => e.status === "sent");
+  assert.equal(sent.length, 2);
+  const second = sent.find((e) => e.body.includes("> second"));
+  assert.equal(second.chatId, "chat-replay-req");
+  assert.equal(second.attempts, 2);
+});
+
+test("send：launch 结果未知且无 operationId 时不自动重试，只调用一次并写 outbox failed", () => {
+  const t = setup();
+  const r = t.run(["send", "--text", "x"], {
+    A2ORCA_STUB_FAIL: "agent launch",
+    A2ORCA_STUB_FAIL_JSON: JSON.stringify({
+      ok: false,
+      error: { code: "agent_session_operation_unknown", message: "launch unknown" },
+    }),
+  });
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /结果未知，未自动重试，请先核对会话/);
+  assert.equal(launches(t.calls()).length, 1);
+  assert.equal(t.calls().length, 1);
+
+  const [entry] = t.outbox();
+  assert.equal(entry.status, "failed");
+  assert.equal(entry.attempts, 1);
+  assert.match(entry.error, /结果未知，未自动重试，请先核对会话/);
+});
+
+test("send：agent send 结果未知且无 orchestrationRequestId 时不 fresh 重试也不换会话", () => {
+  const t = setup();
+  t.run(["send", "--text", "first"], { A2ORCA_STUB_CHAT_ID: "chat-unknown-send" });
+  const r = t.run(["send", "--text", "second"], {
+    A2ORCA_STUB_FAIL: "chat-unknown-send",
+    A2ORCA_STUB_FAIL_JSON: JSON.stringify({
+      ok: false,
+      error: { code: "runtime_timeout", message: "runtime timeout" },
+    }),
+  });
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /结果未知，未自动重试，请先核对会话/);
+
+  const calls = t.calls();
+  assert.equal(launches(calls).length, 1);
+  assert.equal(agentSends(calls).length, 1);
+  assert.equal(argValue(agentSends(calls)[0], "--id"), "chat-unknown-send");
+  assert.equal(agentSends(calls)[0].includes("--retry-request"), false);
+
+  const failed = t.outbox().find((e) => e.body.includes("> second"));
+  assert.equal(failed.status, "failed");
+  assert.equal(failed.attempts, 1);
+  assert.match(failed.error, /结果未知，未自动重试，请先核对会话/);
+});
+
+test("send：无 JSON 的失败（stderr）不自动重试，outbox failed 说明结果未知", () => {
+  const t = setup();
+  const r = t.run(["send", "--text", "x"], { A2ORCA_STUB_FAIL: "agent launch" });
+  assert.equal(r.status, 2);
+  assert.equal(launches(t.calls()).length, 1);
+  const [entry] = t.outbox();
+  assert.equal(entry.status, "failed");
+  assert.equal(entry.attempts, 1);
+  assert.match(entry.error, /结果未知，未自动重试，请先核对会话/);
+});
+
+test("send：spawn 超时（orca 跑不起来）只调用一次，outbox failed 且说明结果未知", () => {
+  const t = setup();
+  const { performSend } = require("../bridge/lib/send");
+  const env = { ...t.env, A2ORCA_STUB_SLEEP_MS: "800" };
+  const res = performSend({
+    bot: "主",
+    mode: "new",
+    subject: "超时任务",
+    body: "正文",
+    notify: false,
+    env,
+    timeoutMs: 120,
+  });
+  assert.equal(res.ok, false);
+  assert.equal(res.attempts, 1);
+  assert.match(res.error, /结果未知，未自动重试，请先核对会话/);
+  assert.equal(launches(t.calls()).length, 1);
+  const [entry] = t.outbox();
+  assert.equal(entry.status, "failed");
+  assert.equal(entry.attempts, 1);
+  assert.match(entry.error, /结果未知，未自动重试，请先核对会话/);
+});
+
+test("send：--surface chat 回退 terminal 时 nonRetryable，只 launch 一次且 outbox failed", () => {
+  const t = setup();
+  const r = t.run(["send", "--new-chat", "--text", "x"], {
+    A2ORCA_STUB_LAUNCH_KIND: "terminal",
+    A2ORCA_STUB_WORKTREE_ID: "wt-term-1",
+  });
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /未记为已派活/);
+
+  const calls = t.calls();
+  assert.equal(launches(calls).length, 1);
+  assert.equal(agentSends(calls).length, 0);
+  assert.equal(renames(calls).length, 0);
+  assert.equal(legacyOrchestrationCalls(calls).length, 0);
+
+  const [entry] = t.outbox();
+  assert.equal(entry.status, "failed");
+  assert.equal(entry.attempts, 1);
+  assert.match(entry.error, /outcome\.kind=terminal/);
+  assert.match(entry.error, /worktreeId=wt-term-1/);
+  assert.match(entry.error, /handle=pane-1/);
+  assert.match(entry.error, /未记为已派活/);
+  assert.match(entry.error, /请在 Orca 里确认是否开了终端会话/);
+  assert.deepEqual(t.config().entryChats, {});
 });
 
 // 并发用例必须真的并行起来：用 spawn（异步）而不是 spawnSync。

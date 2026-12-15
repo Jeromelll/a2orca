@@ -12,6 +12,7 @@ const { findOrca, runOrca, runOrcaJson } = require("./orca");
 const { notifyFailure } = require("./notify");
 
 const RETRY_DELAY_MS = 1500;
+const AGENT_CALL_TIMEOUT_MS = 30000;
 const RENAME_TIMEOUT_MS = 15000;
 const ENTRY_LOCK_WAIT_MS = 150000;
 const ENTRY_LOCK_STALE_MS = 300000;
@@ -99,53 +100,221 @@ function extractLaunchSessionId(json) {
   return id == null ? null : String(id).trim() || null;
 }
 
-function launchOnce({ bin, bot, agent, home, prompt, env, timeoutMs }) {
-  const argv = agentLaunchArgv({ bot, agent, home, prompt });
-  const run = runOrcaJson(bin, argv, { timeoutMs, env });
-  if (!run.ok) return { ok: false, error: run.error || "没送出去", argv };
+function normalizeErrorCode(code) {
+  return String(code == null ? "" : code).trim().toLowerCase();
+}
+
+function callTimeoutMs(timeoutMs) {
+  const n = Number(timeoutMs);
+  if (!Number.isFinite(n) || n <= 0) return AGENT_CALL_TIMEOUT_MS;
+  return Math.min(n, AGENT_CALL_TIMEOUT_MS);
+}
+
+function structuredError(json) {
+  const err = json && json.error;
+  if (!err) return { code: "", message: "", data: null };
+  if (typeof err === "string") return { code: "", message: err, data: null };
+  if (typeof err === "object") {
+    const data = err.data && typeof err.data === "object" ? err.data : null;
+    return {
+      code: normalizeErrorCode(err.code),
+      message: String(err.message == null ? "" : err.message),
+      data,
+    };
+  }
+  return { code: "", message: String(err), data: null };
+}
+
+function extractRetryLaunchId(data) {
+  const id = data && (data.operationId || data.operation_id);
+  return id == null ? "" : String(id).trim();
+}
+
+function extractRetryRequestId(data) {
+  const id = data && (data.orchestrationRequestId || data.orchestration_request_id);
+  return id == null ? "" : String(id).trim();
+}
+
+const UNKNOWN_RESULT_CODES = new Set([
+  "agent_session_operation_unknown",
+  "operation_unknown",
+  "runtime_timeout",
+  "runtime_unavailable",
+]);
+
+function isUnknownResultCode(code) {
+  const c = normalizeErrorCode(code);
+  if (!c) return true;
+  if (UNKNOWN_RESULT_CODES.has(c)) return true;
+  return c.includes("operation_unknown") || c.includes("runtime_timeout") || c.includes("runtime_unavailable");
+}
+
+// 失败分三类：
+// - replay：结果未知但 CLI 给了可原样重放的 id（launch 的 operationId / send 的 orchestrationRequestId）
+// - unknown：结果未知且拿不到 id（含 spawn 超时、无 JSON、无结构化 code）——绝不自动 fresh 重试
+// - explicit：有明确结构化失败码（invalid_argument / chat_not_found / runtime_busy 等）
+function classifyFailure(run, mode) {
+  const json = run && run.json ? run.json : null;
+  const info = structuredError(json);
+  const code = info.code;
+  const error = (run && run.error) || info.message || "没送出去";
+  const retryId = mode === "launch" ? extractRetryLaunchId(info.data) : extractRetryRequestId(info.data);
+  if (retryId) return { kind: "replay", retryId, code, error, json };
+  if (!json || !code || isUnknownResultCode(code)) return { kind: "unknown", code, error, json };
+  return { kind: "explicit", code, error, json };
+}
+
+function unknownResultError(error) {
+  const base = compactError(error) || "没送出去";
+  if (base.includes("结果未知，未自动重试，请先核对会话")) return base;
+  return compactError(`结果未知，未自动重试，请先核对会话：${base}`);
+}
+
+function launchOutcomeError(outcome, result) {
+  const kind = String(outcome.kind).trim();
+  const worktreeId = outcome.worktreeId || (result && result.worktreeId) || "未知";
+  const handle = outcome.handle || outcome.terminalId || outcome.paneId || outcome.targetHandle || "";
+  const detail = [`outcome.kind=${kind}`, `worktreeId=${worktreeId}`];
+  if (handle) detail.push(`handle=${handle}`);
+  return `该 bot/agent 无法以 chat 模式启动（${detail.join("，")}），未记为已派活；请在 Orca 里确认是否开了终端会话`;
+}
+
+function launchOnce({ bin, bot, agent, home, prompt, env, timeoutMs, retryLaunchId }) {
+  const baseArgv = agentLaunchArgv({ bot, agent, home, prompt });
+  const argv = retryLaunchId ? [...baseArgv, "--retry-launch", String(retryLaunchId)] : baseArgv;
+  const run = runOrcaJson(bin, argv, { timeoutMs: callTimeoutMs(timeoutMs), env });
+  if (!run.ok) {
+    const failure = classifyFailure(run, "launch");
+    if (failure.kind === "replay") {
+      return {
+        ok: false,
+        argv,
+        failureKind: "replay",
+        retryLaunchId: failure.retryId,
+        code: failure.code,
+        error: failure.error,
+        json: failure.json,
+      };
+    }
+    return {
+      ok: false,
+      argv,
+      failureKind: failure.kind,
+      code: failure.code,
+      error: failure.error,
+      json: failure.json,
+    };
+  }
   const json = run.json || {};
   const result = json.result || {};
   const outcome = result.outcome || {};
+  const kindRaw = outcome.kind;
+  const kind = kindRaw == null ? "" : String(kindRaw).trim();
+  // --surface chat 若回退成 terminal（kind 存在且不是 structured），不能当成功，也不能重试再开一个终端。
+  if (kind && kind !== "structured") {
+    return {
+      ok: false,
+      nonRetryable: true,
+      failureKind: "nonRetryable",
+      error: launchOutcomeError(outcome, result),
+      argv,
+      json,
+      outcome,
+    };
+  }
   const sessionId = extractLaunchSessionId(json);
   if (!sessionId) {
-    return { ok: false, error: "orca agent launch 没有返回 result.outcome.sessionId", argv };
+    return {
+      ok: false,
+      nonRetryable: true,
+      failureKind: "unknown",
+      error: "orca agent launch 没有返回 result.outcome.sessionId",
+      argv,
+      json,
+    };
   }
+  const receipt = result.receipt || outcome.receipt || {};
   return {
     ok: true,
     argv,
     launched: true,
     chatUsed: null,
     sessionId,
-    messageId: result.messageId || outcome.messageId || null,
+    messageId: result.messageId || outcome.messageId || receipt.requestId || null,
   };
 }
 
-function sendOnce({ bin, chatId, prompt, env, timeoutMs }) {
-  const argv = agentSendArgv({ chatId, prompt });
-  const run = runOrcaJson(bin, argv, { timeoutMs, env });
-  if (!run.ok) return { ok: false, error: run.error || "没送出去", argv, chatUsed: chatId };
+function sendOnce({ bin, chatId, prompt, env, timeoutMs, retryRequestId }) {
+  const baseArgv = agentSendArgv({ chatId, prompt });
+  const argv = retryRequestId ? [...baseArgv, "--retry-request", String(retryRequestId)] : baseArgv;
+  const run = runOrcaJson(bin, argv, { timeoutMs: callTimeoutMs(timeoutMs), env });
+  if (!run.ok) {
+    const failure = classifyFailure(run, "send");
+    const stale =
+      failure.kind === "explicit"
+        ? failure.code
+          ? isStaleSessionError({ code: failure.code, message: failure.error })
+          : isStaleSessionError(failure.error)
+        : false;
+    const base = {
+      ok: false,
+      argv,
+      chatUsed: chatId,
+      failureKind: failure.kind,
+      code: failure.code,
+      error: failure.error,
+      json: failure.json,
+    };
+    if (failure.kind === "replay") base.retryRequestId = failure.retryId;
+    if (failure.kind === "explicit") base.stale = stale;
+    return base;
+  }
   const result = (run.json && run.json.result) || {};
   if (result.status && result.status !== "accepted") {
     return {
       ok: false,
-      error: `orca agent send 返回状态：${result.status}`,
       argv,
       chatUsed: chatId,
+      failureKind: "unknown",
+      error: `orca agent send 返回状态：${result.status}`,
+      json: run.json,
     };
   }
+  const receipt = result.receipt || {};
   return {
     ok: true,
     argv,
     launched: false,
     chatUsed: chatId,
     sessionId: chatId,
-    messageId: result.messageId || (result.message && result.message.id) || null,
+    messageId:
+      result.messageId || (result.message && result.message.id) || receipt.requestId || null,
   };
 }
 
 // 只有明确的「会话不存在 / 已失效 / 已关闭」才值得抛弃已建立的会话。
-// 超时、runtime busy、HTTP 抖动这类瞬时错误必须继续用原会话，否则每次抖动都会
-// 把 [入口] <bot> 分裂出一个新会话。
+// 优先看结构化 error.code，避免泛化字符串把瞬时错误误判成会话失效。
+const STALE_ERROR_CODES = new Set([
+  "chat_not_found",
+  "session_not_found",
+  "agent_session_not_found",
+  "chat_closed",
+  "session_closed",
+  "chat_ended",
+  "session_ended",
+  "chat_expired",
+  "session_expired",
+]);
+
+function isStaleCode(code) {
+  const c = normalizeErrorCode(code);
+  if (!c) return false;
+  if (STALE_ERROR_CODES.has(c)) return true;
+  return /(?:chat|session)[_-]?(?:not[_-]?found|closed|ended|expired|invalid|missing|not[_-]?live)/.test(
+    c
+  );
+}
+
 const STALE_SESSION_PATTERNS = [
   /\b(?:session|chat)\b[^\n]{0,40}?\b(?:not\s*found|not\s*exist|does\s+not\s+exist|no\s+longer|expired|revoked|invalid|unknown|closed|ended|deleted|archived|gone|not\s+live)\b/i,
   /\b(?:invalid|unknown|missing|closed|ended|dead)\s+(?:session|chat)\b/i,
@@ -153,27 +322,50 @@ const STALE_SESSION_PATTERNS = [
   /(?:session|chat)[_\s-]*(?:not[_\s-]*found|invalid|unknown|expired|closed|ended)/i,
   /no\s+such\s+(?:session|chat)/i,
   /\b(?:chat|session|conversation)\s+(?:was|is|has\s+been)\s+(?:closed|ended|deleted|archived)\b/i,
-  /\bhas\s+ended\b/i,
-  /\bnot\s+live\b/i,
+  /\b(?:chat|session|conversation)\b[^\n]{0,40}?\bhas\s+ended\b/i,
+  /\b(?:chat|session|conversation)\b[^\n]{0,40}?\bnot\s+live\b/i,
   /(?:会话|聊天)[^\n，。]{0,12}(?:不存在|无效|已失效|失效|找不到|已删除|已关闭|已结束|已过期|已归档)/,
   /(?:不存在|无效|已关闭|已结束)的会话/,
 ];
 
-function isStaleSessionError(error) {
-  const text = String(error == null ? "" : error);
-  if (!text) return false;
+function isStaleText(text) {
   return STALE_SESSION_PATTERNS.some((re) => re.test(text));
 }
 
-// 失败重试一次；入口/复用会话确认失效时第二次改用 launch 建新会话，
-// 瞬时错误则第二次继续用原会话。
+function isStaleSessionError(error) {
+  if (error && typeof error === "object") {
+    const code = normalizeErrorCode(error.code);
+    if (code) return isStaleCode(code);
+    return isStaleText(String(error.message || error.error || ""));
+  }
+  const text = String(error == null ? "" : error);
+  if (!text) return false;
+  if (!/\s/.test(text) && isStaleCode(text)) return true;
+  return isStaleText(text);
+}
+
+function finalFailure(run, attempts, fallbackError) {
+  const base = run.error || fallbackError || "没送出去";
+  const unknownish = run.failureKind === "unknown" || run.failureKind === "replay";
+  return {
+    ok: false,
+    error: unknownish ? unknownResultError(base) : compactError(base) || "没送出去",
+    attempts,
+    failureKind: run.failureKind || "unknown",
+  };
+}
+
+// 失败重试一次：结果未知且有 replay id 时原样带 --retry-launch / --retry-request 重放；
+// 结果未知但无 id 绝不 fresh 重试；明确失败才允许一次普通重试或 stale fallback。
 function attemptDelivery(opts) {
   const { bin, bot, chat, subject, body, env, timeoutMs } = opts;
   const prompt = buildPrompt({ subject, body });
 
-  const launch = () => {
+  const launch = (retryLaunchId) => {
     const info = resolveBot({ bot, env });
-    if (!info.ok) return { ok: false, error: info.error, nonRetryable: true };
+    if (!info.ok) {
+      return { ok: false, error: info.error, nonRetryable: true, failureKind: "nonRetryable" };
+    }
     return launchOnce({
       bin,
       bot,
@@ -182,6 +374,7 @@ function attemptDelivery(opts) {
       prompt,
       env,
       timeoutMs,
+      retryLaunchId,
     });
   };
 
@@ -189,22 +382,50 @@ function attemptDelivery(opts) {
     let attempts = 1;
     let run = sendOnce({ bin, chatId: chat, prompt, env, timeoutMs });
     if (run.ok) return { ...run, attempts };
-    const firstError = run.error;
-    const staleEntry = isStaleSessionError(firstError);
+    if (run.failureKind === "replay" && run.retryRequestId) {
+      sleepSync(RETRY_DELAY_MS);
+      attempts += 1;
+      const retried = sendOnce({
+        bin,
+        chatId: chat,
+        prompt,
+        env,
+        timeoutMs,
+        retryRequestId: run.retryRequestId,
+      });
+      if (retried.ok) return { ...retried, attempts };
+      return finalFailure(retried, attempts, run.error);
+    }
+    if (run.failureKind === "unknown" || run.failureKind === "nonRetryable" || run.nonRetryable) {
+      return finalFailure(run, attempts);
+    }
+    const staleEntry = run.stale === true;
     sleepSync(RETRY_DELAY_MS);
     attempts += 1;
-    run = staleEntry ? launch() : sendOnce({ bin, chatId: chat, prompt, env, timeoutMs });
+    run = staleEntry ? launch(null) : sendOnce({ bin, chatId: chat, prompt, env, timeoutMs });
     if (run.ok) return { ...run, attempts };
-    return { ok: false, error: run.error || firstError, attempts };
+    return finalFailure(run, attempts);
   }
 
-  const first = launch();
+  const first = launch(null);
   if (first.ok) return { ...first, attempts: 1 };
-  if (first.nonRetryable) return { ...first, attempts: 1 };
+  if (first.failureKind === "replay" && first.retryLaunchId) {
+    sleepSync(RETRY_DELAY_MS);
+    const retried = launch(first.retryLaunchId);
+    if (retried.ok) return { ...retried, attempts: 2 };
+    return finalFailure(retried, 2, first.error);
+  }
+  if (
+    first.failureKind === "unknown" ||
+    first.failureKind === "nonRetryable" ||
+    first.nonRetryable
+  ) {
+    return finalFailure(first, 1);
+  }
   sleepSync(RETRY_DELAY_MS);
-  const second = launch();
+  const second = launch(null);
   if (second.ok) return { ...second, attempts: 2 };
-  return { ok: false, error: second.error || first.error, attempts: 2 };
+  return finalFailure(second, 2, first.error);
 }
 
 function renameChat({ bin, sessionId, name, env }) {
@@ -452,4 +673,5 @@ module.exports = {
   PROMPT_HEADER,
   NEW_CHAT_TITLE_MAX,
   RETRY_DELAY_MS,
+  AGENT_CALL_TIMEOUT_MS,
 };

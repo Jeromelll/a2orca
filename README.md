@@ -74,6 +74,8 @@ a2orca ping                    # orca 命令与运行时是否可达
 - 解析 bot 主目录：扫描 `$HOME/.orca/bots/<目录>/bot.json`，按 `name` 匹配目标 bot，取目录路径（`--worktree path:<bot 主目录>`）和 `agent`。真实环境里「主」是 `~/.orca/bots/bot`、agent `pi`。
 - 新会话：`orca agent launch --environment local --agent <agent> --worktree path:<bot 主目录> --surface chat --prompt <完整文本> --json`，从返回的 `result.outcome.sessionId` 取新会话 id；成功后 `orca chat rename` 成 `<from>: <subject>`（最多 80 字，`from` 归一化为 `app:a2orca`，Chrome 扩展保留 `ext:orca-select`）。不改 `entryChats`。
 - 入口会话：每个 bot 一个固定会话，标题 `[入口] <bot>`。第一次发送用 `agent launch` 建一次并记住 `outcome.sessionId`，之后用 `orca agent send --environment local --id <chatId> --text <完整文本> --json` 复用。`agent send` 报会话失效/已关闭时改用 `agent launch` 重建并把新 id 覆盖回配置；瞬时错误只重试一次、不换会话。
+- 结果未知（`operation_unknown` / `runtime_timeout` / spawn 超时 / 无 JSON）：launch 带 `error.data.operationId` 时第二次用同一命令加 `--retry-launch <id>` 重放；send 带 `error.data.orchestrationRequestId` 时加 `--retry-request <id>` 重放。拿不到 id 不自动 fresh 重试，直接写 outbox failed 并提示「结果未知，未自动重试，请先核对会话」，核对后由 `a2orca retry` 手动重发；明确失败（如 `invalid_argument`、`chat_not_found`）才允许一次普通重试或失效入口 fallback。
+- `orca agent launch` 返回的 `outcome.kind` 存在且不是 `structured`（例如回退成 `terminal`）时直接判失败、不重试，outbox 记 failed 并带上 kind / worktreeId / handle 线索。单次 `orca agent launch/send` 超时上限 30 秒（低于 App 侧 45 秒，避免 App 先杀掉桥留下 pending）。
 - `--from` 只用于会话标题与 outbox 记录，不再作为 `--from` 传给 orca。outbox 里仍保存 composeBody 原正文；发出去的 prompt 在正文前加一行单向派活头：
 
 ```

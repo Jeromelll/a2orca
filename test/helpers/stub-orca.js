@@ -13,6 +13,12 @@ if (log) fs.appendFileSync(log, JSON.stringify(args) + "\\n");
 const joined = args.join(" ");
 const failMsg = process.env.A2ORCA_STUB_FAIL_MSG || null;
 function failNow(reason) {
+  const failJson = process.env.A2ORCA_STUB_FAIL_JSON || "";
+  if (failJson) {
+    const text = String(failJson).trim();
+    process.stdout.write((text.endsWith("\\n") ? text : text + "\\n"));
+    process.exit(1);
+  }
   process.stderr.write((failMsg || reason) + "\\n");
   process.exit(1);
 }
@@ -39,24 +45,45 @@ if (failOnce && joined.includes(failOnce)) {
 function out(o) {
   process.stdout.write(JSON.stringify(o) + "\\n");
 }
+const sleepMs = Number(process.env.A2ORCA_STUB_SLEEP_MS || 0);
+if (sleepMs > 0) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, sleepMs);
+}
 if (args[0] === "agent" && args[1] === "launch") {
   const sessionId = process.env.A2ORCA_STUB_CHAT_ID || "chat-new-1";
-  out({
-    ok: true,
-    result: {
-      outcome: {
-        sessionId,
-        worktreeId: "wt-" + sessionId,
-        kind: "chat",
+  const kind = process.env.A2ORCA_STUB_LAUNCH_KIND || "structured";
+  if (kind === "structured") {
+    out({
+      ok: true,
+      result: {
+        outcome: {
+          sessionId,
+          worktreeId: "wt-" + sessionId,
+          kind,
+        },
       },
-    },
-  });
+    });
+  } else {
+    out({
+      ok: true,
+      result: {
+        outcome: {
+          kind,
+          worktreeId: process.env.A2ORCA_STUB_WORKTREE_ID || "wt-term-1",
+          terminalId: "term-1",
+          handle: "pane-1",
+        },
+      },
+    });
+  }
 } else if (args[0] === "agent" && args[1] === "send") {
+  const receiptId = process.env.A2ORCA_STUB_RECEIPT_ID;
   out({
     ok: true,
     result: {
       status: "accepted",
       messageId: "msg-" + (process.env.A2ORCA_STUB_MSG_ID || "1"),
+      ...(receiptId ? { receipt: { requestId: receiptId } } : {}),
     },
   });
 } else if (args[0] === "chat" && args[1] === "rename") {

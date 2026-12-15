@@ -27,13 +27,24 @@ test("isStaleSessionError：只有明确的会话失效/关闭才算失效", () 
     "无效的会话",
     "chat was closed",
     "session has ended",
-    "has ended",
     "session is not live",
-    "not live",
     "会话已关闭",
     "会话已结束",
+    { code: "chat_not_found" },
+    { code: "session_not_found" },
+    { code: "agent_session_not_found" },
+    { code: "chat_closed", message: "whatever" },
+    { code: "CHAT_NOT_FOUND" },
   ];
-  for (const msg of stale) assert.equal(isStaleSessionError(msg), true, msg);
+  for (const msg of stale) assert.equal(isStaleSessionError(msg), true, JSON.stringify(msg));
+
+  // 结构化 code 优先：明确非 stale 的 code 即使 message 里有泛化字眼也不判 stale。
+  assert.equal(isStaleSessionError({ code: "invalid_argument", message: "chat was closed" }), false);
+  assert.equal(isStaleSessionError({ code: "bot_not_found", message: "session not found" }), false);
+  // 泛匹配收窄：单独的 has ended / not live 不再误判。
+  assert.equal(isStaleSessionError("has ended"), false);
+  assert.equal(isStaleSessionError("not live"), false);
+  assert.equal(isStaleSessionError("runtime not live"), false);
 
   // 瞬时错误不能触发降级：否则每次抖动都会把入口会话分裂出一个新的。
   const transient = [
@@ -43,6 +54,7 @@ test("isStaleSessionError：只有明确的会话失效/关闭才算失效", () 
     "orca 没有返回可解析的 JSON",
     "找不到 orca 命令：先在终端确认 `orca status` 能用",
     "bot 不存在",
+    "runtime not live",
     "",
   ];
   for (const msg of transient) assert.equal(isStaleSessionError(msg), false, msg);

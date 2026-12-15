@@ -118,7 +118,7 @@ if (process.env.A2ORCA_ARGV_LOG) {
 function out(o) { process.stdout.write(JSON.stringify(o) + "\n"); }
 if (args[0] === "agent" && args[1] === "launch") {
   const sessionId = process.env.A2ORCA_STUB_CHAT_ID || "chat-new";
-  out({ ok: true, result: { outcome: { sessionId, worktreeId: "wt-" + sessionId, kind: "chat" } } });
+  out({ ok: true, result: { outcome: { sessionId, worktreeId: "wt-" + sessionId, kind: "structured" } } });
 } else if (args[0] === "agent" && args[1] === "send") {
   out({ ok: true, result: { status: "accepted", messageId: "msg-verify-" + (process.env.A2ORCA_STUB_CHAT_ID || "chat-new") } });
 } else if (args[0] === "chat" && args[1] === "rename") {
