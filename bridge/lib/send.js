@@ -4,7 +4,9 @@ const crypto = require("node:crypto");
 const path = require("node:path");
 
 const { loadConfig, updateConfig, acquireDirLock, paths } = require("./config");
-const { resolveChat, parseSessionId, withEntry, entryName } = require("./entry");
+const { resolveChat, withEntry, entryName } = require("./entry");
+const { resolveBot } = require("./bots");
+const { truncate } = require("./compose");
 const outbox = require("./outbox");
 const { findOrca, runOrca, runOrcaJson } = require("./orca");
 const { notifyFailure } = require("./notify");
@@ -13,6 +15,8 @@ const RETRY_DELAY_MS = 1500;
 const RENAME_TIMEOUT_MS = 15000;
 const ENTRY_LOCK_WAIT_MS = 150000;
 const ENTRY_LOCK_STALE_MS = 300000;
+const NEW_CHAT_TITLE_MAX = 80;
+const PROMPT_HEADER = "[来自 A2Orca（单向派活，无需回信）]";
 
 const SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
 function sleepSync(ms) {
@@ -26,87 +30,133 @@ function compactError(error) {
     .slice(0, 400);
 }
 
-// 2026-12-13 真机验证，别再把下面三条当「未验证」：
-// - 不带 --from 时 send 成功，result.message.to_handle = orca_session_id:<id>；
-// - 带 --chat <该 id> 再发一次，to_handle 仍是同一个 id —— 固定入口会话确实生效；
-// - chat rename --session <id> --name '[入口] <bot>' --json 成功（applied: true）。
-// `[入口] 主` 已是 15753a71-0a93-4a4a-b6ed-195d93124a04，真机测试别再新建入口会话。
-//
-// Orca 自己的终端/agent 会话里，CLI 会把 --from 当成冒充别的调用方并 exit 2：
-//   "This command runs as agent session <id>, so --from a2orca would act as a different caller."
-// 环境里有下面任一变量就说明我们在这种会话里，省掉 --from，让 CLI 用当前会话身份。
-// Chrome 原生宿主与 Automator 服务没有这些变量（它们的 from 是 ext:orca-select），行为不变。
-const ORCA_SESSION_ENV = ["ORCA_AGENT_SESSION_ID", "ORCA_TERMINAL_HANDLE"];
-
-function inOrcaSession(env = process.env) {
-  return ORCA_SESSION_ENV.some((key) => String((env && env[key]) || "").trim() !== "");
-}
-
 const DEFAULT_FROM = "app:a2orca";
 const A2ORCA_DEFAULT_HANDLES = new Set(["a2orca", DEFAULT_FROM]);
-// orca_session_id:<id> 是聊天身份，Orca 只认它自己环境变量里发出来的会话身份，
-// 用 --from 指名会被直接拒绝（"... is a chat, and a chat is identified only by the
-// Orca session ID its own environment sends, never by naming it"）。旧 outbox 条目里
-// 存过这种 from，原样透传会让这条失败记录永远重发不成功，所以也按默认句柄归一化。
+// orca_session_id:<id> 是聊天身份，不是发件人句柄；旧 outbox 条目可能存过。
 const INVALID_FROM_HANDLE = /^orca_session_id:/i;
 
 // a2orca CLI / App 的默认句柄统一为 app:a2orca（含旧别名 a2orca 与空值）；
-// Orca 会话里返回空串，sendArgv 就不拼 --from。
 // 显式传进来的其它句柄（Chrome 的 ext:orca-select 等）原样保留。
-function resolveFrom({ from, env = process.env } = {}) {
+// 现在只用于会话标题与 outbox 记录，不再拼进 orca 命令行参数。
+function resolveFrom({ from } = {}) {
   const raw = from == null ? "" : String(from).trim();
-  const value = !raw || INVALID_FROM_HANDLE.test(raw) ? DEFAULT_FROM : raw;
-  if (!A2ORCA_DEFAULT_HANDLES.has(value)) return value;
-  return inOrcaSession(env) ? "" : DEFAULT_FROM;
+  if (!raw || INVALID_FROM_HANDLE.test(raw) || A2ORCA_DEFAULT_HANDLES.has(raw)) return DEFAULT_FROM;
+  return raw;
 }
 
-function sendArgv({ bot, chat, subject, from }) {
-  const argv = [
-    "orchestration",
+// 新通道：直接调 orca agent launch/send，在目标 bot 的主目录里开普通结构化聊天会话。
+// 不再走 orchestration send --to bot:...，因为服务端会自动注入回信通道指令，
+// Bot 一调用就报 terminal_not_found。
+function agentLaunchArgv({ bot, agent, home, prompt }) {
+  return [
+    "agent",
+    "launch",
+    "--environment",
+    "local",
+    "--agent",
+    String(agent),
+    "--worktree",
+    `path:${home}`,
+    "--surface",
+    "chat",
+    "--prompt",
+    String(prompt),
+    "--json",
+  ];
+}
+
+function agentSendArgv({ chatId, prompt }) {
+  return [
+    "agent",
     "send",
     "--environment",
     "local",
-    "--to",
-    `bot:${bot}`,
-    "--chat",
-    chat || "new",
-    "--type",
-    "handoff",
-    "--subject",
-    subject,
-    "--body-file",
-    "-",
+    "--id",
+    String(chatId),
+    "--text",
+    String(prompt),
+    "--json",
   ];
-  if (from) argv.push("--from", from);
-  argv.push("--json", "--full");
-  return argv;
 }
 
-function sendOnce({ bin, bot, chat, subject, body, from, env, timeoutMs }) {
-  const argv = sendArgv({ bot, chat, subject, from });
-  const run = runOrcaJson(bin, argv, { input: body, timeoutMs, env });
-  if (!run.ok) return { ok: false, error: run.error || "没送出去", argv, chatUsed: chat || null };
-  const message = run.json && run.json.result && run.json.result.message;
+// 发出去的完整消息：正文前加单向派活头，明确无回信通道。不得出现 Reply:/botRequest 等指令。
+function buildPrompt({ subject, body }) {
+  const subjectText = String(subject == null ? "" : subject).trim() || "未命名";
+  const bodyText = String(body == null ? "" : body);
+  return [PROMPT_HEADER, `Subject: ${subjectText}`, "", bodyText].join("\n");
+}
+
+function newChatTitle({ from, subject }) {
+  const prefix = String(from || DEFAULT_FROM).trim() || DEFAULT_FROM;
+  const subjectText = String(subject == null ? "" : subject).trim() || "未命名";
+  return truncate(`${prefix}: ${subjectText}`, NEW_CHAT_TITLE_MAX).text;
+}
+
+function extractLaunchSessionId(json) {
+  const result = (json && json.result) || {};
+  const outcome = (result && result.outcome) || {};
+  const id = outcome.sessionId || result.sessionId || (json && json.sessionId);
+  return id == null ? null : String(id).trim() || null;
+}
+
+function launchOnce({ bin, bot, agent, home, prompt, env, timeoutMs }) {
+  const argv = agentLaunchArgv({ bot, agent, home, prompt });
+  const run = runOrcaJson(bin, argv, { timeoutMs, env });
+  if (!run.ok) return { ok: false, error: run.error || "没送出去", argv };
+  const json = run.json || {};
+  const result = json.result || {};
+  const outcome = result.outcome || {};
+  const sessionId = extractLaunchSessionId(json);
+  if (!sessionId) {
+    return { ok: false, error: "orca agent launch 没有返回 result.outcome.sessionId", argv };
+  }
   return {
     ok: true,
     argv,
-    messageId: (message && message.id) || null,
-    sessionId: parseSessionId(message && message.to_handle),
-    chatUsed: chat || null,
+    launched: true,
+    chatUsed: null,
+    sessionId,
+    messageId: result.messageId || outcome.messageId || null,
   };
 }
 
-// 只有明确的「会话不存在 / 无效」才值得抛弃已建立的入口会话。
+function sendOnce({ bin, chatId, prompt, env, timeoutMs }) {
+  const argv = agentSendArgv({ chatId, prompt });
+  const run = runOrcaJson(bin, argv, { timeoutMs, env });
+  if (!run.ok) return { ok: false, error: run.error || "没送出去", argv, chatUsed: chatId };
+  const result = (run.json && run.json.result) || {};
+  if (result.status && result.status !== "accepted") {
+    return {
+      ok: false,
+      error: `orca agent send 返回状态：${result.status}`,
+      argv,
+      chatUsed: chatId,
+    };
+  }
+  return {
+    ok: true,
+    argv,
+    launched: false,
+    chatUsed: chatId,
+    sessionId: chatId,
+    messageId: result.messageId || (result.message && result.message.id) || null,
+  };
+}
+
+// 只有明确的「会话不存在 / 已失效 / 已关闭」才值得抛弃已建立的会话。
 // 超时、runtime busy、HTTP 抖动这类瞬时错误必须继续用原会话，否则每次抖动都会
 // 把 [入口] <bot> 分裂出一个新会话。
 const STALE_SESSION_PATTERNS = [
-  /\b(?:session|chat)\b[^\n]{0,40}?\b(?:not\s*found|not\s*exist|does\s+not\s+exist|no\s+longer|expired|revoked|invalid|unknown)\b/i,
-  /\b(?:invalid|unknown|missing)\s+(?:session|chat)\b/i,
+  /\b(?:session|chat)\b[^\n]{0,40}?\b(?:not\s*found|not\s*exist|does\s+not\s+exist|no\s+longer|expired|revoked|invalid|unknown|closed|ended|deleted|archived|gone|not\s+live)\b/i,
+  /\b(?:invalid|unknown|missing|closed|ended|dead)\s+(?:session|chat)\b/i,
   /\bnot\s+a\s+valid\s+(?:session|chat)\b/i,
-  /(?:session|chat)[_\s-]*(?:not[_\s-]*found|invalid|unknown|expired)/i,
+  /(?:session|chat)[_\s-]*(?:not[_\s-]*found|invalid|unknown|expired|closed|ended)/i,
   /no\s+such\s+(?:session|chat)/i,
-  /会话[^\n，。]{0,12}(?:不存在|无效|已失效|失效|找不到|已删除)/,
-  /(?:不存在|无效)的会话/,
+  /\b(?:chat|session|conversation)\s+(?:was|is|has\s+been)\s+(?:closed|ended|deleted|archived)\b/i,
+  /\bhas\s+ended\b/i,
+  /\bnot\s+live\b/i,
+  /(?:会话|聊天)[^\n，。]{0,12}(?:不存在|无效|已失效|失效|找不到|已删除|已关闭|已结束|已过期|已归档)/,
+  /(?:不存在|无效|已关闭|已结束)的会话/,
 ];
 
 function isStaleSessionError(error) {
@@ -115,33 +165,68 @@ function isStaleSessionError(error) {
   return STALE_SESSION_PATTERNS.some((re) => re.test(text));
 }
 
-// 失败重试一次；入口会话确认失效时第二次改开新会话，并把新 id 覆盖回配置。
+// 失败重试一次；入口/复用会话确认失效时第二次改用 launch 建新会话，
+// 瞬时错误则第二次继续用原会话。
 function attemptDelivery(opts) {
-  let attempts = 1;
-  let run = sendOnce({ ...opts, chat: opts.chat });
-  if (run.ok) return { ...run, attempts };
-  const firstError = run.error;
+  const { bin, bot, chat, subject, body, env, timeoutMs } = opts;
+  const prompt = buildPrompt({ subject, body });
 
+  const launch = () => {
+    const info = resolveBot({ bot, env });
+    if (!info.ok) return { ok: false, error: info.error, nonRetryable: true };
+    return launchOnce({
+      bin,
+      bot,
+      agent: info.agent,
+      home: info.home,
+      prompt,
+      env,
+      timeoutMs,
+    });
+  };
+
+  if (chat) {
+    let attempts = 1;
+    let run = sendOnce({ bin, chatId: chat, prompt, env, timeoutMs });
+    if (run.ok) return { ...run, attempts };
+    const firstError = run.error;
+    const staleEntry = isStaleSessionError(firstError);
+    sleepSync(RETRY_DELAY_MS);
+    attempts += 1;
+    run = staleEntry ? launch() : sendOnce({ bin, chatId: chat, prompt, env, timeoutMs });
+    if (run.ok) return { ...run, attempts };
+    return { ok: false, error: run.error || firstError, attempts };
+  }
+
+  const first = launch();
+  if (first.ok) return { ...first, attempts: 1 };
+  if (first.nonRetryable) return { ...first, attempts: 1 };
   sleepSync(RETRY_DELAY_MS);
-  attempts += 1;
-  const staleEntry = Boolean(opts.chat) && isStaleSessionError(firstError);
-  run = sendOnce({ ...opts, chat: staleEntry ? null : opts.chat });
-  if (run.ok) return { ...run, attempts };
-  return { ok: false, error: run.error || firstError, attempts };
+  const second = launch();
+  if (second.ok) return { ...second, attempts: 2 };
+  return { ok: false, error: second.error || first.error, attempts: 2 };
 }
 
-function rememberEntry({ bin, bot, sessionId, env }) {
-  // 整段读-改-写持锁：并发给不同 bot 建入口会话时不会互相覆盖 entryChats。
-  updateConfig((cfg) => withEntry(cfg, bot, sessionId), { env });
+function renameChat({ bin, sessionId, name, env }) {
   const rename = runOrca(
     bin,
-    ["chat", "rename", "--environment", "local", "--session", sessionId, "--name", entryName(bot), "--json"],
+    ["chat", "rename", "--environment", "local", "--session", sessionId, "--name", name, "--json"],
     {
       timeoutMs: RENAME_TIMEOUT_MS,
       env,
     }
   );
   return { ok: !rename.error && rename.status === 0, error: compactError(rename.stderr) };
+}
+
+function rememberEntry({ bin, bot, sessionId, env }) {
+  // 整段读-改-写持锁：并发给不同 bot 建入口会话时不会互相覆盖 entryChats。
+  updateConfig((cfg) => withEntry(cfg, bot, sessionId), { env });
+  return renameChat({ bin, sessionId, name: entryName(bot), env });
+}
+
+function renameNewChat({ bin, sessionId, from, subject, env }) {
+  return renameChat({ bin, sessionId, name: newChatTitle({ from, subject }), env });
 }
 
 function deliveryContext(opts = {}) {
@@ -170,6 +255,24 @@ function lockEntrySession({ ctx, bot, mode }) {
   } catch {
     return null;
   }
+}
+
+function finalizeDelivery({ ctx, bot, mode, subject, run, resolved }) {
+  let chatId = run.chatUsed || run.sessionId || resolved.chat || null;
+  if (run.launched && run.sessionId) {
+    // 改名/存配置失败不能把已发出去的消息抹成失败：outbox 仍记 sent。
+    try {
+      if (mode === "entry") {
+        rememberEntry({ bin: ctx.bin, bot, sessionId: run.sessionId, env: ctx.env });
+      } else {
+        renameNewChat({ bin: ctx.bin, sessionId: run.sessionId, from: ctx.from, subject, env: ctx.env });
+      }
+    } catch {
+      /* 下次发送会再处理 */
+    }
+    chatId = run.sessionId;
+  }
+  return chatId;
 }
 
 function deliver({ ctx, bot, mode, subject, body, resolved, notify }) {
@@ -215,21 +318,12 @@ function deliver({ ctx, bot, mode, subject, body, resolved, notify }) {
     return { ok: false, queued: true, error, outboxId: entry.id, attempts: run.attempts };
   }
 
-  // chatId 记实际投递用的会话：复用的入口会话优先，其次才是返回的 to_handle。
-  let chatId = run.chatUsed || run.sessionId || resolved.chat || null;
-  if (!run.chatUsed && run.sessionId && mode === "entry") {
-    // 改名/存配置失败不能把已发出去的消息抹成失败：outbox 仍记 sent。
-    try {
-      rememberEntry({ bin: ctx.bin, bot, sessionId: run.sessionId, env: ctx.env });
-    } catch {
-      /* 下次发送会再建一个入口会话 */
-    }
-    chatId = run.sessionId;
-  }
+  // chatId 记实际投递用的会话：复用的会话优先，其次才是新 launch 的 sessionId。
+  const chatId = finalizeDelivery({ ctx, bot, mode, subject, run, resolved });
 
   outbox.updateEntry(ctx.paths.outbox, entry.id, {
     status: "sent",
-    messageId: run.messageId,
+    messageId: run.messageId || null,
     chatId,
     attempts: run.attempts,
   });
@@ -237,7 +331,7 @@ function deliver({ ctx, bot, mode, subject, body, resolved, notify }) {
   return {
     ok: true,
     queued: false,
-    messageId: run.messageId,
+    messageId: run.messageId || null,
     chatId,
     outboxId: entry.id,
     attempts: run.attempts,
@@ -282,6 +376,7 @@ function resendEntry(entry, opts = {}) {
   const bot = entry.bot || config.targetBot || "主";
   const intent = entry.chatMode === "new" ? "new" : "entry";
   if (!ctx.bin) return { ok: false, error: "找不到 orca 命令", outboxId: entry.id };
+  const from = resolveFrom({ from: entry.from || DEFAULT_FROM, env: ctx.env });
 
   // entry 模式用配置里最新的 entryChats[bot]；
   // new 模式若 outbox 已有非空 chatId 则优先复用它，避免重发时重复建出多余的空会话。
@@ -307,8 +402,8 @@ function resendEntry(entry, opts = {}) {
       chatMode: intent,
       subject: entry.subject,
       body: entry.body,
-      // 旧条目里的 from 可能是 a2orca / app:a2orca 或空值；重发时统一归一化为 app:a2orca 并按当前环境决定要不要带。
-      from: resolveFrom({ from: entry.from || DEFAULT_FROM, env: ctx.env }),
+      // 旧条目里的 from 可能是 a2orca / app:a2orca 或空值；重发时统一归一化。
+      from,
       env: ctx.env,
       timeoutMs: ctx.timeoutMs,
     });
@@ -328,32 +423,33 @@ function resendEntry(entry, opts = {}) {
     return { ok: false, error, outboxId: entry.id };
   }
 
-  let chatId = run.chatUsed || run.sessionId || resolved.chat || entry.chatId || null;
-  if (!run.chatUsed && run.sessionId && intent === "entry") {
-    try {
-      rememberEntry({ bin: ctx.bin, bot, sessionId: run.sessionId, env: ctx.env });
-    } catch {
-      /* 同上 */
-    }
-    chatId = run.sessionId;
-  }
+  const deliveryCtx = { ...ctx, from };
+  const chatId =
+    finalizeDelivery({ ctx: deliveryCtx, bot, mode: intent, subject: entry.subject, run, resolved }) ||
+    entry.chatId ||
+    null;
   outbox.updateEntry(ctx.paths.outbox, entry.id, {
     status: "sent",
-    messageId: run.messageId,
+    messageId: run.messageId || null,
     chatId,
     attempts: Number(entry.attempts || 0) + run.attempts,
   });
-  return { ok: true, messageId: run.messageId, chatId, outboxId: entry.id };
+  return { ok: true, messageId: run.messageId || null, chatId, outboxId: entry.id };
 }
 
 module.exports = {
   performSend,
   resendEntry,
-  sendArgv,
+  agentLaunchArgv,
+  agentSendArgv,
+  buildPrompt,
+  newChatTitle,
   attemptDelivery,
   resolveFrom,
-  DEFAULT_FROM,
-  inOrcaSession,
+  extractLaunchSessionId,
   isStaleSessionError,
+  DEFAULT_FROM,
+  PROMPT_HEADER,
+  NEW_CHAT_TITLE_MAX,
   RETRY_DELAY_MS,
 };

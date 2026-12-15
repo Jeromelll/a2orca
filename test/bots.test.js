@@ -6,8 +6,8 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
-const { writeStubOrca } = require("./helpers/stub-orca");
-const { getBotNames, refreshCache } = require("../bridge/lib/bots");
+const { writeStubOrca, writeFakeBot } = require("./helpers/stub-orca");
+const { getBotNames, refreshCache, resolveBot } = require("../bridge/lib/bots");
 
 function tmp() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "a2orca-bots-"));
@@ -181,4 +181,32 @@ test("bots：orca bot list 超时会被 SIGKILL，不挂住调用方", () => {
   assert.equal(fs.existsSync(t.cachePath), false);
   const pid = Number(fs.readFileSync(pidFile, "utf8"));
   assert.throws(() => process.kill(pid, 0), (e) => e.code === "ESRCH", "子进程应已退出");
+});
+
+test("resolveBot：按 env.HOME 扫描 ~/.orca/bots/<dir>/bot.json，按 name 匹配主目录与 agent", () => {
+  const t = tmp();
+  const mainDir = writeFakeBot(t.root, { name: "主", dir: "bot", agent: "pi" });
+  const otherDir = writeFakeBot(t.root, { name: "Eggbot", dir: "egg", agent: "claude" });
+  fs.mkdirSync(path.join(t.root, ".orca", "bots", "broken"), { recursive: true });
+  fs.writeFileSync(path.join(t.root, ".orca", "bots", "broken", "bot.json"), "{not json");
+  const okMain = resolveBot({ bot: "主", env: { HOME: t.root } });
+  assert.equal(okMain.ok, true);
+  assert.equal(okMain.home, mainDir);
+  assert.equal(okMain.agent, "pi");
+  const okOther = resolveBot({ bot: "Eggbot", env: { HOME: t.root } });
+  assert.equal(okOther.ok, true);
+  assert.equal(okOther.home, otherDir);
+  assert.equal(okOther.agent, "claude");
+});
+
+test("resolveBot：bot 不存在或目录缺失时给出清晰报错", () => {
+  const t = tmp();
+  writeFakeBot(t.root, { name: "主", dir: "bot", agent: "pi" });
+  const missing = resolveBot({ bot: "不存在", env: { HOME: t.root } });
+  assert.equal(missing.ok, false);
+  assert.match(missing.error, /找不到 bot：不存在/);
+
+  const noDir = resolveBot({ bot: "主", env: { HOME: path.join(t.root, "nohome") } });
+  assert.equal(noDir.ok, false);
+  assert.match(noDir.error, /找不到 bot：主/);
 });

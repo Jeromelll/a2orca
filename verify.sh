@@ -105,7 +105,7 @@ expect_contains "提问脚本用 --source-app 传调用方" "$ASK_CMD" "--source
 expect_absent "提问脚本不申请新权限" 'tccutil|System Events|screencapture|requestAccess|AXIsProcessTrusted' "$TMP/ask-command.txt"
 expect_contains "送文件脚本逐个 --file" "$(extract "$SEND/Contents/document.wflow" actions.0.action.ActionParameters.COMMAND_STRING)" '--file "$f"'
 
-step "3/5 假 orca 下：dry-run 与真实发送都落到固定入口会话"
+step "3/5 假 orca 下：dry-run 与真实发送走 agent launch/send 新通道"
 BIN_DIR="$TMP/bin"
 mkdir -p "$BIN_DIR"
 cat >"$BIN_DIR/orca" <<'STUB'
@@ -116,11 +116,15 @@ if (process.env.A2ORCA_ARGV_LOG) {
   fs.appendFileSync(process.env.A2ORCA_ARGV_LOG, JSON.stringify(args) + "\n");
 }
 function out(o) { process.stdout.write(JSON.stringify(o) + "\n"); }
-if (args[0] === "orchestration" && args[1] === "send") {
-  try { fs.readFileSync(0); } catch (e) {}
-  out({ ok: true, result: { message: { id: "msg-verify-1", to_handle: "orca_session_id:" + (process.env.A2ORCA_STUB_CHAT_ID || "chat-new") } } });
+if (args[0] === "agent" && args[1] === "launch") {
+  const sessionId = process.env.A2ORCA_STUB_CHAT_ID || "chat-new";
+  out({ ok: true, result: { outcome: { sessionId, worktreeId: "wt-" + sessionId, kind: "chat" } } });
+} else if (args[0] === "agent" && args[1] === "send") {
+  out({ ok: true, result: { status: "accepted", messageId: "msg-verify-" + (process.env.A2ORCA_STUB_CHAT_ID || "chat-new") } });
 } else if (args[0] === "chat" && args[1] === "rename") {
-  out({ ok: true, result: {} });
+  out({ ok: true, result: { applied: true } });
+} else if (args[0] === "orchestration" && args[1] === "send") {
+  out({ ok: false, error: "legacy orchestration send 不应再被调用" });
 } else if (args[0] === "status") {
   out({ ok: true, result: { runtime: { reachable: true } } });
 } else if (args[0] === "bot" && args[1] === "list") {
@@ -145,8 +149,13 @@ const path = require("node:path");
 const cli = process.argv[2];
 const home = process.argv[3];
 const binDir = process.argv[4];
+const userHome = path.join(home, "userhome");
+const botDir = path.join(userHome, ".orca", "bots", "bot");
+fs.mkdirSync(botDir, { recursive: true });
+fs.writeFileSync(path.join(botDir, "bot.json"), JSON.stringify({ id: "bot", name: "主", agent: "pi" }));
 const env = {
   ...process.env,
+  HOME: userHome,
   A2ORCA_HOME: home,
   ORCA_CLI_COMMAND: path.join(binDir, "orca"),
   A2ORCA_ARGV_LOG: path.join(home, "argv.log"),
@@ -154,7 +163,7 @@ const env = {
   A2ORCA_STUB_CHAT_ID: "chat-fixed-verify",
   PATH: `${binDir}:${process.env.PATH || ""}`,
 };
-// 测试进程可能就跑在 Orca 会话里；探针默认按「普通终端」跑，两种 --from 环境单独验。
+// 测试进程可能就跑在 Orca 会话里；探针默认按「普通终端」跑，--from 归一化在普通/Orca 会话两种环境里各自验。
 delete env.ORCA_AGENT_SESSION_ID;
 delete env.ORCA_TERMINAL_HANDLE;
 
@@ -193,17 +202,36 @@ function outboxEntries() {
 const dry = run("send", "--dry-run", "--text", "verify 选中", "--title", "verify 标题");
 check("dry-run 退出码 0", () => assert.equal(dry.status, 0, dry.stderr));
 const dryJson = JSON.parse(dry.stdout);
-check("dry-run 首次用 --chat new", () => assert.equal(argValue(dryJson.argv, "--chat"), "new"));
-check("dry-run 目标是 bot:主", () => assert.equal(argValue(dryJson.argv, "--to"), "bot:主"));
+check("dry-run 首次用 agent launch", () => {
+  assert.equal(dryJson.argv[0], "agent");
+  assert.equal(dryJson.argv[1], "launch");
+  assert.equal(argValue(dryJson.argv, "--environment"), "local");
+  assert.equal(argValue(dryJson.argv, "--agent"), "pi");
+  assert.equal(argValue(dryJson.argv, "--worktree"), "path:" + botDir);
+  assert.equal(argValue(dryJson.argv, "--surface"), "chat");
+  assert.equal(dryJson.argv.includes("--from"), false);
+  assert.equal(dryJson.argv.includes("--to"), false);
+});
 check("dry-run subject 带入口前缀", () => assert.equal(dryJson.subject, "[入口] verify 标题"));
 check("dry-run 正文引用选中内容", () => assert.ok(dryJson.body.includes("> verify 选中")));
-check("dry-run 不落盘", () => assert.equal(outboxEntries().length, 0));
-check("dry-run 保持 --type handoff", () => assert.equal(argValue(dryJson.argv, "--type"), "handoff"));
-check("dry-run 普通终端带 --from app:a2orca", () => assert.equal(argValue(dryJson.argv, "--from"), "app:a2orca"));
+check("dry-run prompt 带单向派活头与完整正文，无回信指令", () => {
+  const prompt = argValue(dryJson.argv, "--prompt");
+  assert.ok(prompt.startsWith("[来自 A2Orca（单向派活，无需回信）]\nSubject: [入口] verify 标题\n\n"));
+  assert.ok(prompt.includes("> verify 选中"));
+  assert.equal(prompt.includes("orchestration reply"), false);
+  assert.equal(prompt.includes("botRequest"), false);
+  assert.equal(prompt.includes("Reply:"), false);
+});
+check("dry-run 不落盘", () => {
+  assert.equal(outboxEntries().length, 0);
+  assert.equal(fs.existsSync(path.join(home, "config.json")), false);
+});
 const dryLegacyCli = run("send", "--dry-run", "--from", "a2orca", "--text", "verify legacy");
-check("dry-run 旧句柄 --from a2orca 自动归一化为 --from app:a2orca", () => {
+check("dry-run 旧句柄 a2orca 归一化为 app:a2orca 且不拼进 argv", () => {
   assert.equal(dryLegacyCli.status, 0, dryLegacyCli.stderr);
-  assert.equal(argValue(JSON.parse(dryLegacyCli.stdout).argv, "--from"), "app:a2orca");
+  const out = JSON.parse(dryLegacyCli.stdout);
+  assert.equal(out.from, "app:a2orca");
+  assert.equal(out.argv.includes("--from"), false);
 });
 
 const drySession = runWith(
@@ -213,9 +241,12 @@ const drySession = runWith(
   "--text",
   "verify 选中"
 );
-check("dry-run Orca 会话里不带 --from", () => {
+check("dry-run Orca 会话里仍用新通道且不带 --from", () => {
   assert.equal(drySession.status, 0, drySession.stderr);
-  assert.equal(JSON.parse(drySession.stdout).argv.includes("--from"), false);
+  const out = JSON.parse(drySession.stdout);
+  assert.equal(out.from, "app:a2orca");
+  assert.equal(out.argv.includes("--from"), false);
+  assert.equal(out.argv[0], "agent");
 });
 
 const real = run("send", "--text", "verify 选中", "--title", "verify 标题");
@@ -230,7 +261,12 @@ const cfg = JSON.parse(fs.readFileSync(path.join(home, "config.json"), "utf8"));
 check("配置记住入口会话", () => assert.equal(cfg.entryChats && cfg.entryChats["主"], "chat-fixed-verify"));
 
 const dry2 = run("send", "--dry-run", "--text", "第二条");
-check("第二次 dry-run 用固定 id 而不是 new", () => assert.equal(argValue(JSON.parse(dry2.stdout).argv, "--chat"), "chat-fixed-verify"));
+check("第二次 dry-run 用 agent send 的固定 id", () => {
+  const argv2 = JSON.parse(dry2.stdout).argv;
+  assert.equal(argv2[0], "agent");
+  assert.equal(argv2[1], "send");
+  assert.equal(argValue(argv2, "--id"), "chat-fixed-verify");
+});
 
 const real2 = run("send", "--text", "verify 第二条");
 check("第二次真实 send 退出码 0", () => assert.equal(real2.status, 0, real2.stderr));
@@ -238,11 +274,23 @@ const entries2 = outboxEntries();
 check("两次发送都标 sent", () => assert.deepEqual(entries2.map((e) => e.status), ["sent", "sent"]));
 
 const calls = fs.readFileSync(path.join(home, "argv.log"), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
-const sends = calls.filter((c) => c[0] === "orchestration" && c[1] === "send");
-check("dry-run 不调 orca：只有两次真实投递", () => assert.equal(sends.length, 2));
-check("首次投递建会话（--chat new）", () => assert.equal(argValue(sends[0], "--chat"), "new"));
-check("第二次投递落固定入口会话，不是 new", () => assert.equal(argValue(sends[1], "--chat"), "chat-fixed-verify"));
-check("除建会话那次外不再出现 new", () => assert.ok(sends.slice(1).every((c) => argValue(c, "--chat") !== "new")));
+const legacyCalls = calls.filter((c) => c[0] === "orchestration");
+const launchCalls = calls.filter((c) => c[0] === "agent" && c[1] === "launch");
+const agentSendCalls = calls.filter((c) => c[0] === "agent" && c[1] === "send");
+check("不再出现 orchestration 调用", () => assert.equal(legacyCalls.length, 0));
+check("dry-run 不调 orca：只有一次 launch 与一次 agent send", () => {
+  assert.equal(launchCalls.length, 1);
+  assert.equal(agentSendCalls.length, 1);
+});
+check("首次投递 launch 在 bot 主目录", () => {
+  assert.equal(argValue(launchCalls[0], "--worktree"), "path:" + botDir);
+  assert.equal(argValue(launchCalls[0], "--agent"), "pi");
+  assert.equal(argValue(launchCalls[0], "--environment"), "local");
+});
+check("第二次投递落固定入口会话（agent send --id）", () => {
+  assert.equal(argValue(agentSendCalls[0], "--id"), "chat-fixed-verify");
+  assert.equal(argValue(agentSendCalls[0], "--environment"), "local");
+});
 check("只改一次会话名", () => assert.equal(calls.filter((c) => c[0] === "chat" && c[1] === "rename").length, 1));
 check("改名用的是入口标题", () => assert.ok(calls.some((c) => c[0] === "chat" && c[1] === "rename" && argValue(c, "--name") === "[入口] 主")));
 
@@ -311,15 +359,23 @@ function readCalls(file) {
   }
 }
 const hostCalls = readCalls(path.join(hostHome, "argv.log"));
-const hostSend = hostCalls.find((c) => c[0] === "orchestration" && c[1] === "send");
-check("旧扩展 argv 与旧行为一致", () => {
-  assert.ok(hostSend, "宿主没有发起投递");
-  assert.equal(argValue(hostSend, "--to"), "bot:主");
-  assert.equal(argValue(hostSend, "--chat"), "new");
-  assert.equal(argValue(hostSend, "--type"), "handoff");
-  assert.equal(argValue(hostSend, "--subject"), "[划词] 兼容测试");
-  assert.equal(argValue(hostSend, "--from"), "ext:orca-select");
-  assert.equal(argValue(hostSend, "--body-file"), "-");
+const hostLaunch = hostCalls.find((c) => c[0] === "agent" && c[1] === "launch");
+check("旧扩展请求走新通道 launch", () => {
+  assert.ok(hostLaunch, "宿主没有发起投递");
+  assert.equal(hostCalls.filter((c) => c[0] === "orchestration").length, 0);
+  assert.equal(argValue(hostLaunch, "--environment"), "local");
+  assert.equal(argValue(hostLaunch, "--agent"), "pi");
+  assert.equal(argValue(hostLaunch, "--worktree"), "path:" + botDir);
+  assert.equal(argValue(hostLaunch, "--surface"), "chat");
+  const prompt = argValue(hostLaunch, "--prompt");
+  assert.ok(prompt.startsWith("[来自 A2Orca（单向派活，无需回信）]\nSubject: [划词] 兼容测试\n\n旧扩展形状 body"));
+  assert.equal(prompt.includes("orchestration reply"), false);
+  assert.equal(prompt.includes("botRequest"), false);
+});
+const hostRename = hostCalls.find((c) => c[0] === "chat" && c[1] === "rename");
+check("旧扩展首次投递记住入口并改名 [入口] 主", () => {
+  assert.ok(hostRename, "宿主没有改名");
+  assert.equal(argValue(hostRename, "--name"), "[入口] 主");
 });
 const hostOutbox = path.join(hostHome, "outbox");
 const hostEntries = fs.existsSync(hostOutbox)

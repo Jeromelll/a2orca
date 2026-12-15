@@ -145,6 +145,11 @@ function loadConfig({ env = process.env } = {}) {
   });
 }
 
+// 只读配置：文件不存在时返回默认值但不写盘（dry-run 用，避免「只打印」却落盘）。
+function readConfig({ env = process.env } = {}) {
+  return readConfigOrNull(env) || defaults();
+}
+
 function saveConfig(cfg, { env = process.env } = {}) {
   const p = paths(env);
   writeFileAtomic(p.config, `${JSON.stringify(cfg, null, 2)}\n`, 0o644);
@@ -170,6 +175,7 @@ function setTarget(name, { env = process.env } = {}) {
 module.exports = {
   paths,
   loadConfig,
+  readConfig,
   saveConfig,
   updateConfig,
   setTarget,

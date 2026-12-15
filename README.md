@@ -10,7 +10,7 @@ v1 的四个入口共用同一套发送桥（`bridge/a2orca`）：Chrome 划词�
 
 | 路径 | 作用 |
 |---|---|
-| `bridge/a2orca` | 命令行发送桥。落 outbox → 发 Orca → 失败重试一次并弹通知 |
+| `bridge/a2orca` | 命令行发送桥。落 outbox → 经 `orca agent launch/send` 发到 bot 会话 → 失败重试一次并弹通知 |
 | `bridge/lib/` | 正文拼装、配置、入口会话、outbox、bot 列表、截图持久化、orca 调用 |
 | `native/host.js`、`native/host.sh`、`native/install.sh` | Chrome 原生消息宿主与安装脚本 |
 | `extension/` | Chrome 扩展 0.2（`core.js` 纯逻辑，`content.js` 只做 DOM） |
@@ -65,11 +65,25 @@ a2orca ping                    # orca 命令与运行时是否可达
 
 `send` 不带 `--text` / `--text-file` 时从 stdin 读；stdin 是终端或空内容时直接退出，不等。
 
-`--file` 在 v1 只把**绝对路径写进正文**：`orca orchestration send` 的 `--file` 必须配 `--item <n>`，没有 item 就不能带附件。要真附件，走 Orca 界面或用 `--item`。
+`--file` 只把**绝对路径写进正文**（新通道 `orca agent launch/send` 没有附件参数）。要真附件，走 Orca 界面。
 
-### 入口会话
+### 发送通道与会话
 
-每个 bot 一个固定会话，标题 `[入口] <bot>`。第一次发送时用 `--chat new` 建一次，从返回的 `to_handle` 取会话 id 存进配置，之后一直发这个 id。入口会话失效时自动改开新会话并把新 id 覆盖回配置。
+发送不再走 `orca orchestration send --to bot:<名>`（服务端会自动往消息里塞 `[Reply: orca orchestration reply ...]` 与 `botRequest`，Bot 一调用就报 `terminal_not_found`）。现在直接调用 Orca 的普通聊天通道：
+
+- 解析 bot 主目录：扫描 `$HOME/.orca/bots/<目录>/bot.json`，按 `name` 匹配目标 bot，取目录路径（`--worktree path:<bot 主目录>`）和 `agent`。真实环境里「主」是 `~/.orca/bots/bot`、agent `pi`。
+- 新会话：`orca agent launch --environment local --agent <agent> --worktree path:<bot 主目录> --surface chat --prompt <完整文本> --json`，从返回的 `result.outcome.sessionId` 取新会话 id；成功后 `orca chat rename` 成 `<from>: <subject>`（最多 80 字，`from` 归一化为 `app:a2orca`，Chrome 扩展保留 `ext:orca-select`）。不改 `entryChats`。
+- 入口会话：每个 bot 一个固定会话，标题 `[入口] <bot>`。第一次发送用 `agent launch` 建一次并记住 `outcome.sessionId`，之后用 `orca agent send --environment local --id <chatId> --text <完整文本> --json` 复用。`agent send` 报会话失效/已关闭时改用 `agent launch` 重建并把新 id 覆盖回配置；瞬时错误只重试一次、不换会话。
+- `--from` 只用于会话标题与 outbox 记录，不再作为 `--from` 传给 orca。outbox 里仍保存 composeBody 原正文；发出去的 prompt 在正文前加一行单向派活头：
+
+```
+[来自 A2Orca（单向派活，无需回信）]
+Subject: <subject>
+
+<正文>
+```
+
+旧 outbox 条目（包括 orchestration 时代留下的）`a2orca retry` 时也统一走这套新通道。
 
 ⌘/Ctrl+Enter 是唯一的例外：显式新开会话，不改变入口。
 
@@ -113,7 +127,7 @@ URL：<有才写>
 
 截图（`--image`）会先复制到 `~/Library/Application Support/a2orca/screenshots/`（测试或 `A2ORCA_HOME` 下是 `<home>/screenshots/`），文件名由内容 sha1 + 原 basename 组成，同一张图重复发送复用同一文件、不增生；正文用 CommonMark 尖括号目标内联 markdown 图片，路径含空格也能显示，并另附「原图文件：」一行。`--dry-run` 只规划持久路径，不创建目录也不复制。源图缺失或复制失败时逐张回退原路径并写 stderr 提示，发送流程不中断。**不做自动清理任务**：截图文件很小，持久保留以便回看历史会话。
 
-选中内容超过 12000 字截断，并在块尾注明原文字数。subject 是 `[入口] <标题前 60 字>`；没标题时用 `[入口] 选中内容 <n> 字` 或 `[入口] <n> 个文件`。
+选中内容超过 12000 字截断，并在块尾注明原文字数。subject 是 `[入口] <标题前 60 字>`；没标题时用 `[入口] 选中内容 <n> 字` 或 `[入口] <n> 个文件`。`--new-chat` 的 subject 优先取指令摘要，不带 `[入口]` 前缀。
 
 ## 配置与队列
 
@@ -122,7 +136,7 @@ URL：<有才写>
 ```json
 {
   "targetBot": "主",
-  "entryChats": { "主": "orca_session_id 里的会话 id" },
+  "entryChats": { "主": "orca agent launch 返回的 outcome.sessionId" },
   "defaultInstruction": "请按上下文处理，必要时先问我。"
 }
 ```
@@ -141,6 +155,7 @@ URL：<有才写>
 | 发送失败但不想丢内容 | `a2orca queue` 看记录，修好 orca 后 `a2orca retry` |
 | 下拉里 bot 很多 | 本机 `orca bot list` 卡住时的兜底列表，包含全部 bot；用 `a2orca target` 定死目标 |
 | 想换入口会话 | 编辑 `config.json` 删掉对应 `entryChats` 条目，或改成另一个会话 id |
+| 报「找不到 bot：…」 | 确认 `~/.orca/bots/<目录>/bot.json` 里的 `name` 与目标 bot 名一致，且带 `agent` 字段 |
 
 ## 开发与验收
 

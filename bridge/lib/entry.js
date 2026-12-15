@@ -1,7 +1,7 @@
 "use strict";
 
 // 「入口会话」= 每个 bot 固定一个长期复用的 chat。第一次没有 id 时开一次新会话，
-// 从 to_handle 取 id 存进配置；之后一直发同一个 chat id。
+// 从 orca agent launch 的 outcome.sessionId 取 id 存进配置；之后一直复用同一个 chat id。
 
 function resolveChat({ config, bot, mode } = {}) {
   if (mode === "new") return { chat: null, mode: "new", reused: false };

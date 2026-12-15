@@ -7,17 +7,30 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawnSync, spawn } = require("node:child_process");
 
-const { writeStubOrca, writeOsascriptStub } = require("./helpers/stub-orca");
+const { writeStubOrca, writeOsascriptStub, writeFakeBot } = require("./helpers/stub-orca");
 
 const CLI = path.join(__dirname, "..", "bridge", "a2orca");
+const HEADER = "[来自 A2Orca（单向派活，无需回信）]";
 
 function setup() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "a2orca-cli-"));
   const bin = path.join(root, "bin");
   const orca = writeStubOrca(bin);
   writeOsascriptStub(bin);
+  const userHome = path.join(root, "user-home");
+  const botSpecs = [
+    { name: "主", dir: "bot", agent: "pi" },
+    { name: "Eggbot", dir: "egg", agent: "pi" },
+    { name: "投研｜周会", dir: "weekly", agent: "pi" },
+    { name: "BotA", dir: "bot-a", agent: "pi" },
+    { name: "BotB", dir: "bot-b", agent: "pi" },
+    { name: "BotC", dir: "bot-c", agent: "pi" },
+  ];
+  const botDirs = {};
+  for (const spec of botSpecs) botDirs[spec.name] = writeFakeBot(userHome, spec);
   const env = {
     ...process.env,
+    HOME: userHome,
     PATH: `${bin}:${process.env.PATH}`,
     A2ORCA_HOME: path.join(root, "home"),
     ORCA_CLI_COMMAND: orca,
@@ -69,7 +82,7 @@ function setup() {
   function config() {
     return JSON.parse(fs.readFileSync(configPath, "utf8"));
   }
-  return { root, env, run, calls, notifications, outbox, config, configPath, outboxDir, orca };
+  return { root, env, run, calls, notifications, outbox, config, configPath, outboxDir, orca, botDirs, userHome };
 }
 
 function argValue(argv, flag) {
@@ -77,7 +90,23 @@ function argValue(argv, flag) {
   return i < 0 ? undefined : argv[i + 1];
 }
 
-test("send --new-chat：每次建新会话、不带 [入口] 前缀、不覆盖 entryChats 也不改名", () => {
+function launches(calls) {
+  return calls.filter((c) => c[0] === "agent" && c[1] === "launch");
+}
+function agentSends(calls) {
+  return calls.filter((c) => c[0] === "agent" && c[1] === "send");
+}
+function renames(calls) {
+  return calls.filter((c) => c[0] === "chat" && c[1] === "rename");
+}
+function legacyOrchestrationCalls(calls) {
+  return calls.filter((c) => c[0] === "orchestration");
+}
+function promptOf(call) {
+  return argValue(call, call[1] === "launch" ? "--prompt" : "--text");
+}
+
+test("send --new-chat：每次在 bot 主目录 launch 新会话、改名 from: subject、不改 entryChats", () => {
   const t = setup();
   // 先建一个固定入口会话
   const first = t.run(["send", "--text", "入口第一条", "--title", "入口标题"], {
@@ -103,13 +132,20 @@ test("send --new-chat：每次建新会话、不带 [入口] 前缀、不覆盖 
   assert.equal(dry.status, 0, dry.stderr);
   const dryJson = JSON.parse(dry.stdout);
   assert.equal(dryJson.chatMode, "new");
-  assert.equal(argValue(dryJson.argv, "--chat"), "new");
-  assert.equal(argValue(dryJson.argv, "--type"), "handoff");
-  assert.equal(argValue(dryJson.argv, "--from"), "app:a2orca");
+  assert.equal(argValue(dryJson.argv, "--agent"), "pi");
+  assert.equal(argValue(dryJson.argv, "--worktree"), `path:${t.botDirs["主"]}`);
+  assert.equal(argValue(dryJson.argv, "--surface"), "chat");
+  assert.equal(argValue(dryJson.argv, "--environment"), "local");
+  assert.equal(dryJson.argv.includes("--from"), false);
+  assert.equal(dryJson.argv.includes("--to"), false);
+  assert.equal(dryJson.argv.includes("--chat"), false);
+  const dryPrompt = argValue(dryJson.argv, "--prompt");
+  assert.ok(dryPrompt.startsWith(`${HEADER}\nSubject: 帮我提炼三条结论\n\n`));
+  assert.ok(dryPrompt.includes("> 一段选中文字"));
   assert.equal(dryJson.subject, "帮我提炼三条结论");
   assert.equal(dryJson.subject.startsWith("[入口]"), false);
 
-  // 真实发送 --new-chat：落到 --chat new，不改入口会话记录，也不调用 chat rename
+  // 真实发送 --new-chat：launch + rename，不改入口会话记录
   const real = t.run(
     [
       "send",
@@ -128,20 +164,42 @@ test("send --new-chat：每次建新会话、不带 [入口] 前缀、不覆盖 
   assert.equal(real.status, 0, real.stderr);
 
   const calls = t.calls();
-  const sends = calls.filter((c) => c[0] === "orchestration" && c[1] === "send");
-  const lastSend = sends[sends.length - 1];
-  assert.equal(argValue(lastSend, "--chat"), "new");
-  assert.equal(argValue(lastSend, "--environment"), "local");
-  assert.equal(argValue(lastSend, "--type"), "handoff");
-  assert.equal(argValue(lastSend, "--from"), "app:a2orca");
-  assert.equal(argValue(lastSend, "--subject"), "帮我提炼三条结论");
+  assert.equal(legacyOrchestrationCalls(calls).length, 0);
+  const allLaunches = launches(calls);
+  assert.equal(allLaunches.length, 2);
+  const lastLaunch = allLaunches[allLaunches.length - 1];
+  assert.equal(argValue(lastLaunch, "--environment"), "local");
+  assert.equal(argValue(lastLaunch, "--agent"), "pi");
+  assert.equal(argValue(lastLaunch, "--worktree"), `path:${t.botDirs["主"]}`);
+  assert.equal(argValue(lastLaunch, "--surface"), "chat");
+  assert.ok(promptOf(lastLaunch).includes("Subject: 帮我提炼三条结论"));
+
+  const allRenames = renames(calls);
+  assert.equal(allRenames.length, 2);
+  assert.equal(argValue(allRenames[0], "--name"), "[入口] 主");
+  assert.equal(argValue(allRenames[1], "--session"), "chat-new-99");
+  assert.equal(argValue(allRenames[1], "--name"), "app:a2orca: 帮我提炼三条结论");
+  assert.equal(argValue(allRenames[1], "--environment"), "local");
+
   assert.equal(t.config().entryChats["主"], "chat-entry-1");
-  const renames = calls.filter((c) => c[0] === "chat" && c[1] === "rename");
-  assert.equal(renames.length, 1);
-  assert.equal(argValue(renames[0], "--environment"), "local");
+  const newEntry = t.outbox().find((e) => e.subject === "帮我提炼三条结论");
+  assert.equal(newEntry.status, "sent");
+  assert.equal(newEntry.chatId, "chat-new-99");
 });
 
-test("retry：chatMode=new 且 outbox 已有非空 chatId 时优先复用该 chatId，不再重复 --chat new", () => {
+test("send --new-chat --from ext:orca-select：新会话标题保留 ext 句柄", () => {
+  const t = setup();
+  const r = t.run(
+    ["send", "--new-chat", "--from", "ext:orca-select", "--text", "x", "--instruction", "整理"],
+    { A2ORCA_STUB_CHAT_ID: "chat-ext-1" }
+  );
+  assert.equal(r.status, 0, r.stderr);
+  const rename = renames(t.calls())[0];
+  assert.equal(argValue(rename, "--name"), "ext:orca-select: 整理");
+  assert.deepEqual(t.config().entryChats, {});
+});
+
+test("retry：chatMode=new 且 outbox 已有非空 chatId 时优先复用该 chatId（agent send）", () => {
   const t = setup();
   const outboxMod = require("../bridge/lib/outbox");
   const entry = outboxMod.createEntry(t.outboxDir, {
@@ -157,12 +215,15 @@ test("retry：chatMode=new 且 outbox 已有非空 chatId 时优先复用该 cha
   const r = t.run(["retry"], { A2ORCA_STUB_CHAT_ID: "chat-should-not-create" });
   assert.equal(r.status, 0, r.stderr);
 
-  const sends = t.calls().filter((c) => c[0] === "orchestration" && c[1] === "send");
+  const calls = t.calls();
+  assert.equal(launches(calls).length, 0);
+  assert.equal(renames(calls).length, 0);
+  const sends = agentSends(calls);
   assert.equal(sends.length, 1);
-  assert.equal(argValue(sends[0], "--chat"), "chat-new-existing-42");
+  assert.equal(argValue(sends[0], "--id"), "chat-new-existing-42");
   assert.equal(argValue(sends[0], "--environment"), "local");
-  assert.equal(argValue(sends[0], "--type"), "handoff");
-  assert.equal(argValue(sends[0], "--from"), "app:a2orca");
+  const prompt = promptOf(sends[0]);
+  assert.ok(prompt.startsWith(`${HEADER}\nSubject: 独立任务标题\n\n任务正文`));
   assert.equal(t.outbox()[0].status, "sent");
   assert.equal(t.outbox()[0].chatId, "chat-new-existing-42");
 });
@@ -192,17 +253,19 @@ test("retry <id>：只重发指定的失败条目，其它失败条目保持不�
   const r = t.run(["retry", e2.id], { A2ORCA_STUB_CHAT_ID: "chat-single-retry" });
   assert.equal(r.status, 0, r.stderr);
 
-  const sends = t.calls().filter((c) => c[0] === "orchestration" && c[1] === "send");
-  assert.equal(sends.length, 1);
-  assert.equal(argValue(sends[0], "--subject"), "失败条二");
-  assert.equal(argValue(sends[0], "--from"), "app:a2orca");
+  const calls = t.calls();
+  const allLaunches = launches(calls);
+  assert.equal(allLaunches.length, 1);
+  assert.ok(promptOf(allLaunches[0]).includes("Subject: 失败条二"));
+  assert.ok(promptOf(allLaunches[0]).includes("内容二"));
+  assert.equal(argValue(renames(calls)[0], "--name"), "app:a2orca: 失败条二");
 
   const entries = new Map(t.outbox().map((e) => [e.id, e]));
   assert.equal(entries.get(e1.id).status, "failed");
   assert.equal(entries.get(e2.id).status, "sent");
 });
 
-test("send（截图内联）：--image 规划持久路径进正文，--dry-run 不落盘", () => {
+test("send（截图内联）：--image 规划持久路径进正文，dry-run 不落盘、不调用 orca", () => {
   const t = setup();
   const shots = path.join(t.root, "shots");
   fs.mkdirSync(shots, { recursive: true });
@@ -230,7 +293,9 @@ test("send（截图内联）：--image 规划持久路径进正文，--dry-run �
   ]);
   assert.equal(both.status, 0, both.stderr);
   const bothJson = JSON.parse(both.stdout);
-  assert.equal(argValue(bothJson.argv, "--from"), "app:a2orca");
+  assert.equal(argValue(bothJson.argv, "--surface"), "chat");
+  assert.equal(bothJson.argv.includes("--from"), false);
+  assert.equal(bothJson.from, "app:a2orca");
   assert.ok(bothJson.body.includes("已附当前窗口截图（AppShot）："));
   const bothImages = [...bothJson.body.matchAll(/!\[窗口截图\]\(<([^<>]+)>\)/g)].map((m) => m[1]);
   assert.equal(bothImages.length, 1);
@@ -243,8 +308,23 @@ test("send（截图内联）：--image 规划持久路径进正文，--dry-run �
   assert.ok(bothJson.body.includes("> 核心指标同比增长 40%"));
   assert.ok(bothJson.body.includes("指令：请拆解原因"));
   assert.equal(bothJson.subject, "请拆解原因");
+
+  // 发出去的 prompt 带单向头 + 完整正文（含截图 markdown / 原图路径 / 来源 / 指令），无回信指令。
+  const prompt = argValue(bothJson.argv, "--prompt");
+  assert.ok(prompt.startsWith(`${HEADER}\nSubject: 请拆解原因\n\n`));
+  assert.ok(prompt.includes(`![窗口截图](<${target}>)`));
+  assert.ok(prompt.includes(`原图文件：${target}`));
+  assert.ok(prompt.includes("来源：产品方案"));
+  assert.ok(prompt.includes("来源 App：Safari"));
+  assert.ok(prompt.includes("指令：请拆解原因"));
+  for (const forbidden of ["orchestration reply", "botRequest", "Reply:"]) {
+    assert.equal(prompt.includes(forbidden), false, forbidden);
+  }
   assert.equal(fs.existsSync(target), false, "dry-run 不能落盘");
   assert.equal(fs.existsSync(path.join(t.env.A2ORCA_HOME, "screenshots")), false);
+  assert.equal(fs.existsSync(t.env.A2ORCA_HOME), false, "dry-run 不能创建 A2ORCA_HOME / config.json");
+  assert.deepEqual(t.calls(), []);
+  assert.deepEqual(t.outbox(), []);
 
   const shotOnly = t.run([
     "send",
@@ -259,9 +339,12 @@ test("send（截图内联）：--image 规划持久路径进正文，--dry-run �
   ]);
   assert.equal(shotOnly.status, 0, shotOnly.stderr);
   const shotOnlyJson = JSON.parse(shotOnly.stdout);
-  assert.equal(argValue(shotOnlyJson.argv, "--from"), "app:a2orca");
+  assert.equal(shotOnlyJson.argv.includes("--from"), false);
   assert.ok(shotOnlyJson.body.includes("![窗口截图](<"));
   assert.ok(shotOnlyJson.body.includes(`原图文件：${path.dirname(target)}`));
+  const shotPrompt = argValue(shotOnlyJson.argv, "--prompt");
+  assert.ok(shotPrompt.includes("![窗口截图](<"));
+  assert.ok(shotPrompt.includes("原图文件："));
   assert.equal(shotOnlyJson.body.includes("选中内容"), false);
   assert.equal(shotOnlyJson.subject, "Preview：窗口截图");
 
@@ -278,12 +361,12 @@ test("send（截图内联）：--image 规划持久路径进正文，--dry-run �
   ]);
   assert.equal(instrOnly.status, 0, instrOnly.stderr);
   const instrOnlyJson = JSON.parse(instrOnly.stdout);
-  assert.equal(argValue(instrOnlyJson.argv, "--from"), "app:a2orca");
+  assert.equal(instrOnlyJson.argv.includes("--from"), false);
   assert.ok(instrOnlyJson.body.includes("指令：帮我整理今天的待办事项"));
   assert.equal(instrOnlyJson.subject, "帮我整理今天的待办事项");
 });
 
-test("send：真实发送把截图复制进 screenshots 并写入正文与 outbox，重复发送不增生", () => {
+test("send：真实发送把截图复制进 screenshots，outbox 存原正文，发给 orca 的 prompt 内联 markdown 且不增生", () => {
   const t = setup();
   const home = path.join(t.root, "Application Support", "a2orca");
   const srcDir = path.join(t.root, "shots");
@@ -312,9 +395,22 @@ test("send：真实发送把截图复制进 screenshots 并写入正文与 outbo
   assert.ok(entry.body.includes("来源：问答"));
   assert.ok(entry.body.includes("来源 App：Safari"));
   assert.ok(entry.body.includes("指令：讲讲这道题"));
+  assert.equal(entry.body.includes(HEADER), false, "outbox body 保持 composeBody 原格式");
   assert.deepEqual(fs.readFileSync(stored), fs.readFileSync(source));
   assert.equal(fs.existsSync(source), true);
   assert.deepEqual(fs.readdirSync(path.join(home, "screenshots")), [path.basename(stored)]);
+
+  const callsAfterFirst = t.calls();
+  const launch1 = launches(callsAfterFirst)[0];
+  const prompt1 = promptOf(launch1);
+  assert.ok(prompt1.startsWith(`${HEADER}\nSubject: [入口] 问答\n\n`));
+  assert.ok(prompt1.includes(`![窗口截图](<${stored}>)`));
+  assert.ok(prompt1.includes(`原图文件：${stored}`));
+  assert.ok(prompt1.includes("来源：问答"));
+  assert.ok(prompt1.includes("指令：讲讲这道题"));
+  for (const forbidden of ["orchestration reply", "botRequest", "Reply:"]) {
+    assert.equal(prompt1.includes(forbidden), false, forbidden);
+  }
 
   const second = t.run(
     ["send", "--source-app", "Safari", "--title", "问答", "--image", source, "--instruction", "讲讲这道题"],
@@ -325,6 +421,9 @@ test("send：真实发送把截图复制进 screenshots 并写入正文与 outbo
   for (const e of homeOutbox()) {
     assert.ok(e.body.includes(`![窗口截图](<${stored}>)`));
   }
+  const secondSend = agentSends(t.calls())[0];
+  assert.equal(argValue(secondSend, "--id"), "chat-shots");
+  assert.ok(promptOf(secondSend).includes(`![窗口截图](<${stored}>)`));
 });
 
 test("send：源截图缺失或持久化失败时回退原路径，发送流程不中断且给出回退提示", () => {
@@ -365,7 +464,7 @@ test("send：发送失败入 outbox 与 retry 都保留持久截图路径", () =
   fs.writeFileSync(source, "RETRY-BYTES");
   const failed = t.run(
     ["send", "--title", "重试", "--image", source, "--instruction", "再看"],
-    { A2ORCA_STUB_FAIL: "orchestration send", A2ORCA_STUB_CHAT_ID: "chat-retry" }
+    { A2ORCA_STUB_FAIL: "agent launch", A2ORCA_STUB_CHAT_ID: "chat-retry" }
   );
   assert.equal(failed.status, 2, failed.stdout);
   const [entry] = t.outbox();
@@ -385,7 +484,7 @@ test("send：发送失败入 outbox 与 retry 都保留持久截图路径", () =
   assert.ok(after.body.includes(`![窗口截图](<${stored}>)`));
 });
 
-test("send：复用到入口会话仍保持 [入口] 前缀与 entryChats 复用", () => {
+test("send：复用到入口会话仍保持 [入口] 前缀并用 agent send 复用", () => {
   const t = setup();
   t.run(["send", "--text", "初始化入口"], { A2ORCA_STUB_CHAT_ID: "chat-entry-keep" });
   const dry = t.run([
@@ -401,77 +500,95 @@ test("send：复用到入口会话仍保持 [入口] 前缀与 entryChats 复用
   assert.equal(dry.status, 0, dry.stderr);
   const out = JSON.parse(dry.stdout);
   assert.equal(out.chatMode, "entry");
-  assert.equal(argValue(out.argv, "--chat"), "chat-entry-keep");
-  assert.equal(argValue(out.argv, "--type"), "handoff");
-  assert.equal(argValue(out.argv, "--from"), "app:a2orca");
+  assert.equal(argValue(out.argv, "--id"), "chat-entry-keep");
+  assert.equal(out.argv[0], "agent");
+  assert.equal(out.argv[1], "send");
+  assert.equal(out.argv.includes("--from"), false);
   assert.ok(out.subject.startsWith("[入口] "));
+  assert.ok(promptOf(out.argv).startsWith(`${HEADER}\nSubject: [入口] `));
 });
 
-test("send --dry-run：打印 argv/body/subject，不落盘不发", () => {
+test("send --dry-run：打印新通道 argv/prompt/body/subject，不落盘不发", () => {
   const t = setup();
   const r = t.run(["send", "--dry-run", "--text", "hello", "--title", "标题"]);
   assert.equal(r.status, 0, r.stderr);
   const out = JSON.parse(r.stdout);
-  assert.equal(argValue(out.argv, "--chat"), "new");
-  assert.equal(argValue(out.argv, "--to"), "bot:主");
-  assert.equal(argValue(out.argv, "--type"), "handoff");
-  assert.equal(argValue(out.argv, "--subject"), "[入口] 标题");
-  assert.equal(argValue(out.argv, "--body-file"), "-");
+  assert.equal(out.argv[0], "agent");
+  assert.equal(out.argv[1], "launch");
+  assert.equal(argValue(out.argv, "--worktree"), `path:${t.botDirs["主"]}`);
+  assert.equal(argValue(out.argv, "--agent"), "pi");
+  assert.equal(argValue(out.argv, "--surface"), "chat");
+  assert.equal(argValue(out.argv, "--environment"), "local");
+  assert.equal(out.argv.includes("--to"), false);
+  assert.equal(out.argv.includes("--chat"), false);
+  assert.equal(out.argv.includes("--from"), false);
+  assert.ok(promptOf(out.argv).startsWith(`${HEADER}\nSubject: [入口] 标题\n\n`));
   assert.ok(out.body.includes("> hello"));
+  assert.ok(promptOf(out.argv).includes("> hello"));
   assert.deepEqual(t.calls(), []);
   assert.deepEqual(t.outbox(), []);
+  assert.equal(fs.existsSync(t.env.A2ORCA_HOME), false);
 });
 
-test("send --dry-run：Orca 会话里不带 --from，普通环境默认/旧别名统一归一化为 --from app:a2orca，ext:orca-select 等显式句柄原样透传", () => {
+test("send --dry-run：from 归一化用于标题标识但不进 orca argv，Orca 会话里仍是 app:a2orca", () => {
   const t = setup();
   const outside = JSON.parse(t.run(["send", "--dry-run", "--text", "x"]).stdout);
-  assert.equal(argValue(outside.argv, "--from"), "app:a2orca");
-  assert.equal(argValue(outside.argv, "--type"), "handoff");
+  assert.equal(outside.from, "app:a2orca");
+  assert.equal(outside.argv.includes("--from"), false);
+  assert.equal(promptOf(outside.argv).includes("botRequest"), false);
 
   for (const legacyFrom of ["a2orca", "app:a2orca"]) {
     const mapped = JSON.parse(t.run(["send", "--dry-run", "--from", legacyFrom, "--text", "x"]).stdout);
-    assert.equal(argValue(mapped.argv, "--from"), "app:a2orca", `dry-run --from ${legacyFrom}`);
-    assert.equal(argValue(mapped.argv, "--type"), "handoff");
+    assert.equal(mapped.from, "app:a2orca", `dry-run --from ${legacyFrom}`);
+    assert.equal(mapped.argv.includes("--from"), false);
   }
 
   const ext = JSON.parse(t.run(["send", "--dry-run", "--from", "ext:orca-select", "--text", "x"]).stdout);
-  assert.equal(argValue(ext.argv, "--from"), "ext:orca-select");
-  assert.equal(argValue(ext.argv, "--type"), "handoff");
+  assert.equal(ext.from, "ext:orca-select");
+  assert.equal(ext.argv.includes("--from"), false);
 
   const bySession = JSON.parse(
     t.run(["send", "--dry-run", "--text", "x"], {
       ORCA_AGENT_SESSION_ID: "74802563-8c24-4339-837e-57806c2f4eb0",
     }).stdout
   );
+  assert.equal(bySession.from, "app:a2orca");
   assert.equal(bySession.argv.includes("--from"), false);
 
   const byTerminal = JSON.parse(
     t.run(["send", "--dry-run", "--text", "x"], { ORCA_TERMINAL_HANDLE: "term-1" }).stdout
   );
+  assert.equal(byTerminal.from, "app:a2orca");
   assert.equal(byTerminal.argv.includes("--from"), false);
 });
 
-test("send：真实发送时默认/a2orca/app:a2orca 均归一化为 app:a2orca，ext:orca-select 原样保留", () => {
-  const t = setup();
+test("send：新会话标题使用归一化 from 前缀（default/a2orca/app/ext）", () => {
   const cases = [
-    { label: "default", args: ["send", "--text", "d"], expectedFrom: "app:a2orca" },
-    { label: "a2orca", args: ["send", "--from", "a2orca", "--text", "a"], expectedFrom: "app:a2orca" },
-    { label: "app:a2orca", args: ["send", "--from", "app:a2orca", "--text", "b"], expectedFrom: "app:a2orca" },
-    { label: "ext:orca-select", args: ["send", "--from", "ext:orca-select", "--text", "e"], expectedFrom: "ext:orca-select" },
+    { label: "default", args: ["send", "--new-chat", "--text", "d", "--instruction", "指令"], expectedFrom: "app:a2orca" },
+    { label: "a2orca", args: ["send", "--new-chat", "--from", "a2orca", "--text", "a", "--instruction", "指令"], expectedFrom: "app:a2orca" },
+    { label: "app:a2orca", args: ["send", "--new-chat", "--from", "app:a2orca", "--text", "b", "--instruction", "指令"], expectedFrom: "app:a2orca" },
+    { label: "ext:orca-select", args: ["send", "--new-chat", "--from", "ext:orca-select", "--text", "e", "--instruction", "指令"], expectedFrom: "ext:orca-select" },
   ];
-  for (const c of cases) {
-    const r = t.run(c.args, { A2ORCA_STUB_CHAT_ID: "chat-from-map" });
-    assert.equal(r.status, 0, `${c.label}: ${r.stderr}`);
-  }
-  const sends = t.calls().filter((c) => c[0] === "orchestration" && c[1] === "send");
-  assert.equal(sends.length, cases.length);
+  const t = setup();
   cases.forEach((c, idx) => {
-    assert.equal(argValue(sends[idx], "--from"), c.expectedFrom, c.label);
-    assert.equal(argValue(sends[idx], "--type"), "handoff", c.label);
+    const r = t.run(c.args, { A2ORCA_STUB_CHAT_ID: `chat-title-${idx}` });
+    assert.equal(r.status, 0, `${c.label}: ${r.stderr}`);
   });
+  const calls = t.calls();
+  assert.equal(legacyOrchestrationCalls(calls).length, 0);
+  assert.equal(launches(calls).length, cases.length);
+  const allRenames = renames(calls);
+  assert.equal(allRenames.length, cases.length);
+  cases.forEach((c, idx) => {
+    assert.equal(argValue(allRenames[idx], "--session"), `chat-title-${idx}`, c.label);
+    assert.equal(argValue(allRenames[idx], "--name"), `${c.expectedFrom}: 指令`, c.label);
+    assert.equal(argValue(allRenames[idx], "--environment"), "local", c.label);
+  });
+  const entries = t.outbox().sort((a, b) => String(a.subject).localeCompare(String(b.subject)));
+  assert.ok(entries.some((e) => e.from === "ext:orca-select"));
 });
 
-test("send：Orca 会话里真实投递不带 --from，照常记住入口会话", () => {
+test("send：Orca 会话里真实投递照常用新通道，并记住入口会话", () => {
   const t = setup();
   const r = t.run(["send", "--text", "x"], {
     ORCA_AGENT_SESSION_ID: "74802563-8c24-4339-837e-57806c2f4eb0",
@@ -479,18 +596,21 @@ test("send：Orca 会话里真实投递不带 --from，照常记住入口会话"
   });
   assert.equal(r.status, 0, r.stderr);
 
-  const send = t.calls().find((c) => c[0] === "orchestration" && c[1] === "send");
-  assert.equal(send.includes("--from"), false);
-  assert.equal(argValue(send, "--chat"), "new");
+  const calls = t.calls();
+  const launch = launches(calls)[0];
+  assert.ok(launch);
+  assert.equal(launch.includes("--from"), false);
+  assert.equal(argValue(launch, "--worktree"), `path:${t.botDirs["主"]}`);
+  assert.equal(argValue(renames(calls)[0], "--name"), "[入口] 主");
   assert.equal(t.outbox()[0].status, "sent");
+  assert.equal(t.outbox()[0].from, "app:a2orca");
   assert.equal(t.config().entryChats["主"], "chat-session");
 });
 
-test("retry：旧条目的 from（a2orca / app:a2orca / 空）重发归一化为 app:a2orca，ext:orca-select 原样保留，Orca 会话内省略 --from", () => {
+test("retry：旧 outbox 条目（含 orchestration 时代格式）都走新通道，from 归一化到标题", () => {
   const t = setup();
   const outboxMod = require("../bridge/lib/outbox");
 
-  // 1) 普通环境重发旧 outbox 条目：a2orca / app:a2orca / 空 -> app:a2orca；ext:orca-select -> 原样保留
   const legacyCases = [
     { subject: "旧-a2orca", from: "a2orca", expectedFrom: "app:a2orca" },
     { subject: "旧-app", from: "app:a2orca", expectedFrom: "app:a2orca" },
@@ -514,48 +634,65 @@ test("retry：旧条目的 from（a2orca / app:a2orca / 空）重发归一化为
     outboxMod.updateEntry(t.outboxDir, entry.id, { status: "failed", error: "temporary", attempts: 1 });
   }
 
-  const retryNormal = t.run(["retry"]);
+  const retryNormal = t.run(["retry"], { A2ORCA_STUB_CHAT_ID: "chat-legacy-retry" });
   assert.equal(retryNormal.status, 0, retryNormal.stderr);
 
-  const normalSends = t.calls().filter((c) => c[0] === "orchestration" && c[1] === "send");
-  assert.equal(normalSends.length, legacyCases.length);
+  const calls = t.calls();
+  assert.equal(legacyOrchestrationCalls(calls).length, 0);
+  const allLaunches = launches(calls);
+  assert.equal(allLaunches.length, legacyCases.length);
+  const allRenames = renames(calls);
+  assert.equal(allRenames.length, legacyCases.length);
+
   for (const item of legacyCases) {
-    const matched = normalSends.find((c) => argValue(c, "--subject") === item.subject);
-    assert.ok(matched, `missing send for ${item.subject}`);
-    assert.equal(argValue(matched, "--from"), item.expectedFrom, item.subject);
-    assert.equal(argValue(matched, "--type"), "handoff", item.subject);
+    const launch = allLaunches.find((c) => promptOf(c).includes(`Subject: ${item.subject}\n`));
+    assert.ok(launch, `missing launch for ${item.subject}`);
+    assert.ok(promptOf(launch).startsWith(`${HEADER}\nSubject: ${item.subject}\n\n正文`));
+    assert.equal(argValue(launch, "--worktree"), `path:${t.botDirs["主"]}`);
+    const rename = allRenames.find((c) => argValue(c, "--name") === `${item.expectedFrom}: ${item.subject}`);
+    assert.ok(rename, `missing rename for ${item.subject} from ${item.from}`);
   }
 
-  // 2) Orca 会话内重发失败条目（含默认 app:a2orca 与旧 a2orca）均省略 --from
+  // 旧 outbox entry 模式（entryChats 为空）重发时也是 launch 新入口会话并记住。
   const t2 = setup();
-  t2.run(["send", "--text", "x"], { A2ORCA_STUB_FAIL: "orchestration send" });
-  assert.equal(t2.outbox()[0].status, "failed");
-  assert.equal(t2.outbox()[0].from, "app:a2orca");
-
-  const r = t2.run(["retry"], { ORCA_AGENT_SESSION_ID: "session-1" });
-  assert.equal(r.status, 0, r.stderr);
-
-  const sends = t2.calls().filter((c) => c[0] === "orchestration" && c[1] === "send");
-  const last = sends[sends.length - 1];
-  assert.equal(last.includes("--from"), false);
+  const legacyEntry = outboxMod.createEntry(t2.outboxDir, {
+    bot: "主",
+    subject: "[入口] 旧入口",
+    body: "旧正文",
+    from: "app:a2orca",
+    chatMode: "entry",
+    chatId: null,
+  });
+  outboxMod.updateEntry(t2.outboxDir, legacyEntry.id, { status: "failed", error: "timeout", attempts: 1 });
+  const rr = t2.run(["retry"], { A2ORCA_STUB_CHAT_ID: "chat-legacy-entry" });
+  assert.equal(rr.status, 0, rr.stderr);
+  const calls2 = t2.calls();
+  assert.equal(legacyOrchestrationCalls(calls2).length, 0);
+  assert.equal(launches(calls2).length, 1);
+  assert.equal(argValue(renames(calls2)[0], "--name"), "[入口] 主");
+  assert.equal(t2.config().entryChats["主"], "chat-legacy-entry");
   assert.equal(t2.outbox()[0].status, "sent");
 });
 
-test("send：第一次落到 --chat new，成功后记住入口会话并改名", () => {
+test("send：第一次在 bot 主目录 launch，成功后记住入口会话并改名 [入口] bot", () => {
   const t = setup();
   const r = t.run(["send", "--text", "hello", "--title", "标题"], { A2ORCA_STUB_CHAT_ID: "chat-fixed-1" });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout, "");
 
   const calls = t.calls();
-  const send = calls.find((c) => c[0] === "orchestration" && c[1] === "send");
-  assert.equal(argValue(send, "--chat"), "new");
-  assert.equal(argValue(send, "--type"), "handoff");
-  assert.equal(argValue(send, "--from"), "app:a2orca");
+  const launch = launches(calls)[0];
+  assert.equal(argValue(launch, "--worktree"), `path:${t.botDirs["主"]}`);
+  assert.equal(argValue(launch, "--agent"), "pi");
+  assert.equal(argValue(launch, "--surface"), "chat");
+  assert.equal(argValue(launch, "--environment"), "local");
+  assert.ok(promptOf(launch).startsWith(`${HEADER}\nSubject: [入口] 标题\n\n`));
+  assert.equal(launch.includes("--from"), false);
 
-  const rename = calls.find((c) => c[0] === "chat" && c[1] === "rename");
+  const rename = renames(calls)[0];
   assert.equal(argValue(rename, "--session"), "chat-fixed-1");
   assert.equal(argValue(rename, "--name"), "[入口] 主");
+  assert.equal(argValue(rename, "--environment"), "local");
 
   assert.equal(t.config().entryChats["主"], "chat-fixed-1");
 
@@ -564,33 +701,40 @@ test("send：第一次落到 --chat new，成功后记住入口会话并改名",
   assert.equal(entry.chatId, "chat-fixed-1");
   assert.equal(entry.subject, "[入口] 标题");
   assert.ok(entry.body.includes("来源：标题"));
-  assert.ok(entry.messageId);
+  assert.equal(entry.body.includes(HEADER), false);
+  assert.equal(entry.messageId, null);
 });
 
-test("send：第二次直接用固定入口会话，不再 new、不再改名", () => {
+test("send：第二次直接用固定入口会话（agent send），不再 launch、不再改名", () => {
   const t = setup();
   t.run(["send", "--text", "first"], { A2ORCA_STUB_CHAT_ID: "chat-fixed-1" });
   const r = t.run(["send", "--text", "second"], { A2ORCA_STUB_CHAT_ID: "chat-should-not-be-used" });
   assert.equal(r.status, 0, r.stderr);
 
   const calls = t.calls();
-  const sends = calls.filter((c) => c[0] === "orchestration" && c[1] === "send");
-  assert.equal(sends.length, 2);
-  assert.equal(argValue(sends[1], "--chat"), "chat-fixed-1");
-  assert.ok(!sends[1].includes("new"));
-  assert.equal(calls.filter((c) => c[0] === "chat").length, 1);
+  assert.equal(launches(calls).length, 1);
+  const sends = agentSends(calls);
+  assert.equal(sends.length, 1);
+  assert.equal(argValue(sends[0], "--id"), "chat-fixed-1");
+  assert.ok(promptOf(sends[0]).startsWith(`${HEADER}\nSubject: [入口] 选中内容 6 字\n\n`));
+  assert.equal(renames(calls).length, 1);
+  assert.equal(t.config().entryChats["主"], "chat-fixed-1");
 });
 
-test("send --dry-run：已有入口会话时 argv 里就是那个固定 id", () => {
+test("send --dry-run：已有入口会话时 argv 就是 agent send 的固定 id", () => {
   const t = setup();
   t.run(["send", "--text", "first"], { A2ORCA_STUB_CHAT_ID: "chat-fixed-9" });
   const r = t.run(["send", "--dry-run", "--text", "x"]);
   assert.equal(r.status, 0, r.stderr);
   const out = JSON.parse(r.stdout);
-  assert.equal(argValue(out.argv, "--chat"), "chat-fixed-9");
+  assert.equal(out.argv[0], "agent");
+  assert.equal(out.argv[1], "send");
+  assert.equal(argValue(out.argv, "--id"), "chat-fixed-9");
+  assert.equal(argValue(out.argv, "--environment"), "local");
+  assert.equal(out.argv.includes("--from"), false);
 });
 
-test("send：正文带上 url / 来源 App / 文件，instruction 用默认话术", () => {
+test("send：正文带上 url / 来源 App / 文件，instruction 用默认话术；outbox 保持原正文格式", () => {
   const t = setup();
   const r = t.run([
     "send",
@@ -607,23 +751,23 @@ test("send：正文带上 url / 来源 App / 文件，instruction 用默认话�
   ]);
   assert.equal(r.status, 0, r.stderr);
   const [entry] = t.outbox();
-  assert.equal(
-    entry.body,
-    [
-      "来源：P",
-      "URL：https://e.test/p",
-      "来源 App：Chrome",
-      "",
-      "选中内容：",
-      "> 一",
-      "> 二",
-      "",
-      "文件：",
-      "- /tmp/a.txt",
-      "",
-      "指令：请按上下文处理，必要时先问我。",
-    ].join("\n")
-  );
+  const expected = [
+    "来源：P",
+    "URL：https://e.test/p",
+    "来源 App：Chrome",
+    "",
+    "选中内容：",
+    "> 一",
+    "> 二",
+    "",
+    "文件：",
+    "- /tmp/a.txt",
+    "",
+    "指令：请按上下文处理，必要时先问我。",
+  ].join("\n");
+  assert.equal(entry.body, expected);
+  const launch = launches(t.calls())[0];
+  assert.ok(promptOf(launch).endsWith(`\n\n${expected}`));
 });
 
 test("send：--body-file / stdin 与 --text-file - 都能读正文", () => {
@@ -632,14 +776,33 @@ test("send：--body-file / stdin 与 --text-file - 都能读正文", () => {
   assert.equal(r.status, 0, r.stderr);
   const [entry] = t.outbox();
   assert.ok(entry.body.includes("> stdin 里的话"));
+  assert.ok(promptOf(launches(t.calls())[0]).includes("> stdin 里的话"));
 });
 
-test("send：--to 用 --bot 指定的 bot，subject 用它的名字无关", () => {
+test("send：--bot 指定的 bot 用它自己的主目录 launch，并按它记住入口", () => {
   const t = setup();
   t.run(["send", "--text", "x", "--bot", "Eggbot"], { A2ORCA_STUB_CHAT_ID: "chat-egg" });
-  const send = t.calls().find((c) => c[0] === "orchestration");
-  assert.equal(argValue(send, "--to"), "bot:Eggbot");
+  const calls = t.calls();
+  const launch = launches(calls)[0];
+  assert.equal(argValue(launch, "--worktree"), `path:${t.botDirs.Eggbot}`);
+  assert.equal(argValue(renames(calls)[0], "--name"), "[入口] Eggbot");
   assert.equal(t.config().entryChats["Eggbot"], "chat-egg");
+});
+
+test("send：bot 主目录按 HOME 解析，bot 不存在时清晰报错且不调用 orca", () => {
+  const t = setup();
+  const dry = t.run(["send", "--dry-run", "--bot", "不存在的bot", "--text", "x"]);
+  assert.notEqual(dry.status, 0);
+  assert.match(dry.stderr, /找不到 bot：不存在的bot/);
+  assert.deepEqual(t.calls(), []);
+
+  const real = t.run(["send", "--bot", "不存在的bot", "--text", "x"]);
+  assert.equal(real.status, 2);
+  assert.match(real.stderr, /找不到 bot：不存在的bot/);
+  assert.deepEqual(t.calls(), []);
+  const [entry] = t.outbox();
+  assert.equal(entry.status, "failed");
+  assert.match(entry.error, /找不到 bot：不存在的bot/);
 });
 
 test("send：--source-app 允许空值，正文不写来源 App 行", () => {
@@ -663,12 +826,13 @@ test("send：空输入不发送，stderr 提示并退出 3，不写 outbox", () 
 
 test("send：失败重试一次，仍失败则 exit 2、标记 failed、弹通知", () => {
   const t = setup();
-  const r = t.run(["send", "--text", "x"], { A2ORCA_STUB_FAIL: "orchestration send" });
+  const r = t.run(["send", "--text", "x"], { A2ORCA_STUB_FAIL: "agent launch" });
   assert.equal(r.status, 2);
   assert.match(r.stderr, /没送出去/);
 
-  const sends = t.calls().filter((c) => c[0] === "orchestration" && c[1] === "send");
-  assert.equal(sends.length, 2);
+  const calls = t.calls();
+  assert.equal(legacyOrchestrationCalls(calls).length, 0);
+  assert.equal(launches(calls).length, 2);
 
   const [entry] = t.outbox();
   assert.equal(entry.status, "failed");
@@ -683,7 +847,7 @@ test("send：失败重试一次，仍失败则 exit 2、标记 failed、弹通�
 
 test("retry：把 failed 条目重发成功并标 sent", () => {
   const t = setup();
-  t.run(["send", "--text", "x"], { A2ORCA_STUB_FAIL: "orchestration send" });
+  t.run(["send", "--text", "x"], { A2ORCA_STUB_FAIL: "agent launch" });
   assert.equal(t.outbox()[0].status, "failed");
 
   const q = t.run(["queue"]);
@@ -697,30 +861,43 @@ test("retry：把 failed 条目重发成功并标 sent", () => {
 
 test("retry：还失败时保持 failed 并 exit 2", () => {
   const t = setup();
-  t.run(["send", "--text", "x"], { A2ORCA_STUB_FAIL: "orchestration send" });
-  const r = t.run(["retry"], { A2ORCA_STUB_FAIL: "orchestration send" });
+  t.run(["send", "--text", "x"], { A2ORCA_STUB_FAIL: "agent launch" });
+  const r = t.run(["retry"], { A2ORCA_STUB_FAIL: "agent launch" });
   assert.equal(r.status, 2);
   assert.equal(t.outbox()[0].status, "failed");
 });
 
-test("send：入口会话已失效时重试用新会话，并更新记录的 id", () => {
+test("send：入口会话已失效（chat was closed）时 fallback 用 launch 建新入口并更新配置", () => {
   const t = setup();
   t.run(["send", "--text", "first"], { A2ORCA_STUB_CHAT_ID: "chat-dead" });
   const r = t.run(["send", "--text", "second"], {
     A2ORCA_STUB_FAIL: "chat-dead",
-    A2ORCA_STUB_FAIL_MSG: "session not found: chat-dead",
+    A2ORCA_STUB_FAIL_MSG: "chat was closed",
     A2ORCA_STUB_CHAT_ID: "chat-alive",
   });
   assert.equal(r.status, 0, r.stderr);
 
-  const sends = t.calls().filter((c) => c[0] === "orchestration" && c[1] === "send");
-  assert.equal(argValue(sends[sends.length - 2], "--chat"), "chat-dead");
-  assert.equal(argValue(sends[sends.length - 1], "--chat"), "new");
+  const calls = t.calls();
+  assert.equal(legacyOrchestrationCalls(calls).length, 0);
+  assert.equal(launches(calls).length, 2);
+  const sends = agentSends(calls);
+  assert.equal(sends.length, 1);
+  assert.equal(argValue(sends[0], "--id"), "chat-dead");
+  const lastLaunch = launches(calls)[launches(calls).length - 1];
+  assert.equal(argValue(lastLaunch, "--worktree"), `path:${t.botDirs["主"]}`);
+  assert.ok(promptOf(lastLaunch).includes("> second"));
+
+  const allRenames = renames(calls);
+  assert.equal(allRenames.length, 2);
+  assert.equal(argValue(allRenames[1], "--session"), "chat-alive");
+  assert.equal(argValue(allRenames[1], "--name"), "[入口] 主");
   assert.equal(t.config().entryChats["主"], "chat-alive");
-  assert.equal(t.outbox().filter((e) => e.status === "sent").length, 2);
+  const sent = t.outbox().filter((e) => e.status === "sent");
+  assert.equal(sent.length, 2);
+  assert.equal(sent.find((e) => e.subject.includes("选中内容 6 字")).chatId, "chat-alive");
 });
 
-test("send：瞬时失败（busy）不抛弃入口会话，重试仍用原 chat", () => {
+test("send：瞬时失败（busy）不抛弃入口会话，重试仍用原 chatId 且不新建", () => {
   const t = setup();
   t.run(["send", "--text", "first"], { A2ORCA_STUB_CHAT_ID: "chat-fixed" });
   const r = t.run(["send", "--text", "second"], {
@@ -730,18 +907,20 @@ test("send：瞬时失败（busy）不抛弃入口会话，重试仍用原 chat"
   });
   assert.equal(r.status, 0, r.stderr);
 
-  const sends = t.calls().filter((c) => c[0] === "orchestration" && c[1] === "send");
-  assert.equal(argValue(sends[0], "--chat"), "new");
-  assert.equal(argValue(sends[1], "--chat"), "chat-fixed");
-  assert.equal(argValue(sends[2], "--chat"), "chat-fixed");
+  const calls = t.calls();
+  assert.equal(launches(calls).length, 1);
+  const sends = agentSends(calls);
+  assert.equal(sends.length, 2);
+  assert.equal(argValue(sends[0], "--id"), "chat-fixed");
+  assert.equal(argValue(sends[1], "--id"), "chat-fixed");
   assert.equal(t.config().entryChats["主"], "chat-fixed");
-  assert.equal(t.calls().filter((c) => c[0] === "chat" && c[1] === "rename").length, 1);
+  assert.equal(renames(calls).length, 1);
   assert.equal(t.outbox().filter((e) => e.status === "sent").length, 2);
 });
 
-test("retry：用配置里最新的 entryChats，不用条目里的旧 chatId", () => {
+test("retry：用配置里最新的 entryChats（agent send），不用条目里的旧 chatId", () => {
   const t = setup();
-  t.run(["send", "--text", "queued", "--title", "T"], { A2ORCA_STUB_FAIL: "orchestration send" });
+  t.run(["send", "--text", "queued", "--title", "T"], { A2ORCA_STUB_FAIL: "agent launch" });
   const [failed] = t.outbox();
   assert.equal(failed.status, "failed");
   assert.equal(failed.chatId, null);
@@ -753,8 +932,9 @@ test("retry：用配置里最新的 entryChats，不用条目里的旧 chatId", 
   const r = t.run(["retry"]);
   assert.equal(r.status, 0, r.stderr);
 
-  const sends = t.calls().filter((c) => c[0] === "orchestration" && c[1] === "send");
-  assert.equal(argValue(sends[sends.length - 1], "--chat"), "chat-established");
+  const sends = agentSends(t.calls());
+  assert.equal(sends.length, 1);
+  assert.equal(argValue(sends[sends.length - 1], "--id"), "chat-established");
   assert.equal(t.config().entryChats["主"], "chat-established");
   const retried = t.outbox().find((e) => e.subject === "[入口] T");
   assert.equal(retried.status, "sent");
@@ -765,7 +945,9 @@ test("send：旗标值可以以 -- 开头（--总结 / ---divider / --notes.txt�
   const t = setup();
   const a = t.run(["send", "--dry-run", "--text", "hello", "--instruction", "--总结"]);
   assert.equal(a.status, 0, a.stderr);
-  assert.ok(JSON.parse(a.stdout).body.endsWith("指令：--总结"));
+  const aOut = JSON.parse(a.stdout);
+  assert.ok(aOut.body.endsWith("指令：--总结"));
+  assert.ok(promptOf(aOut.argv).endsWith("指令：--总结"));
 
   const b = t.run(["send", "--dry-run", "--text", "---divider"]);
   assert.equal(b.status, 0, b.stderr);
@@ -833,9 +1015,10 @@ test("target：无参打印当前目标，有参写入配置", () => {
 test("target：写入后 send 默认发给新的目标 bot", () => {
   const t = setup();
   t.run(["target", "Eggbot"]);
-  t.run(["send", "--text", "x"]);
-  const send = t.calls().find((c) => c[0] === "orchestration");
-  assert.equal(argValue(send, "--to"), "bot:Eggbot");
+  t.run(["send", "--text", "x"], { A2ORCA_STUB_CHAT_ID: "chat-egg-target" });
+  const launch = launches(t.calls())[0];
+  assert.equal(argValue(launch, "--worktree"), `path:${t.botDirs.Eggbot}`);
+  assert.equal(t.config().entryChats["Eggbot"], "chat-egg-target");
 });
 
 test("queue：空队列说清楚，不报错", () => {
@@ -894,16 +1077,17 @@ function runAsync(t, args, extraEnv = {}) {
   });
 }
 
-test("并发：3 个进程同时首次发给同一 bot，只建一个入口会话", async () => {
+test("并发：3 个进程同时首次发给同一 bot，只 launch 一个入口会话", async () => {
   const t = setup();
   const env = { A2ORCA_STUB_CHAT_ID: "chat-single" };
   const results = await Promise.all(Array.from({ length: 3 }, () => runAsync(t, ["send", "--text", "x"], env)));
   for (const r of results) assert.equal(r.status, 0, r.stderr);
 
-  const sends = t.calls().filter((c) => c[0] === "orchestration" && c[1] === "send");
-  assert.equal(sends.length, 3);
-  assert.equal(sends.filter((c) => argValue(c, "--chat") === "new").length, 1);
-  assert.equal(t.calls().filter((c) => c[0] === "chat" && c[1] === "rename").length, 1);
+  const calls = t.calls();
+  assert.equal(legacyOrchestrationCalls(calls).length, 0);
+  assert.equal(launches(calls).length, 1);
+  assert.equal(agentSends(calls).length, 2);
+  assert.equal(renames(calls).length, 1);
   assert.equal(t.config().entryChats["主"], "chat-single");
   assert.equal(t.outbox().filter((e) => e.status === "sent").length, 3);
 });

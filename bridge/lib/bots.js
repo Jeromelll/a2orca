@@ -85,6 +85,42 @@ function readBotsDir(botsDir) {
   return names.length ? names : null;
 }
 
+// 解析目标 bot 的主目录与 agent：读 ~/.orca/bots/<dir>/bot.json，按 name 匹配。
+// 新通道 `orca agent launch --worktree path:<bot 主目录>` 需要这两个值。
+// HOME 取 env.HOME（测试用临时 HOME 构造假 bot 目录），没有才退回 os.homedir()。
+function botsRoot(env = process.env) {
+  const home = (env && env.HOME) || os.homedir();
+  return path.join(home, ".orca", "bots");
+}
+
+function resolveBot({ bot, env = process.env } = {}) {
+  const name = String(bot == null ? "" : bot).trim();
+  if (!name) return { ok: false, error: "目标 bot 不能为空" };
+  const root = botsRoot(env);
+  let entries;
+  try {
+    entries = fs.readdirSync(root, { withFileTypes: true });
+  } catch (e) {
+    return { ok: false, error: `找不到 bot：${name}（读不到 ${root}：${(e && e.code) || e.message}）` };
+  }
+  entries.sort((a, b) => a.name.localeCompare(b.name));
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const dir = path.join(root, entry.name);
+    let meta;
+    try {
+      meta = JSON.parse(fs.readFileSync(path.join(dir, "bot.json"), "utf8"));
+    } catch {
+      continue;
+    }
+    if (!meta || String(meta.name || "").trim() !== name) continue;
+    const agent = String(meta.agent || "").trim();
+    if (!agent) return { ok: false, error: `bot ${name} 的 bot.json 缺少 agent（${path.join(dir, "bot.json")}）` };
+    return { ok: true, name, home: dir, dir, agent, meta };
+  }
+  return { ok: false, error: `找不到 bot：${name}（${root} 下没有 name 匹配的 bot.json）` };
+}
+
 // 同步刷新一次（后台子进程里跑）。失败返回 false，不写缓存。
 function refreshCache({ bin, cachePath, env = process.env, timeoutMs = LIST_TIMEOUT_MS } = {}) {
   if (!bin || !cachePath) return false;
@@ -175,6 +211,8 @@ if (require.main === module) {
 module.exports = {
   getBotNames,
   readBotsDir,
+  resolveBot,
+  botsRoot,
   refreshCache,
   spawnRefresh,
   CACHE_TTL_MS,

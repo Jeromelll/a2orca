@@ -3,9 +3,17 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { isStaleSessionError, sendArgv, resolveFrom } = require("../bridge/lib/send");
+const {
+  isStaleSessionError,
+  agentLaunchArgv,
+  agentSendArgv,
+  buildPrompt,
+  newChatTitle,
+  resolveFrom,
+  extractLaunchSessionId,
+} = require("../bridge/lib/send");
 
-test("isStaleSessionError：只有明确的会话失效才算失效", () => {
+test("isStaleSessionError：只有明确的会话失效/关闭才算失效", () => {
   const stale = [
     "session not found",
     "session does not exist",
@@ -17,6 +25,13 @@ test("isStaleSessionError：只有明确的会话失效才算失效", () => {
     "会话不存在",
     "会话已失效",
     "无效的会话",
+    "chat was closed",
+    "session has ended",
+    "has ended",
+    "session is not live",
+    "not live",
+    "会话已关闭",
+    "会话已结束",
   ];
   for (const msg of stale) assert.equal(isStaleSessionError(msg), true, msg);
 
@@ -33,52 +48,81 @@ test("isStaleSessionError：只有明确的会话失效才算失效", () => {
   for (const msg of transient) assert.equal(isStaleSessionError(msg), false, msg);
 });
 
-test("sendArgv：入口会话固定 id 与 new 的 argv 形状含 --environment local 与 --type handoff", () => {
-  assert.deepEqual(sendArgv({ bot: "主", chat: "chat-1", subject: "s", from: "app:a2orca" }), [
-    "orchestration",
+test("agentLaunchArgv：在 bot 主目录 launch 结构化聊天，--environment local", () => {
+  assert.deepEqual(
+    agentLaunchArgv({ bot: "主", agent: "pi", home: "/Users/me/.orca/bots/bot", prompt: "hello" }),
+    [
+      "agent",
+      "launch",
+      "--environment",
+      "local",
+      "--agent",
+      "pi",
+      "--worktree",
+      "path:/Users/me/.orca/bots/bot",
+      "--surface",
+      "chat",
+      "--prompt",
+      "hello",
+      "--json",
+    ]
+  );
+});
+
+test("agentSendArgv：已有会话用 agent send --id 复用", () => {
+  assert.deepEqual(agentSendArgv({ chatId: "chat-1", prompt: "hello" }), [
+    "agent",
     "send",
     "--environment",
     "local",
-    "--to",
-    "bot:主",
-    "--chat",
+    "--id",
     "chat-1",
-    "--type",
-    "handoff",
-    "--subject",
-    "s",
-    "--body-file",
-    "-",
-    "--from",
-    "app:a2orca",
+    "--text",
+    "hello",
     "--json",
-    "--full",
   ]);
-  assert.equal(sendArgv({ bot: "主", chat: null, subject: "s", from: "" }).includes("new"), true);
 });
 
-test("resolveFrom：默认/空/旧别名统一归一化为 app:a2orca，Orca 会话内省略，其它显式句柄原样保留", () => {
-  const outsideEnv = {};
-  const orcaAgentEnv = { ORCA_AGENT_SESSION_ID: "sess-1" };
-  const orcaTermEnv = { ORCA_TERMINAL_HANDLE: "term-1" };
+test("buildPrompt：单向派活头 + Subject + 正文，不含回信指令", () => {
+  const body = "来源：Safari\n\n选中内容：\n> x\n\n指令：总结";
+  const prompt = buildPrompt({ subject: "[入口] 标题", body });
+  assert.equal(
+    prompt,
+    ["[来自 A2Orca（单向派活，无需回信）]", "Subject: [入口] 标题", "", body].join("\n")
+  );
+  assert.equal(prompt.includes("orchestration reply"), false);
+  assert.equal(prompt.includes("botRequest"), false);
+  assert.equal(prompt.includes("Reply:"), false);
+});
 
+test("newChatTitle：from: subject，最多 80 字", () => {
+  assert.equal(newChatTitle({ from: "app:a2orca", subject: "帮我看看" }), "app:a2orca: 帮我看看");
+  assert.equal(newChatTitle({ from: "ext:orca-select", subject: "标题" }), "ext:orca-select: 标题");
+  assert.equal(newChatTitle({ from: "", subject: "标题" }), "app:a2orca: 标题");
+  const long = newChatTitle({ from: "app:a2orca", subject: "长".repeat(200) });
+  assert.equal(long.length, 80);
+});
+
+test("extractLaunchSessionId：取 result.outcome.sessionId", () => {
+  assert.equal(
+    extractLaunchSessionId({ ok: true, result: { outcome: { sessionId: "sess-1", worktreeId: "wt" } } }),
+    "sess-1"
+  );
+  assert.equal(extractLaunchSessionId({ ok: true, result: {} }), null);
+});
+
+test("resolveFrom：默认/空/旧别名统一归一化为 app:a2orca，显式句柄原样保留", () => {
   for (const input of [undefined, null, "", "   ", "a2orca", "app:a2orca"]) {
-    assert.equal(resolveFrom({ from: input, env: outsideEnv }), "app:a2orca", `outside: ${String(input)}`);
-    assert.equal(resolveFrom({ from: input, env: orcaAgentEnv }), "", `orcaAgent: ${String(input)}`);
-    assert.equal(resolveFrom({ from: input, env: orcaTermEnv }), "", `orcaTerm: ${String(input)}`);
+    assert.equal(resolveFrom({ from: input }), "app:a2orca", `input: ${String(input)}`);
   }
 
-  // orca_session_id 是聊天身份，不能从 --from 指名；和旧别名一样按默认句柄归一化
+  // orca_session_id 是聊天身份，不是发件人句柄；和旧别名一样按默认句柄归一化
   for (const bad of ["orca_session_id:74802563-8c24-4339-837e-57806c2f4eb0", "  ORCA_SESSION_ID:abc  "]) {
-    assert.equal(resolveFrom({ from: bad, env: outsideEnv }), "app:a2orca", `outside: ${bad}`);
-    assert.equal(resolveFrom({ from: bad, env: orcaAgentEnv }), "", `orcaAgent: ${bad}`);
-    assert.equal(resolveFrom({ from: bad, env: orcaTermEnv }), "", `orcaTerm: ${bad}`);
+    assert.equal(resolveFrom({ from: bad }), "app:a2orca", `bad: ${bad}`);
   }
 
   // Chrome 扩展及其它显式句柄原样保留，不被改写
-  assert.equal(resolveFrom({ from: "ext:orca-select", env: outsideEnv }), "ext:orca-select");
-  assert.equal(resolveFrom({ from: "ext:orca-select", env: orcaAgentEnv }), "ext:orca-select");
-  assert.equal(resolveFrom({ from: "bot:Custom", env: outsideEnv }), "bot:Custom");
-  assert.equal(resolveFrom({ from: "bot:A2ORCA", env: outsideEnv }), "bot:A2ORCA");
-  assert.equal(resolveFrom({ from: "bot:A2ORCA", env: orcaAgentEnv }), "bot:A2ORCA");
+  assert.equal(resolveFrom({ from: "ext:orca-select" }), "ext:orca-select");
+  assert.equal(resolveFrom({ from: "bot:Custom" }), "bot:Custom");
+  assert.equal(resolveFrom({ from: "bot:A2ORCA" }), "bot:A2ORCA");
 });

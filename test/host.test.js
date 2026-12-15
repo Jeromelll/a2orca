@@ -4,7 +4,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 
 const { handleRequest } = require("../native/host");
-const { sendArgv } = require("../bridge/lib/send");
+const { agentLaunchArgv } = require("../bridge/lib/send");
 
 function deps(overrides = {}) {
   const calls = [];
@@ -85,26 +85,25 @@ test("host：v0.1.2 旧请求没有 type 时按 ask 原样转发，argv 与旧�
   assert.equal(opts.from, "ext:orca-select");
   assert.equal(opts.notify, false);
 
-  assert.deepEqual(sendArgv({ bot: opts.bot, chat: "new", subject: opts.subject, from: opts.from }), [
-    "orchestration",
-    "send",
-    "--environment",
-    "local",
-    "--to",
-    "bot:主",
-    "--chat",
-    "new",
-    "--type",
-    "handoff",
-    "--subject",
-    "[划词] 兼容测试",
-    "--body-file",
-    "-",
-    "--from",
-    "ext:orca-select",
-    "--json",
-    "--full",
-  ]);
+  // 宿主只拼请求交给 performSend；新通道的 argv 由 bridge/lib/send 生成。
+  assert.deepEqual(
+    agentLaunchArgv({ bot: opts.bot, agent: "pi", home: "/tmp/.orca/bots/bot", prompt: "旧扩展形状 body" }),
+    [
+      "agent",
+      "launch",
+      "--environment",
+      "local",
+      "--agent",
+      "pi",
+      "--worktree",
+      "path:/tmp/.orca/bots/bot",
+      "--surface",
+      "chat",
+      "--prompt",
+      "旧扩展形状 body",
+      "--json",
+    ]
+  );
 });
 
 test("host：旧形状即使混进 text 也不套新模板，仍用它的 subject/body", () => {

@@ -9,11 +9,20 @@ const os = require("node:os");
 const path = require("node:path");
 
 const { composeBody, buildSubject, buildNewChatSubject } = require("./lib/compose");
-const { loadConfig, setTarget, paths } = require("./lib/config");
+const { loadConfig, readConfig, setTarget, paths } = require("./lib/config");
 const { planScreenshots, storeScreenshots } = require("./lib/screenshots");
 const { resolveChat } = require("./lib/entry");
+const { resolveBot } = require("./lib/bots");
 const { listEntries, byStatus } = require("./lib/outbox");
-const { performSend, resendEntry, sendArgv, resolveFrom, DEFAULT_FROM } = require("./lib/send");
+const {
+  performSend,
+  resendEntry,
+  agentLaunchArgv,
+  agentSendArgv,
+  buildPrompt,
+  resolveFrom,
+  DEFAULT_FROM,
+} = require("./lib/send");
 const { findOrca, runOrcaJson } = require("./lib/orca");
 
 const USAGE = [
@@ -141,7 +150,8 @@ function readTextFile(file) {
 
 function cmdSend(argv, env) {
   const opts = parseSendArgs(argv);
-  const config = loadConfig({ env });
+  // dry-run 只读配置：不能因为「只打印」就创建 config.json 或任何目录。
+  const config = opts.dryRun ? readConfig({ env }) : loadConfig({ env });
 
   let text = "";
   if (opts.text !== undefined) text = opts.text;
@@ -188,12 +198,28 @@ function cmdSend(argv, env) {
   };
 
   if (opts.dryRun) {
-    // dry-run 只规划持久路径，不落盘（不创建 screenshots 目录、不复制文件）。
+    // dry-run 只规划持久路径，不落盘（不创建 screenshots 目录、不复制文件、不调用 orca）。
     const { body, subject } = buildMessage(planScreenshots(images, { env }));
     const resolved = resolveChat({ config, bot, mode });
-    const argvOut = sendArgv({ bot, chat: resolved.chat, subject, from: resolveFrom({ from, env }) });
+    const fromValue = resolveFrom({ from, env });
+    const prompt = buildPrompt({ subject, body });
+    let argvOut;
+    if (resolved.chat) {
+      argvOut = agentSendArgv({ chatId: resolved.chat, prompt });
+    } else {
+      const botInfo = resolveBot({ bot, env });
+      if (!botInfo.ok) {
+        process.stderr.write(`a2orca：${botInfo.error}\n`);
+        return 2;
+      }
+      argvOut = agentLaunchArgv({ bot, agent: botInfo.agent, home: botInfo.home, prompt });
+    }
     process.stdout.write(
-      `${JSON.stringify({ argv: argvOut, body, subject, bot, chatMode: resolved.mode }, null, 2)}\n`
+      `${JSON.stringify(
+        { argv: argvOut, body, prompt, subject, bot, chatMode: resolved.mode, from: fromValue },
+        null,
+        2
+      )}\n`
     );
     return 0;
   }

@@ -39,23 +39,30 @@ if (failOnce && joined.includes(failOnce)) {
 function out(o) {
   process.stdout.write(JSON.stringify(o) + "\\n");
 }
-if (args[0] === "orchestration" && args[1] === "send") {
-  if (process.stdin.isTTY !== true) {
-    try {
-      fs.readFileSync(0);
-    } catch (e) {}
-  }
+if (args[0] === "agent" && args[1] === "launch") {
+  const sessionId = process.env.A2ORCA_STUB_CHAT_ID || "chat-new-1";
   out({
     ok: true,
     result: {
-      message: {
-        id: "msg-" + (process.env.A2ORCA_STUB_MSG_ID || "1"),
-        to_handle: "orca_session_id:" + (process.env.A2ORCA_STUB_CHAT_ID || "chat-new-1"),
+      outcome: {
+        sessionId,
+        worktreeId: "wt-" + sessionId,
+        kind: "chat",
       },
     },
   });
+} else if (args[0] === "agent" && args[1] === "send") {
+  out({
+    ok: true,
+    result: {
+      status: "accepted",
+      messageId: "msg-" + (process.env.A2ORCA_STUB_MSG_ID || "1"),
+    },
+  });
 } else if (args[0] === "chat" && args[1] === "rename") {
-  out({ ok: true, result: {} });
+  out({ ok: true, result: { applied: true } });
+} else if (args[0] === "orchestration" && args[1] === "send") {
+  out({ ok: false, error: "legacy orchestration send 不应再被调用" });
 } else if (args[0] === "bot" && args[1] === "list") {
   out({ ok: true, result: { bots: [{ name: "主" }, { name: "Eggbot" }, { name: "投研｜周会" }] } });
 } else if (args[0] === "status") {
@@ -84,4 +91,16 @@ function writeOsascriptStub(dir) {
   );
 }
 
-module.exports = { writeStubOrca, writeOsascriptStub };
+// 在临时 HOME 下造一个假 bot 目录：<home>/.orca/bots/<dir>/bot.json。
+function writeFakeBot(home, { name = "主", dir = null, agent = "pi", extra = {} } = {}) {
+  const botDir = dir || (name === "主" ? "bot" : `bot-${encodeURIComponent(name)}`);
+  const full = path.join(home, ".orca", "bots", botDir);
+  fs.mkdirSync(full, { recursive: true });
+  fs.writeFileSync(
+    path.join(full, "bot.json"),
+    JSON.stringify({ id: `id-${botDir}`, name, agent, ...extra }, null, 2)
+  );
+  return full;
+}
+
+module.exports = { writeStubOrca, writeOsascriptStub, writeFakeBot };
