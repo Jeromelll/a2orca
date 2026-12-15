@@ -33,14 +33,21 @@ test("isStaleSessionError：只有明确的会话失效/关闭才算失效", () 
     { code: "chat_not_found" },
     { code: "session_not_found" },
     { code: "agent_session_not_found" },
+    { code: "agent_unknown", message: "No agent on this Orca" },
+    { code: "agent_invalid_id" },
+    { code: "agent_not_found" },
     { code: "chat_closed", message: "whatever" },
     { code: "CHAT_NOT_FOUND" },
+    "agent_unknown",
+    "agent_invalid_id",
   ];
   for (const msg of stale) assert.equal(isStaleSessionError(msg), true, JSON.stringify(msg));
 
-  // 结构化 code 优先：明确非 stale 的 code 即使 message 里有泛化字眼也不判 stale。
-  assert.equal(isStaleSessionError({ code: "invalid_argument", message: "chat was closed" }), false);
-  assert.equal(isStaleSessionError({ code: "bot_not_found", message: "session not found" }), false);
+  // 非 stale 的泛化 code 不直接判 false，要继续看 message/text 的 stale 线索。
+  assert.equal(isStaleSessionError({ code: "invalid_argument", message: "chat was closed" }), true);
+  assert.equal(isStaleSessionError({ code: "runtime_error", message: "session has ended" }), true);
+  assert.equal(isStaleSessionError({ code: "invalid_argument", message: "bad prompt" }), false);
+  assert.equal(isStaleSessionError({ code: "bot_not_found", message: "bot missing" }), false);
   // 泛匹配收窄：单独的 has ended / not live 不再误判。
   assert.equal(isStaleSessionError("has ended"), false);
   assert.equal(isStaleSessionError("not live"), false);

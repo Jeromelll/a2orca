@@ -42,6 +42,34 @@ if (failOnce && joined.includes(failOnce)) {
     failNow("stub transient: " + failOnce);
   }
 }
+// A2ORCA_STUB_FAIL_SCRIPT：按调用顺序返回的失败 JSON 数组（每项 null 表示本次正常放行）。
+const failScriptRaw = process.env.A2ORCA_STUB_FAIL_SCRIPT || "";
+if (failScriptRaw) {
+  let steps = [];
+  try {
+    steps = JSON.parse(failScriptRaw);
+  } catch (e) {
+    steps = [];
+  }
+  const counterFile = process.env.A2ORCA_STUB_SCRIPT_COUNTER;
+  let used = 0;
+  if (counterFile) {
+    try {
+      used = Number(fs.readFileSync(counterFile, "utf8")) || 0;
+    } catch (e) {
+      used = 0;
+    }
+  }
+  if (used < steps.length) {
+    const step = steps[used];
+    if (counterFile) fs.writeFileSync(counterFile, String(used + 1));
+    if (step) {
+      const text = typeof step === "string" ? step.trim() : JSON.stringify(step);
+      process.stdout.write((text.endsWith("\\n") ? text : text + "\\n"));
+      process.exit(1);
+    }
+  }
+}
 function out(o) {
   process.stdout.write(JSON.stringify(o) + "\\n");
 }

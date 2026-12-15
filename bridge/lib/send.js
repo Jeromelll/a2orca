@@ -13,7 +13,8 @@ const { notifyFailure } = require("./notify");
 
 const RETRY_DELAY_MS = 1500;
 const AGENT_CALL_TIMEOUT_MS = 30000;
-const RENAME_TIMEOUT_MS = 15000;
+const AGENT_TOTAL_BUDGET_MS = 32000;
+const RENAME_TIMEOUT_MS = 8000;
 const ENTRY_LOCK_WAIT_MS = 150000;
 const ENTRY_LOCK_STALE_MS = 300000;
 const NEW_CHAT_TITLE_MAX = 80;
@@ -104,10 +105,47 @@ function normalizeErrorCode(code) {
   return String(code == null ? "" : code).trim().toLowerCase();
 }
 
-function callTimeoutMs(timeoutMs) {
-  const n = Number(timeoutMs);
-  if (!Number.isFinite(n) || n <= 0) return AGENT_CALL_TIMEOUT_MS;
-  return Math.min(n, AGENT_CALL_TIMEOUT_MS);
+function totalBudgetMs(timeoutMs, budgetMs) {
+  const raw = budgetMs != null ? budgetMs : timeoutMs;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return AGENT_TOTAL_BUDGET_MS;
+  return Math.min(n, AGENT_TOTAL_BUDGET_MS);
+}
+
+function createBudget({ timeoutMs, budgetMs, now = Date.now } = {}) {
+  const totalMs = totalBudgetMs(timeoutMs, budgetMs);
+  const deadline = now() + totalMs;
+  return {
+    totalMs,
+    deadline,
+    remainingMs() {
+      return Math.max(0, deadline - now());
+    },
+  };
+}
+
+function nextCallTimeout(budget) {
+  if (!budget || typeof budget.remainingMs !== "function") {
+    return { ok: true, timeoutMs: AGENT_CALL_TIMEOUT_MS };
+  }
+  const remaining = budget.remainingMs();
+  if (remaining < 1) return { ok: false, timeoutMs: 0 };
+  return {
+    ok: true,
+    timeoutMs: Math.max(1, Math.min(AGENT_CALL_TIMEOUT_MS, Math.floor(remaining))),
+  };
+}
+
+// 重试前等待也计入总预算：剩余不足时只等到预算耗尽并返回 false，不再发起下一次 orca 调用。
+function waitForRetry(budget) {
+  if (!budget || typeof budget.remainingMs !== "function") {
+    sleepSync(RETRY_DELAY_MS);
+    return true;
+  }
+  const remaining = budget.remainingMs();
+  if (remaining < 1) return false;
+  sleepSync(Math.min(RETRY_DELAY_MS, Math.floor(remaining)));
+  return budget.remainingMs() >= 1;
 }
 
 function structuredError(json) {
@@ -131,7 +169,12 @@ function extractRetryLaunchId(data) {
 }
 
 function extractRetryRequestId(data) {
-  const id = data && (data.orchestrationRequestId || data.orchestration_request_id);
+  if (!data) return "";
+  const id =
+    data.orchestrationRequestId ||
+    data.orchestration_request_id ||
+    data.requestId ||
+    data.request_id;
   return id == null ? "" : String(id).trim();
 }
 
@@ -170,6 +213,12 @@ function unknownResultError(error) {
   return compactError(`结果未知，未自动重试，请先核对会话：${base}`);
 }
 
+function replayedFailureError(error) {
+  const base = compactError(error) || "没送出去";
+  if (base.includes("已按原 ID 重放仍未确认，请先核对会话")) return base;
+  return compactError(`已按原 ID 重放仍未确认，请先核对会话：${base}`);
+}
+
 function launchOutcomeError(outcome, result) {
   const kind = String(outcome.kind).trim();
   const worktreeId = outcome.worktreeId || (result && result.worktreeId) || "未知";
@@ -179,10 +228,20 @@ function launchOutcomeError(outcome, result) {
   return `该 bot/agent 无法以 chat 模式启动（${detail.join("，")}），未记为已派活；请在 Orca 里确认是否开了终端会话`;
 }
 
-function launchOnce({ bin, bot, agent, home, prompt, env, timeoutMs, retryLaunchId }) {
+function launchOnce({ bin, bot, agent, home, prompt, env, timeoutMs, budget, retryLaunchId }) {
   const baseArgv = agentLaunchArgv({ bot, agent, home, prompt });
   const argv = retryLaunchId ? [...baseArgv, "--retry-launch", String(retryLaunchId)] : baseArgv;
-  const run = runOrcaJson(bin, argv, { timeoutMs: callTimeoutMs(timeoutMs), env });
+  const call = nextCallTimeout(budget || (timeoutMs ? createBudget({ timeoutMs }) : null));
+  if (!call.ok) {
+    return {
+      ok: false,
+      argv,
+      failureKind: "unknown",
+      budgetExhausted: true,
+      error: "投递总预算已耗尽，未再调用 orca",
+    };
+  }
+  const run = runOrcaJson(bin, argv, { timeoutMs: call.timeoutMs, env });
   if (!run.ok) {
     const failure = classifyFailure(run, "launch");
     if (failure.kind === "replay") {
@@ -244,10 +303,21 @@ function launchOnce({ bin, bot, agent, home, prompt, env, timeoutMs, retryLaunch
   };
 }
 
-function sendOnce({ bin, chatId, prompt, env, timeoutMs, retryRequestId }) {
+function sendOnce({ bin, chatId, prompt, env, timeoutMs, budget, retryRequestId }) {
   const baseArgv = agentSendArgv({ chatId, prompt });
   const argv = retryRequestId ? [...baseArgv, "--retry-request", String(retryRequestId)] : baseArgv;
-  const run = runOrcaJson(bin, argv, { timeoutMs: callTimeoutMs(timeoutMs), env });
+  const call = nextCallTimeout(budget || (timeoutMs ? createBudget({ timeoutMs }) : null));
+  if (!call.ok) {
+    return {
+      ok: false,
+      argv,
+      chatUsed: chatId,
+      failureKind: "unknown",
+      budgetExhausted: true,
+      error: "投递总预算已耗尽，未再调用 orca",
+    };
+  }
+  const run = runOrcaJson(bin, argv, { timeoutMs: call.timeoutMs, env });
   if (!run.ok) {
     const failure = classifyFailure(run, "send");
     const stale =
@@ -298,6 +368,9 @@ const STALE_ERROR_CODES = new Set([
   "chat_not_found",
   "session_not_found",
   "agent_session_not_found",
+  "agent_unknown",
+  "agent_invalid_id",
+  "agent_not_found",
   "chat_closed",
   "session_closed",
   "chat_ended",
@@ -310,7 +383,7 @@ function isStaleCode(code) {
   const c = normalizeErrorCode(code);
   if (!c) return false;
   if (STALE_ERROR_CODES.has(c)) return true;
-  return /(?:chat|session)[_-]?(?:not[_-]?found|closed|ended|expired|invalid|missing|not[_-]?live)/.test(
+  return /^(?:(?:chat|session|agent)[_-])+(?:not[_-]?found|unknown|invalid(?:[_-]?id)?|missing|closed|ended|expired|not[_-]?live)$/.test(
     c
   );
 }
@@ -326,6 +399,7 @@ const STALE_SESSION_PATTERNS = [
   /\b(?:chat|session|conversation)\b[^\n]{0,40}?\bnot\s+live\b/i,
   /(?:会话|聊天)[^\n，。]{0,12}(?:不存在|无效|已失效|失效|找不到|已删除|已关闭|已结束|已过期|已归档)/,
   /(?:不存在|无效|已关闭|已结束)的会话/,
+  /\bno\s+agent\b[^\n]{0,80}\bon\s+this\s+orca\b/i,
 ];
 
 function isStaleText(text) {
@@ -335,8 +409,11 @@ function isStaleText(text) {
 function isStaleSessionError(error) {
   if (error && typeof error === "object") {
     const code = normalizeErrorCode(error.code);
-    if (code) return isStaleCode(code);
-    return isStaleText(String(error.message || error.error || ""));
+    const text = String(error.message || error.error || "");
+    // 结构化 code 是本轮事件的强线索，但泛化 code（invalid_argument/runtime_error 等）
+    // 仍要回看 message：真实 closed chat 会报 invalid_argument + "chat was closed"。
+    if (code && isStaleCode(code)) return true;
+    return isStaleText(text);
   }
   const text = String(error == null ? "" : error);
   if (!text) return false;
@@ -344,12 +421,20 @@ function isStaleSessionError(error) {
   return isStaleText(text);
 }
 
-function finalFailure(run, attempts, fallbackError) {
+function finalFailure(run, attempts, fallbackError, replayed = false) {
   const base = run.error || fallbackError || "没送出去";
   const unknownish = run.failureKind === "unknown" || run.failureKind === "replay";
+  let error;
+  if (replayed) {
+    error = replayedFailureError(base);
+  } else if (unknownish) {
+    error = unknownResultError(base);
+  } else {
+    error = compactError(base) || "没送出去";
+  }
   return {
     ok: false,
-    error: unknownish ? unknownResultError(base) : compactError(base) || "没送出去",
+    error,
     attempts,
     failureKind: run.failureKind || "unknown",
   };
@@ -357,14 +442,25 @@ function finalFailure(run, attempts, fallbackError) {
 
 // 失败重试一次：结果未知且有 replay id 时原样带 --retry-launch / --retry-request 重放；
 // 结果未知但无 id 绝不 fresh 重试；明确失败才允许一次普通重试或 stale fallback。
+// 整次投递共享同一 total budget：所有调用（含 replay、fallback、重试延迟、rename）都受它限制。
 function attemptDelivery(opts) {
-  const { bin, bot, chat, subject, body, env, timeoutMs } = opts;
+  const { bin, bot, chat, subject, body, env } = opts;
+  const budget =
+    opts.budget && typeof opts.budget.remainingMs === "function"
+      ? opts.budget
+      : createBudget({ timeoutMs: opts.timeoutMs, budgetMs: opts.budgetMs });
   const prompt = buildPrompt({ subject, body });
+  const state = { attempts: 0 };
 
   const launch = (retryLaunchId) => {
     const info = resolveBot({ bot, env });
     if (!info.ok) {
-      return { ok: false, error: info.error, nonRetryable: true, failureKind: "nonRetryable" };
+      return {
+        ok: false,
+        error: info.error,
+        nonRetryable: true,
+        failureKind: "nonRetryable",
+      };
     }
     return launchOnce({
       bin,
@@ -373,81 +469,134 @@ function attemptDelivery(opts) {
       home: info.home,
       prompt,
       env,
-      timeoutMs,
+      budget,
       retryLaunchId,
     });
   };
 
+  const send = (retryRequestId) =>
+    sendOnce({ bin, chatId: chat, prompt, env, budget, retryRequestId });
+
+  const budgetExpiredResult = () =>
+    finalFailure(
+      { ok: false, failureKind: "unknown", error: "投递总预算已耗尽，未再调用 orca" },
+      state.attempts
+    );
+
+  // 执行一个逻辑操作（launch 或 send）：若首次结果未知且带 replay id，原样带 id 重放一次。
+  const runStep = (kind) => {
+    const call = (retryId) => (kind === "launch" ? launch(retryId) : send(retryId));
+    const firstRun = call(null);
+    if (firstRun.budgetExhausted) {
+      return { ok: false, run: firstRun, noCall: true, replayed: false, budgetExpired: true };
+    }
+    if (!firstRun.skipped) state.attempts += 1;
+    if (firstRun.ok) return { ok: true, run: firstRun, replayed: false };
+    const retryId =
+      kind === "launch" ? firstRun.retryLaunchId : firstRun.retryRequestId;
+    if (firstRun.failureKind === "replay" && retryId) {
+      if (!waitForRetry(budget)) {
+        return {
+          ok: false,
+          run: firstRun,
+          replayed: false,
+          budgetExpired: true,
+          firstError: firstRun.error,
+        };
+      }
+      const retried = call(retryId);
+      if (retried.budgetExhausted) {
+        return { ok: false, run: retried, noCall: true, replayed: true, budgetExpired: true };
+      }
+      if (!retried.skipped) state.attempts += 1;
+      if (retried.ok) return { ok: true, run: retried, replayed: true };
+      return { ok: false, run: retried, replayed: true, firstError: firstRun.error };
+    }
+    return { ok: false, run: firstRun, replayed: false };
+  };
+
+  // 入口 send 已重放一次仍失败：若明确是 stale，再做一次 launch fallback（launch 自身也可 replay）。
+  const finishReplayedFailure = (step) => {
+    const r = step.run;
+    if (r.failureKind === "explicit" && r.stale === true) {
+      if (!waitForRetry(budget)) return budgetExpiredResult();
+      const fallback = runStep("launch");
+      if (fallback.ok) return { ...fallback.run, attempts: state.attempts };
+      if (fallback.budgetExpired || fallback.noCall) return budgetExpiredResult();
+      return finalFailure(fallback.run, state.attempts, r.error, true);
+    }
+    return finalFailure(r, state.attempts, step.firstError, true);
+  };
+
   if (chat) {
-    let attempts = 1;
-    let run = sendOnce({ bin, chatId: chat, prompt, env, timeoutMs });
-    if (run.ok) return { ...run, attempts };
-    if (run.failureKind === "replay" && run.retryRequestId) {
-      sleepSync(RETRY_DELAY_MS);
-      attempts += 1;
-      const retried = sendOnce({
-        bin,
-        chatId: chat,
-        prompt,
-        env,
-        timeoutMs,
-        retryRequestId: run.retryRequestId,
-      });
-      if (retried.ok) return { ...retried, attempts };
-      return finalFailure(retried, attempts, run.error);
+    const first = runStep("send");
+    if (first.ok) return { ...first.run, attempts: state.attempts };
+    if (first.budgetExpired || first.noCall) return budgetExpiredResult();
+    if (first.replayed) return finishReplayedFailure(first);
+    const firstRun = first.run;
+    if (
+      firstRun.failureKind === "unknown" ||
+      firstRun.failureKind === "nonRetryable" ||
+      firstRun.nonRetryable
+    ) {
+      return finalFailure(firstRun, state.attempts);
     }
-    if (run.failureKind === "unknown" || run.failureKind === "nonRetryable" || run.nonRetryable) {
-      return finalFailure(run, attempts);
+    const staleEntry = firstRun.stale === true;
+    if (!waitForRetry(budget)) return budgetExpiredResult();
+    const second = runStep(staleEntry ? "launch" : "send");
+    if (second.ok) return { ...second.run, attempts: state.attempts };
+    if (second.budgetExpired || second.noCall) return budgetExpiredResult();
+    if (second.replayed) {
+      if (!staleEntry) return finishReplayedFailure(second);
+      return finalFailure(second.run, state.attempts, second.firstError, true);
     }
-    const staleEntry = run.stale === true;
-    sleepSync(RETRY_DELAY_MS);
-    attempts += 1;
-    run = staleEntry ? launch(null) : sendOnce({ bin, chatId: chat, prompt, env, timeoutMs });
-    if (run.ok) return { ...run, attempts };
-    return finalFailure(run, attempts);
+    return finalFailure(second.run, state.attempts, firstRun.error);
   }
 
-  const first = launch(null);
-  if (first.ok) return { ...first, attempts: 1 };
-  if (first.failureKind === "replay" && first.retryLaunchId) {
-    sleepSync(RETRY_DELAY_MS);
-    const retried = launch(first.retryLaunchId);
-    if (retried.ok) return { ...retried, attempts: 2 };
-    return finalFailure(retried, 2, first.error);
-  }
+  const first = runStep("launch");
+  if (first.ok) return { ...first.run, attempts: state.attempts };
+  if (first.budgetExpired || first.noCall) return budgetExpiredResult();
+  if (first.replayed) return finalFailure(first.run, state.attempts, first.firstError, true);
+  const firstRun = first.run;
   if (
-    first.failureKind === "unknown" ||
-    first.failureKind === "nonRetryable" ||
-    first.nonRetryable
+    firstRun.failureKind === "unknown" ||
+    firstRun.failureKind === "nonRetryable" ||
+    firstRun.nonRetryable
   ) {
-    return finalFailure(first, 1);
+    return finalFailure(firstRun, state.attempts);
   }
-  sleepSync(RETRY_DELAY_MS);
-  const second = launch(null);
-  if (second.ok) return { ...second, attempts: 2 };
-  return finalFailure(second, 2, first.error);
+  if (!waitForRetry(budget)) return budgetExpiredResult();
+  const second = runStep("launch");
+  if (second.ok) return { ...second.run, attempts: state.attempts };
+  if (second.budgetExpired || second.noCall) return budgetExpiredResult();
+  if (second.replayed) return finalFailure(second.run, state.attempts, second.firstError, true);
+  return finalFailure(second.run, state.attempts, firstRun.error);
 }
 
-function renameChat({ bin, sessionId, name, env }) {
+function renameChat({ bin, sessionId, name, env, budget }) {
+  const remaining =
+    budget && typeof budget.remainingMs === "function" ? budget.remainingMs() : RENAME_TIMEOUT_MS;
+  if (remaining < 1) return { ok: false, error: "投递总预算已耗尽，跳过改名" };
+  const timeoutMs = Math.max(1, Math.min(RENAME_TIMEOUT_MS, Math.floor(remaining)));
   const rename = runOrca(
     bin,
     ["chat", "rename", "--environment", "local", "--session", sessionId, "--name", name, "--json"],
     {
-      timeoutMs: RENAME_TIMEOUT_MS,
+      timeoutMs,
       env,
     }
   );
   return { ok: !rename.error && rename.status === 0, error: compactError(rename.stderr) };
 }
 
-function rememberEntry({ bin, bot, sessionId, env }) {
+function rememberEntry({ bin, bot, sessionId, env, budget }) {
   // 整段读-改-写持锁：并发给不同 bot 建入口会话时不会互相覆盖 entryChats。
   updateConfig((cfg) => withEntry(cfg, bot, sessionId), { env });
-  return renameChat({ bin, sessionId, name: entryName(bot), env });
+  return renameChat({ bin, sessionId, name: entryName(bot), env, budget });
 }
 
-function renameNewChat({ bin, sessionId, from, subject, env }) {
-  return renameChat({ bin, sessionId, name: newChatTitle({ from, subject }), env });
+function renameNewChat({ bin, sessionId, from, subject, env, budget }) {
+  return renameChat({ bin, sessionId, name: newChatTitle({ from, subject }), env, budget });
 }
 
 function deliveryContext(opts = {}) {
@@ -458,6 +607,8 @@ function deliveryContext(opts = {}) {
     bin: opts.bin || findOrca(env),
     from: resolveFrom({ from: opts.from, env }),
     timeoutMs: opts.timeoutMs,
+    budget:
+      opts.budget || createBudget({ timeoutMs: opts.timeoutMs, budgetMs: opts.budgetMs }),
   };
 }
 
@@ -465,10 +616,16 @@ function deliveryContext(opts = {}) {
 // 拿不到锁也照常发送，不拿用户的内容陪葬。
 function lockEntrySession({ ctx, bot, mode }) {
   if (mode !== "entry") return null;
+  const remaining =
+    ctx.budget && typeof ctx.budget.remainingMs === "function"
+      ? ctx.budget.remainingMs()
+      : ENTRY_LOCK_WAIT_MS;
+  const waitMs = Math.max(0, Math.min(ENTRY_LOCK_WAIT_MS, Math.floor(remaining)));
+  if (waitMs < 1) return null;
   const key = crypto.createHash("sha1").update(String(bot)).digest("hex").slice(0, 12);
   try {
     return acquireDirLock(path.join(ctx.paths.home, "locks", `entry-${key}.lock`), {
-      waitMs: ENTRY_LOCK_WAIT_MS,
+      waitMs,
       // 入口锁可能持到一次发送重试结束；刚陈旧阈值必须大于最长持锁时间，
       // 否则会把还在进行的首发当成死锁抢走。
       staleMs: ENTRY_LOCK_STALE_MS,
@@ -484,9 +641,16 @@ function finalizeDelivery({ ctx, bot, mode, subject, run, resolved }) {
     // 改名/存配置失败不能把已发出去的消息抹成失败：outbox 仍记 sent。
     try {
       if (mode === "entry") {
-        rememberEntry({ bin: ctx.bin, bot, sessionId: run.sessionId, env: ctx.env });
+        rememberEntry({ bin: ctx.bin, bot, sessionId: run.sessionId, env: ctx.env, budget: ctx.budget });
       } else {
-        renameNewChat({ bin: ctx.bin, sessionId: run.sessionId, from: ctx.from, subject, env: ctx.env });
+        renameNewChat({
+          bin: ctx.bin,
+          sessionId: run.sessionId,
+          from: ctx.from,
+          subject,
+          env: ctx.env,
+          budget: ctx.budget,
+        });
       }
     } catch {
       /* 下次发送会再处理 */
@@ -526,7 +690,7 @@ function deliver({ ctx, bot, mode, subject, body, resolved, notify }) {
       body,
       from: ctx.from,
       env: ctx.env,
-      timeoutMs: ctx.timeoutMs,
+      budget: ctx.budget,
     });
   } catch (e) {
     run = { ok: false, error: compactError(e && e.message), attempts: 1 };
@@ -626,7 +790,7 @@ function resendEntry(entry, opts = {}) {
       // 旧条目里的 from 可能是 a2orca / app:a2orca 或空值；重发时统一归一化。
       from,
       env: ctx.env,
-      timeoutMs: ctx.timeoutMs,
+      budget: ctx.budget,
     });
   } catch (e) {
     run = { ok: false, error: compactError(e && e.message), attempts: 1 };
@@ -674,4 +838,6 @@ module.exports = {
   NEW_CHAT_TITLE_MAX,
   RETRY_DELAY_MS,
   AGENT_CALL_TIMEOUT_MS,
+  AGENT_TOTAL_BUDGET_MS,
+  RENAME_TIMEOUT_MS,
 };
