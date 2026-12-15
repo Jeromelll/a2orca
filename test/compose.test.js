@@ -203,7 +203,8 @@ test("正文（2.3.0 AppShot）：同时传 images 与 text 时清晰区分窗�
       "来源 App：Preview",
       "",
       "已附当前窗口截图（AppShot）：",
-      "- /tmp/appshot-1.png",
+      "![窗口截图](</tmp/appshot-1.png>)",
+      "原图文件：/tmp/appshot-1.png",
       "",
       "选中内容（重点强调）：",
       "> 营收同比增长 35%",
@@ -225,10 +226,39 @@ test("正文（2.3.0 AppShot）：只有 images 无选中文字时不输出空�
       "来源：Safari",
       "",
       "已附当前窗口截图（AppShot）：",
-      "- /tmp/appshot-2.png",
+      "![窗口截图](</tmp/appshot-2.png>)",
+      "原图文件：/tmp/appshot-2.png",
       "",
       "指令：看图总结",
     ].join("\n")
   );
   assert.equal(buildNewChatSubject({ sourceApp: "Safari", images: ["/tmp/appshot-2.png"] }), "Safari：窗口截图");
+});
+
+test("正文：截图路径含空格时用尖括号包住 markdown 目标，仍可解析", () => {
+  const shot =
+    "/Users/jerome/Library/Application Support/a2orca/screenshots/sha1-appshot 1.png";
+  const body = composeBody({
+    title: "问答",
+    sourceApp: "Safari",
+    images: [shot],
+    instruction: "讲讲这道题",
+  });
+  assert.ok(body.includes("已附当前窗口截图（AppShot）："));
+  assert.ok(body.includes(`![窗口截图](<${shot}>)`));
+  assert.ok(body.includes(`原图文件：${shot}`));
+  const parsed = [...body.matchAll(/!\[窗口截图\]\(<([^<>\n]+)>\)/g)].map((m) => m[1]);
+  assert.deepEqual(parsed, [shot]);
+});
+
+test("正文：多张截图逐张内联图片并保留原图文件行", () => {
+  const body = composeBody({
+    sourceApp: "Safari",
+    images: ["/a/shot 1.png", "/a/shot-2.png"],
+    instruction: "看图",
+  });
+  const parsed = [...body.matchAll(/!\[窗口截图\]\(<([^<>\n]+)>\)/g)].map((m) => m[1]);
+  assert.deepEqual(parsed, ["/a/shot 1.png", "/a/shot-2.png"]);
+  assert.ok(body.includes("原图文件：/a/shot 1.png"));
+  assert.ok(body.includes("原图文件：/a/shot-2.png"));
 });

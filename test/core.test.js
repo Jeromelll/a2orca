@@ -17,6 +17,18 @@ test("core：正文与桥的正文格式完全一致（防止两套拼装漂移�
     { text: "长".repeat(20000) },
     // 截断点正好落在 emoji 的代理对中间
     { text: "a".repeat(core.MAX_SELECTION - 1) + "😀" + "b".repeat(20) },
+    // 截图内联（含空格路径）
+    { sourceApp: "Safari", images: ["/tmp/appshot-1.png"], instruction: "看图" },
+    {
+      title: "问答",
+      sourceApp: "Safari",
+      text: "重点句子",
+      images: [
+        "/Users/jerome/Library/Application Support/a2orca/screenshots/sha-appshot 1.png",
+        "/tmp/appshot-2.png",
+      ],
+      instruction: "讲讲这道题",
+    },
   ];
   for (const c of cases) {
     assert.equal(core.composeBody(c), bridge.composeBody(c), JSON.stringify(c).slice(0, 80));

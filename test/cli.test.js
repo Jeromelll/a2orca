@@ -202,8 +202,15 @@ test("retry <id>：只重发指定的失败条目，其它失败条目保持不�
   assert.equal(entries.get(e2.id).status, "sent");
 });
 
-test("send（2.3.0 AppShot）：同时传 --image 与 --text 时送达窗口截图与重点强调选中内容，单传 --image 也不报空输入", () => {
+test("send（截图内联）：--image 规划持久路径进正文，--dry-run 不落盘", () => {
   const t = setup();
+  const shots = path.join(t.root, "shots");
+  fs.mkdirSync(shots, { recursive: true });
+  const demo = path.join(shots, "appshot-demo.png");
+  const only = path.join(shots, "appshot-only.png");
+  fs.writeFileSync(demo, "DEMO-BYTES");
+  fs.writeFileSync(only, "ONLY-BYTES");
+
   const both = t.run([
     "send",
     "--dry-run",
@@ -215,7 +222,7 @@ test("send（2.3.0 AppShot）：同时传 --image 与 --text 时送达窗口截�
     "--title",
     "产品方案",
     "--image",
-    "/tmp/appshot-demo.png",
+    demo,
     "--text",
     "核心指标同比增长 40%",
     "--instruction",
@@ -225,10 +232,19 @@ test("send（2.3.0 AppShot）：同时传 --image 与 --text 时送达窗口截�
   const bothJson = JSON.parse(both.stdout);
   assert.equal(argValue(bothJson.argv, "--from"), "app:a2orca");
   assert.ok(bothJson.body.includes("已附当前窗口截图（AppShot）："));
-  assert.ok(bothJson.body.includes("- /tmp/appshot-demo.png"));
+  const bothImages = [...bothJson.body.matchAll(/!\[窗口截图\]\(<([^<>]+)>\)/g)].map((m) => m[1]);
+  assert.equal(bothImages.length, 1);
+  const target = bothImages[0];
+  assert.equal(path.dirname(target), path.join(t.env.A2ORCA_HOME, "screenshots"));
+  assert.ok(path.basename(target).endsWith("appshot-demo.png"));
+  assert.ok(bothJson.body.includes(`原图文件：${target}`));
+  assert.equal(bothJson.body.includes(`- ${demo}`), false);
   assert.ok(bothJson.body.includes("选中内容（重点强调）："));
   assert.ok(bothJson.body.includes("> 核心指标同比增长 40%"));
+  assert.ok(bothJson.body.includes("指令：请拆解原因"));
   assert.equal(bothJson.subject, "请拆解原因");
+  assert.equal(fs.existsSync(target), false, "dry-run 不能落盘");
+  assert.equal(fs.existsSync(path.join(t.env.A2ORCA_HOME, "screenshots")), false);
 
   const shotOnly = t.run([
     "send",
@@ -239,12 +255,13 @@ test("send（2.3.0 AppShot）：同时传 --image 与 --text 时送达窗口截�
     "--source-app",
     "Preview",
     "--image",
-    "/tmp/appshot-only.png",
+    only,
   ]);
   assert.equal(shotOnly.status, 0, shotOnly.stderr);
   const shotOnlyJson = JSON.parse(shotOnly.stdout);
   assert.equal(argValue(shotOnlyJson.argv, "--from"), "app:a2orca");
-  assert.ok(shotOnlyJson.body.includes("- /tmp/appshot-only.png"));
+  assert.ok(shotOnlyJson.body.includes("![窗口截图](<"));
+  assert.ok(shotOnlyJson.body.includes(`原图文件：${path.dirname(target)}`));
   assert.equal(shotOnlyJson.body.includes("选中内容"), false);
   assert.equal(shotOnlyJson.subject, "Preview：窗口截图");
 
@@ -264,6 +281,108 @@ test("send（2.3.0 AppShot）：同时传 --image 与 --text 时送达窗口截�
   assert.equal(argValue(instrOnlyJson.argv, "--from"), "app:a2orca");
   assert.ok(instrOnlyJson.body.includes("指令：帮我整理今天的待办事项"));
   assert.equal(instrOnlyJson.subject, "帮我整理今天的待办事项");
+});
+
+test("send：真实发送把截图复制进 screenshots 并写入正文与 outbox，重复发送不增生", () => {
+  const t = setup();
+  const home = path.join(t.root, "Application Support", "a2orca");
+  const srcDir = path.join(t.root, "shots");
+  fs.mkdirSync(srcDir, { recursive: true });
+  const source = path.join(srcDir, "appshot real.png");
+  fs.writeFileSync(source, "REAL-PNG-BYTES");
+
+  const first = t.run(
+    ["send", "--source-app", "Safari", "--title", "问答", "--image", source, "--instruction", "讲讲这道题"],
+    { A2ORCA_HOME: home, A2ORCA_STUB_CHAT_ID: "chat-shots" }
+  );
+  assert.equal(first.status, 0, first.stderr);
+
+  const homeOutbox = () =>
+    fs
+      .readdirSync(path.join(home, "outbox"))
+      .filter((f) => f.endsWith(".json"))
+      .map((f) => JSON.parse(fs.readFileSync(path.join(home, "outbox", f), "utf8")));
+  const [entry] = homeOutbox();
+  const images = [...entry.body.matchAll(/!\[窗口截图\]\(<([^<>]+)>\)/g)].map((m) => m[1]);
+  assert.equal(images.length, 1);
+  const stored = images[0];
+  assert.equal(path.dirname(stored), path.join(home, "screenshots"));
+  assert.ok(path.basename(stored).endsWith("appshot real.png"));
+  assert.ok(entry.body.includes(`原图文件：${stored}`));
+  assert.ok(entry.body.includes("来源：问答"));
+  assert.ok(entry.body.includes("来源 App：Safari"));
+  assert.ok(entry.body.includes("指令：讲讲这道题"));
+  assert.deepEqual(fs.readFileSync(stored), fs.readFileSync(source));
+  assert.equal(fs.existsSync(source), true);
+  assert.deepEqual(fs.readdirSync(path.join(home, "screenshots")), [path.basename(stored)]);
+
+  const second = t.run(
+    ["send", "--source-app", "Safari", "--title", "问答", "--image", source, "--instruction", "讲讲这道题"],
+    { A2ORCA_HOME: home, A2ORCA_STUB_CHAT_ID: "chat-shots" }
+  );
+  assert.equal(second.status, 0, second.stderr);
+  assert.equal(fs.readdirSync(path.join(home, "screenshots")).length, 1, "同一张图不能重复增生");
+  for (const e of homeOutbox()) {
+    assert.ok(e.body.includes(`![窗口截图](<${stored}>)`));
+  }
+});
+
+test("send：源截图缺失或持久化失败时回退原路径，发送流程不中断且给出回退提示", () => {
+  const t = setup();
+  const missing = path.join(t.root, "no-such-shot.png");
+  const r = t.run(
+    ["send", "--title", "缺图", "--image", missing, "--instruction", "看图"],
+    { A2ORCA_STUB_CHAT_ID: "chat-missing" }
+  );
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /回退/);
+  const [entry] = t.outbox();
+  assert.equal(entry.status, "sent");
+  assert.ok(entry.body.includes(`![窗口截图](<${missing}>)`));
+  assert.ok(entry.body.includes(`原图文件：${missing}`));
+
+  // 持久目录被普通文件占住：复制失败也回退原路径。
+  const t2 = setup();
+  const source = path.join(t2.root, "shot.png");
+  fs.writeFileSync(source, "BLOCKED-BYTES");
+  fs.mkdirSync(t2.env.A2ORCA_HOME, { recursive: true });
+  fs.writeFileSync(path.join(t2.env.A2ORCA_HOME, "screenshots"), "not a directory");
+  const blocked = t2.run(
+    ["send", "--title", "复制失败", "--image", source, "--instruction", "看图"],
+    { A2ORCA_STUB_CHAT_ID: "chat-blocked" }
+  );
+  assert.equal(blocked.status, 0, blocked.stderr);
+  assert.match(blocked.stderr, /回退/);
+  const [entry2] = t2.outbox();
+  assert.equal(entry2.status, "sent");
+  assert.ok(entry2.body.includes(`![窗口截图](<${source}>)`));
+  assert.ok(entry2.body.includes(`原图文件：${source}`));
+});
+
+test("send：发送失败入 outbox 与 retry 都保留持久截图路径", () => {
+  const t = setup();
+  const source = path.join(t.root, "retry-shot.png");
+  fs.writeFileSync(source, "RETRY-BYTES");
+  const failed = t.run(
+    ["send", "--title", "重试", "--image", source, "--instruction", "再看"],
+    { A2ORCA_STUB_FAIL: "orchestration send", A2ORCA_STUB_CHAT_ID: "chat-retry" }
+  );
+  assert.equal(failed.status, 2, failed.stdout);
+  const [entry] = t.outbox();
+  assert.equal(entry.status, "failed");
+  const images = [...entry.body.matchAll(/!\[窗口截图\]\(<([^<>]+)>\)/g)].map((m) => m[1]);
+  assert.equal(images.length, 1);
+  const stored = images[0];
+  assert.equal(path.dirname(stored), path.join(t.env.A2ORCA_HOME, "screenshots"));
+  assert.ok(fs.existsSync(stored));
+  assert.deepEqual(fs.readFileSync(stored), fs.readFileSync(source));
+
+  const retry = t.run(["retry"], { A2ORCA_STUB_CHAT_ID: "chat-retry" });
+  assert.equal(retry.status, 0, retry.stderr);
+  const [after] = t.outbox();
+  assert.equal(after.status, "sent");
+  assert.equal(after.body, entry.body);
+  assert.ok(after.body.includes(`![窗口截图](<${stored}>)`));
 });
 
 test("send：复用到入口会话仍保持 [入口] 前缀与 entryChats 复用", () => {

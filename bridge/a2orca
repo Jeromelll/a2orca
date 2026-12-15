@@ -10,6 +10,7 @@ const path = require("node:path");
 
 const { composeBody, buildSubject, buildNewChatSubject } = require("./lib/compose");
 const { loadConfig, setTarget, paths } = require("./lib/config");
+const { planScreenshots, storeScreenshots } = require("./lib/screenshots");
 const { resolveChat } = require("./lib/entry");
 const { listEntries, byStatus } = require("./lib/outbox");
 const { performSend, resendEntry, sendArgv, resolveFrom, DEFAULT_FROM } = require("./lib/send");
@@ -160,29 +161,35 @@ function cmdSend(argv, env) {
   const bot = String(opts.bot || config.targetBot || "主").trim() || "主";
   const mode = opts.newChat ? "new" : "entry";
   const from = opts.from || DEFAULT_FROM;
-  const body = composeBody({
-    title: opts.title,
-    url: opts.url,
-    sourceApp: opts.sourceApp,
-    text,
-    images,
-    files,
-    instruction: opts.instruction,
-    defaultInstruction: config.defaultInstruction,
-  });
-  const subject =
-    mode === "new"
-      ? buildNewChatSubject({
-          instruction: opts.instruction,
-          title: opts.title,
-          sourceApp: opts.sourceApp,
-          text,
-          images,
-          files,
-        })
-      : buildSubject({ title: opts.title, text, images, files });
+
+  const buildMessage = (bodyImages) => {
+    const body = composeBody({
+      title: opts.title,
+      url: opts.url,
+      sourceApp: opts.sourceApp,
+      text,
+      images: bodyImages,
+      files,
+      instruction: opts.instruction,
+      defaultInstruction: config.defaultInstruction,
+    });
+    const subject =
+      mode === "new"
+        ? buildNewChatSubject({
+            instruction: opts.instruction,
+            title: opts.title,
+            sourceApp: opts.sourceApp,
+            text,
+            images: bodyImages,
+            files,
+          })
+        : buildSubject({ title: opts.title, text, images: bodyImages, files });
+    return { body, subject };
+  };
 
   if (opts.dryRun) {
+    // dry-run 只规划持久路径，不落盘（不创建 screenshots 目录、不复制文件）。
+    const { body, subject } = buildMessage(planScreenshots(images, { env }));
     const resolved = resolveChat({ config, bot, mode });
     const argvOut = sendArgv({ bot, chat: resolved.chat, subject, from: resolveFrom({ from, env }) });
     process.stdout.write(
@@ -191,6 +198,15 @@ function cmdSend(argv, env) {
     return 0;
   }
 
+  // 真实发送前先把截图落到持久目录；失败的逐张回退原路径，不中断发送。
+  const storedImages = storeScreenshots(images, {
+    env,
+    onFallback: ({ source, error }) => {
+      const reason = (error && error.message) || String(error || "未知原因");
+      process.stderr.write(`a2orca：截图未能持久化，回退原路径：${source}（${reason}）\n`);
+    },
+  });
+  const { body, subject } = buildMessage(storedImages);
   const result = performSend({ bot, mode, subject, body, from, env });
   if (!result.ok) {
     // 只有 outbox 里真有这一条才说「已入队」；否则用户会以为内容安全落地了。

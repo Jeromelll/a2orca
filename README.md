@@ -11,7 +11,7 @@ v1 的四个入口共用同一套发送桥（`bridge/a2orca`）：Chrome 划词�
 | 路径 | 作用 |
 |---|---|
 | `bridge/a2orca` | 命令行发送桥。落 outbox → 发 Orca → 失败重试一次并弹通知 |
-| `bridge/lib/` | 正文拼装、配置、入口会话、outbox、bot 列表、orca 调用 |
+| `bridge/lib/` | 正文拼装、配置、入口会话、outbox、bot 列表、截图持久化、orca 调用 |
 | `native/host.js`、`native/host.sh`、`native/install.sh` | Chrome 原生消息宿主与安装脚本 |
 | `extension/` | Chrome 扩展 0.2（`core.js` 纯逻辑，`content.js` 只做 DOM） |
 | `workflows/gen.mjs` | 生成两个 Automator 动作到 `dist/` |
@@ -98,6 +98,10 @@ bot 下拉来自桥的 `bots` 请求（`orca bot list`）。本机实测 `orca b
 URL：<有才写>
 来源 App：<有才写>
 
+已附当前窗口截图（AppShot）：
+![窗口截图](</持久化/绝对路径/sha1-appshot.png>)
+原图文件：/持久化/绝对路径/sha1-appshot.png
+
 选中内容：
 > 每行都加引用前缀
 
@@ -106,6 +110,8 @@ URL：<有才写>
 
 指令：<--instruction | 配置里的 defaultInstruction | 请按上下文处理，必要时先问我。>
 ```
+
+截图（`--image`）会先复制到 `~/Library/Application Support/a2orca/screenshots/`（测试或 `A2ORCA_HOME` 下是 `<home>/screenshots/`），文件名由内容 sha1 + 原 basename 组成，同一张图重复发送复用同一文件、不增生；正文用 CommonMark 尖括号目标内联 markdown 图片，路径含空格也能显示，并另附「原图文件：」一行。`--dry-run` 只规划持久路径，不创建目录也不复制。源图缺失或复制失败时逐张回退原路径并写 stderr 提示，发送流程不中断。**不做自动清理任务**：截图文件很小，持久保留以便回看历史会话。
 
 选中内容超过 12000 字截断，并在块尾注明原文字数。subject 是 `[入口] <标题前 60 字>`；没标题时用 `[入口] 选中内容 <n> 字` 或 `[入口] <n> 个文件`。
 
@@ -123,7 +129,7 @@ URL：<有才写>
 
 `entryChats` 删掉某个 bot 的条目 = 下次重新建入口会话。
 
-`outbox/` 每条一个 JSON：`pending` → `sent` / `failed`。发送前先落盘（临时文件 + rename 原子写），成功静默、`failed` 带 stderr 摘要，`a2orca retry` 就地重发。找不到 `orca` 命令时也会先落一条 `failed`，内容不会凭空消失。测试或临时运行可用 `A2ORCA_HOME` 指到别的目录。
+`screenshots/` 存 `--image` 复制来的窗口截图，供 Bot 会话里的 markdown 图片回看；不自动清理。`outbox/` 每条一个 JSON：`pending` → `sent` / `failed`。发送前先落盘（临时文件 + rename 原子写），成功静默、`failed` 带 stderr 摘要，`a2orca retry` 就地重发。找不到 `orca` 命令时也会先落一条 `failed`，内容不会凭空消失。测试或临时运行可用 `A2ORCA_HOME` 指到别的目录。
 
 ## 排障
 

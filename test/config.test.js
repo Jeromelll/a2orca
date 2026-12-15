@@ -20,11 +20,13 @@ test("paths：A2ORCA_HOME 决定配置与 outbox 位置", () => {
   assert.equal(p.config, path.join(env.A2ORCA_HOME, "config.json"));
   assert.equal(p.outbox, path.join(env.A2ORCA_HOME, "outbox"));
   assert.equal(p.botsCache, path.join(env.A2ORCA_HOME, "bots.json"));
+  assert.equal(p.screenshots, path.join(env.A2ORCA_HOME, "screenshots"));
 });
 
 test("paths：没有 A2ORCA_HOME 时落在 Application Support", () => {
   const p = paths({ HOME: "/Users/example" });
   assert.equal(p.home, path.join("/Users/example", "Library", "Application Support", "a2orca"));
+  assert.equal(p.screenshots, path.join("/Users/example", "Library", "Application Support", "a2orca", "screenshots"));
 });
 
 test("loadConfig：文件不存在时自动建，写默认值，0644", () => {

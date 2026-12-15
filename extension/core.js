@@ -66,7 +66,12 @@
     const blocks = [head.join("\n")];
 
     if (images.length) {
-      blocks.push("已附当前窗口截图（AppShot）：\n" + images.map((f) => "- " + f).join("\n"));
+      const lines = ["已附当前窗口截图（AppShot）："];
+      for (const image of images) {
+        lines.push("![窗口截图](<" + image + ">)");
+        lines.push("原图文件：" + image);
+      }
+      blocks.push(lines.join("\n"));
     }
 
     if (text) {

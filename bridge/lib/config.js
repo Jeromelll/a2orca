@@ -18,6 +18,7 @@ function paths(env = process.env) {
     config: path.join(home, "config.json"),
     outbox: path.join(home, "outbox"),
     botsCache: path.join(home, "bots.json"),
+    screenshots: path.join(home, "screenshots"),
   };
 }
 
