@@ -1,0 +1,57 @@
+{
+  "manifestVersion": 2,
+  "id": "a2orca-control",
+  "name": "A2Orca",
+  "version": "3.0.0",
+  "description": "A2Orca 原生控制台：管理 macOS 后台 Helper、系统权限、默认投递设置与 outbox 历史运行台账。",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "statusBarItems": [
+      {
+        "id": "a2orca-status",
+        "text": "A2Orca",
+        "icon": "zap",
+        "tone": "neutral",
+        "tooltip": "A2Orca 后台 Helper 状态（点击查看摘要，右侧栏打开控制面板）",
+        "command": "a2orca.openPanel"
+      }
+    ],
+    "panels": [
+      {
+        "id": "control",
+        "title": "A2Orca",
+        "icon": "zap",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "commands": [
+      {
+        "id": "a2orca.openPanel",
+        "title": "A2Orca: 查看运行状态摘要"
+      },
+      {
+        "id": "a2orca.restartHelper",
+        "title": "A2Orca: 重启后台 Helper"
+      },
+      {
+        "id": "a2orca.triggerShot",
+        "title": "A2Orca: 框选截图"
+      },
+      {
+        "id": "a2orca.retryFailed",
+        "title": "A2Orca: 重发全部失败记录"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "notifications:show"
+    }
+  ]
+}

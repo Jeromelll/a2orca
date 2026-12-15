@@ -1,0 +1,94 @@
+// Panel <-> Worker typed contract for a2orca-control.
+export type HelperPrefKey = 'defaultNewChat' | 'autoAppShot' | 'showInDock' | 'launchAtLogin'
+export type PrivacyKind = 'accessibility' | 'screen'
+export type TriggerKind = 'compose' | 'shot'
+
+export type HelperSettings = {
+  defaultNewChat: boolean
+  autoAppShot: boolean
+  showInDock: boolean
+  launchAtLogin: boolean
+  targetBot: string | null
+}
+
+export type A2OrcaSnapshot = {
+  installed: boolean
+  cliSupported: boolean
+  appPath: string
+  version: string | null
+  bundleIdentifier: string
+  helperRunning: boolean
+  helperPids: number[]
+  accessibilityTrusted: boolean | null
+  screenCaptureGranted: boolean | null
+  settings: HelperSettings
+  bots: string[]
+  targetBot: string | null
+  checkedAt: number
+  error: string | null
+}
+
+export type HistoryEntryStatus = 'sent' | 'failed' | 'pending' | 'unknown'
+
+export type HistoryEntryItem = {
+  id: string
+  status: HistoryEntryStatus
+  createdAt: string
+  updatedAt: string
+  attempts: number
+  bot: string
+  subject: string
+  body: string
+  source: string
+  summary: string
+  chatMode: string
+  chatId: string | null
+  messageId: string | null
+  error: string | null
+}
+
+export type HistoryStats = {
+  total: number
+  sent: number
+  failed: number
+  pending: number
+}
+
+export type HistoryResult = {
+  entries: HistoryEntryItem[]
+  stats: HistoryStats
+  inspectedFiles: number
+  outboxDir: string
+}
+
+export type ActionResult = {
+  ok: boolean
+  message: string
+  snapshot?: A2OrcaSnapshot
+}
+
+export type RetryHistoryResult = {
+  ok: boolean
+  message: string
+  history: HistoryResult
+}
+
+declare module 'orca' {
+  interface PluginRequests {
+    'a2orca.getSnapshot': { input?: { refresh?: boolean }; output: A2OrcaSnapshot }
+    'a2orca.startHelper': { output: ActionResult }
+    'a2orca.stopHelper': { output: ActionResult }
+    'a2orca.restartHelper': { output: ActionResult }
+    'a2orca.setTargetBot': { input: { bot: string }; output: ActionResult }
+    'a2orca.setPref': { input: { key: HelperPrefKey; value: boolean }; output: ActionResult }
+    'a2orca.openPrivacy': { input: { kind: PrivacyKind }; output: ActionResult }
+    'a2orca.triggerHelper': { input: { kind: TriggerKind }; output: ActionResult }
+    'a2orca.listHistory': { input?: { limit?: number }; output: HistoryResult }
+    'a2orca.retryHistory': { input?: { id?: string }; output: RetryHistoryResult }
+  }
+
+  interface PluginPanelEvents {
+    'a2orca.snapshot': A2OrcaSnapshot
+    'a2orca.historyChanged': HistoryResult
+  }
+}

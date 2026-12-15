@@ -196,6 +196,7 @@ final class OptionDoubleTapMonitor {
 
     private let isBlocked: () -> Bool
     private let onTrigger: () -> Void
+    private let onPermissionRefreshed: (() -> Void)?
 
     private static let eventMask: NSEvent.EventTypeMask = [
         .flagsChanged,
@@ -205,9 +206,14 @@ final class OptionDoubleTapMonitor {
         .otherMouseDown,
     ]
 
-    init(isBlocked: @escaping () -> Bool, onTrigger: @escaping () -> Void) {
+    init(
+        isBlocked: @escaping () -> Bool,
+        onTrigger: @escaping () -> Void,
+        onPermissionRefreshed: (() -> Void)? = nil
+    ) {
         self.isBlocked = isBlocked
         self.onTrigger = onTrigger
+        self.onPermissionRefreshed = onPermissionRefreshed
     }
 
     deinit {
@@ -243,6 +249,7 @@ final class OptionDoubleTapMonitor {
             lastKnownTrusted = false
             schedulePermissionWatcherIfNeeded()
         }
+        onPermissionRefreshed?()
     }
 
     private func schedulePermissionWatcherIfNeeded() {

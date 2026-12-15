@@ -1,8 +1,11 @@
 import AppKit
 
-/// `--show` 跨进程叫窗口用的通知名（DistributedNotificationCenter）。
+/// 跨进程通知名（DistributedNotificationCenter）：唤起控制台、设置热更新与远程触发。
 enum A2OrcaNotification {
     static let show = "com.onorca.entry.show"
+    static let prefsChanged = "com.onorca.entry.prefsChanged"
+    static let triggerCompose = "com.onorca.entry.triggerCompose"
+    static let triggerShot = "com.onorca.entry.triggerShot"
 }
 
 /// 控制台/引导窗口打开原因（用于日志排查）。
@@ -409,7 +412,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
 
         let dockRowControl = NSStackView(views: [
             dockSwitch,
-            makeMutedNote("默认开启，方便确认 A2Orca 正在运行并随时点开控制台；关闭后仅留菜单栏图标"),
+            makeMutedNote("默认关闭（3.0 起由 Orca 插件接管入口）；开启后在 Dock 显示运行点并可直接点开控制台"),
         ])
         dockRowControl.orientation = .horizontal
         dockRowControl.alignment = .centerY

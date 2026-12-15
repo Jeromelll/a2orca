@@ -1,6 +1,12 @@
 extension-key.pem
+*.p12
+*.pem
+*.key
+.env
 node_modules/
 *.log
 .DS_Store
 dist/
 app/.build/
+orca-plugin/.orca/
+orca-plugin/node_modules/
