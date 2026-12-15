@@ -377,6 +377,11 @@ test("retry：旧条目的 from（a2orca / app:a2orca / 空）重发归一化为
     { subject: "旧-app", from: "app:a2orca", expectedFrom: "app:a2orca" },
     { subject: "旧-空", from: "", expectedFrom: "app:a2orca" },
     { subject: "旧-扩展", from: "ext:orca-select", expectedFrom: "ext:orca-select" },
+    {
+      subject: "旧-session句柄",
+      from: "orca_session_id:74802563-8c24-4339-837e-57806c2f4eb0",
+      expectedFrom: "app:a2orca",
+    },
   ];
   for (const item of legacyCases) {
     const entry = outboxMod.createEntry(t.outboxDir, {

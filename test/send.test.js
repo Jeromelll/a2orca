@@ -68,6 +68,13 @@ test("resolveFrom：默认/空/旧别名统一归一化为 app:a2orca，Orca 会
     assert.equal(resolveFrom({ from: input, env: orcaTermEnv }), "", `orcaTerm: ${String(input)}`);
   }
 
+  // orca_session_id 是聊天身份，不能从 --from 指名；和旧别名一样按默认句柄归一化
+  for (const bad of ["orca_session_id:74802563-8c24-4339-837e-57806c2f4eb0", "  ORCA_SESSION_ID:abc  "]) {
+    assert.equal(resolveFrom({ from: bad, env: outsideEnv }), "app:a2orca", `outside: ${bad}`);
+    assert.equal(resolveFrom({ from: bad, env: orcaAgentEnv }), "", `orcaAgent: ${bad}`);
+    assert.equal(resolveFrom({ from: bad, env: orcaTermEnv }), "", `orcaTerm: ${bad}`);
+  }
+
   // Chrome 扩展及其它显式句柄原样保留，不被改写
   assert.equal(resolveFrom({ from: "ext:orca-select", env: outsideEnv }), "ext:orca-select");
   assert.equal(resolveFrom({ from: "ext:orca-select", env: orcaAgentEnv }), "ext:orca-select");

@@ -44,12 +44,18 @@ function inOrcaSession(env = process.env) {
 
 const DEFAULT_FROM = "app:a2orca";
 const A2ORCA_DEFAULT_HANDLES = new Set(["a2orca", DEFAULT_FROM]);
+// orca_session_id:<id> 是聊天身份，Orca 只认它自己环境变量里发出来的会话身份，
+// 用 --from 指名会被直接拒绝（"... is a chat, and a chat is identified only by the
+// Orca session ID its own environment sends, never by naming it"）。旧 outbox 条目里
+// 存过这种 from，原样透传会让这条失败记录永远重发不成功，所以也按默认句柄归一化。
+const INVALID_FROM_HANDLE = /^orca_session_id:/i;
 
 // a2orca CLI / App 的默认句柄统一为 app:a2orca（含旧别名 a2orca 与空值）；
 // Orca 会话里返回空串，sendArgv 就不拼 --from。
 // 显式传进来的其它句柄（Chrome 的 ext:orca-select 等）原样保留。
 function resolveFrom({ from, env = process.env } = {}) {
-  const value = from == null ? DEFAULT_FROM : String(from).trim() || DEFAULT_FROM;
+  const raw = from == null ? "" : String(from).trim();
+  const value = !raw || INVALID_FROM_HANDLE.test(raw) ? DEFAULT_FROM : raw;
   if (!A2ORCA_DEFAULT_HANDLES.has(value)) return value;
   return inOrcaSession(env) ? "" : DEFAULT_FROM;
 }
