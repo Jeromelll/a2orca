@@ -44,7 +44,7 @@ test("sendArgv：入口会话固定 id 与 new 的 argv 形状含 --environment 
     "--chat",
     "chat-1",
     "--type",
-    "question",
+    "handoff",
     "--subject",
     "s",
     "--body-file",

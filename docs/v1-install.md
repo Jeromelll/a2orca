@@ -33,7 +33,7 @@ a2orca target
 printf '第一行\n第二行' | a2orca send --dry-run --title "测试页" --url https://example.com --source-app Chrome
 ```
 
-期望打印 `{argv, body, subject, ...}`：`argv` 里有 `--chat new`、`--to bot:主`、`--type question`、`--subject [入口] 测试页`；`body` 里选中内容每行带 `> `。这一步不落盘、不调用 orca。
+期望打印 `{argv, body, subject, ...}`：`argv` 里有 `--chat new`、`--to bot:主`、`--type handoff`、`--subject [入口] 测试页`；`body` 里选中内容每行带 `> `。这一步不落盘、不调用 orca。
 
 ## 3. Chrome 原生消息宿主
 

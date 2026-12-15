@@ -286,7 +286,7 @@ test("send --dry-run：打印 argv/body/subject，不落盘不发", () => {
   const out = JSON.parse(r.stdout);
   assert.equal(argValue(out.argv, "--chat"), "new");
   assert.equal(argValue(out.argv, "--to"), "bot:主");
-  assert.equal(argValue(out.argv, "--type"), "question");
+  assert.equal(argValue(out.argv, "--type"), "handoff");
   assert.equal(argValue(out.argv, "--subject"), "[入口] 标题");
   assert.equal(argValue(out.argv, "--body-file"), "-");
   assert.ok(out.body.includes("> hello"));

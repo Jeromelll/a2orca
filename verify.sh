@@ -310,7 +310,7 @@ check("旧扩展 argv 与旧行为一致", () => {
   assert.ok(hostSend, "宿主没有发起投递");
   assert.equal(argValue(hostSend, "--to"), "bot:主");
   assert.equal(argValue(hostSend, "--chat"), "new");
-  assert.equal(argValue(hostSend, "--type"), "question");
+  assert.equal(argValue(hostSend, "--type"), "handoff");
   assert.equal(argValue(hostSend, "--subject"), "[划词] 兼容测试");
   assert.equal(argValue(hostSend, "--from"), "ext:orca-select");
   assert.equal(argValue(hostSend, "--body-file"), "-");

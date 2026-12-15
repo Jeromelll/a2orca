@@ -95,7 +95,7 @@ test("host：v0.1.2 旧请求没有 type 时按 ask 原样转发，argv 与旧�
     "--chat",
     "new",
     "--type",
-    "question",
+    "handoff",
     "--subject",
     "[划词] 兼容测试",
     "--body-file",

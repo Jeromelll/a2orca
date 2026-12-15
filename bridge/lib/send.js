@@ -61,7 +61,7 @@ function sendArgv({ bot, chat, subject, from }) {
     "--chat",
     chat || "new",
     "--type",
-    "question",
+    "handoff",
     "--subject",
     subject,
     "--body-file",
