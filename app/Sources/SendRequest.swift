@@ -43,7 +43,7 @@ enum Bridge {
     static func environment() -> [String: String] { ProcessInfo.processInfo.environment }
 
     /// 发送桥默认发件人句柄（与 Chrome 扩展的 `ext:orca-select` 区分）。
-    static let defaultFrom = "bot:A2ORCA"
+    static let defaultFrom = "app:a2orca"
 
     /// 唯一白名单保留的 `ORCA_*` 环境变量（用于定位 orca 可执行文件）；
     /// 其余所有 `ORCA_*`（含调度/会话/配对/pane/token 以及未来新增键）一律剔除，

@@ -309,8 +309,8 @@ do {
     tv.string = "总结要点"
     _ = controller.textView(tv, doCommandBy: #selector(NSResponder.insertNewline(_:)))
     check(
-        "按 Enter 发送：默认 newChat == true 且 from == bot:A2ORCA",
-        captured?.newChat == true && captured?.from == "bot:A2ORCA",
+        "按 Enter 发送：默认 newChat == true 且 from == app:a2orca",
+        captured?.newChat == true && captured?.from == "app:a2orca",
         "captured=\(String(describing: captured))"
     )
 }
@@ -333,8 +333,8 @@ do {
     )
     let handled = panel.performKeyEquivalent(with: cmdEnter)
     check(
-        "按 ⌘Enter 发送：newChat == false（复用入口）且 from == bot:A2ORCA",
-        handled && captured?.newChat == false && captured?.from == "bot:A2ORCA",
+        "按 ⌘Enter 发送：newChat == false（复用入口）且 from == app:a2orca",
+        handled && captured?.newChat == false && captured?.from == "app:a2orca",
         "handled=\(handled) captured=\(String(describing: captured))"
     )
 }
@@ -381,8 +381,8 @@ do {
     }
     controller.testSendButton.performClick(nil)
     check(
-        "点击主发送按钮：newChat == true 且 from == bot:A2ORCA",
-        captured?.newChat == true && captured?.from == "bot:A2ORCA",
+        "点击主发送按钮：newChat == true 且 from == app:a2orca",
+        captured?.newChat == true && captured?.from == "app:a2orca",
         "captured=\(String(describing: captured))"
     )
 }
@@ -425,11 +425,11 @@ do {
 
     let newArgv = Bridge.arguments(for: SendRequest(bot: "主", text: "hi", files: [], instruction: "", sourceApp: "Safari", newChat: true))
     let reuseArgv = Bridge.arguments(for: SendRequest(bot: "主", text: "hi", files: [], instruction: "", sourceApp: "Safari", newChat: false))
-    check("Bridge.arguments(newChat=true) 含 --from bot:A2ORCA 与 --new-chat",
-          newArgv.contains("--new-chat") && newArgv.contains("--from") && newArgv.contains("bot:A2ORCA"),
+    check("Bridge.arguments(newChat=true) 含 --from app:a2orca 与 --new-chat",
+          newArgv.contains("--new-chat") && newArgv.contains("--from") && newArgv.contains("app:a2orca"),
           "\(newArgv)")
-    check("Bridge.arguments(newChat=false) 含 --from bot:A2ORCA 且不含 --new-chat",
-          !reuseArgv.contains("--new-chat") && reuseArgv.contains("--from") && reuseArgv.contains("bot:A2ORCA"),
+    check("Bridge.arguments(newChat=false) 含 --from app:a2orca 且不含 --new-chat",
+          !reuseArgv.contains("--new-chat") && reuseArgv.contains("--from") && reuseArgv.contains("app:a2orca"),
           "\(reuseArgv)")
 }
 

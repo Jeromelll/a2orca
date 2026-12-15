@@ -199,11 +199,11 @@ check("dry-run subject 带入口前缀", () => assert.equal(dryJson.subject, "[�
 check("dry-run 正文引用选中内容", () => assert.ok(dryJson.body.includes("> verify 选中")));
 check("dry-run 不落盘", () => assert.equal(outboxEntries().length, 0));
 check("dry-run 保持 --type handoff", () => assert.equal(argValue(dryJson.argv, "--type"), "handoff"));
-check("dry-run 普通终端带 --from bot:A2ORCA", () => assert.equal(argValue(dryJson.argv, "--from"), "bot:A2ORCA"));
-const dryLegacyApp = run("send", "--dry-run", "--from", "app:a2orca", "--text", "verify legacy");
-check("dry-run 旧句柄 --from app:a2orca 自动映射为 --from bot:A2ORCA", () => {
-  assert.equal(dryLegacyApp.status, 0, dryLegacyApp.stderr);
-  assert.equal(argValue(JSON.parse(dryLegacyApp.stdout).argv, "--from"), "bot:A2ORCA");
+check("dry-run 普通终端带 --from app:a2orca", () => assert.equal(argValue(dryJson.argv, "--from"), "app:a2orca"));
+const dryLegacyCli = run("send", "--dry-run", "--from", "a2orca", "--text", "verify legacy");
+check("dry-run 旧句柄 --from a2orca 自动归一化为 --from app:a2orca", () => {
+  assert.equal(dryLegacyCli.status, 0, dryLegacyCli.stderr);
+  assert.equal(argValue(JSON.parse(dryLegacyCli.stdout).argv, "--from"), "app:a2orca");
 });
 
 const drySession = runWith(
@@ -477,7 +477,7 @@ fi
 # A1 + 发件人环境隔离回归：GUI（launchd）启动的 App 只继承 PATH=/usr/bin:/bin，
 # 且若由 worker 拉起还可能携带 ORCA_TERMINAL_HANDLE / ORCA_RUN_ID / ORCA_DISPATCH_ID 等变量。
 # 用 env -i 复现该环境，拿真的 Bridge.send 跑新建会话与复用入口两条，验证不再 exit 127、
-# 指令原样到达、带 --from bot:A2ORCA、--new-chat 准确切换且 ORCA_* 身份变量已被清除。
+# 指令原样到达、带 --from app:a2orca、--new-chat 准确切换且 ORCA_* 身份变量已被清除。
 GUI_HARNESS_SRC="$ROOT/app/tests/gui-env-send/main.swift"
 if [ -f "$GUI_HARNESS_SRC" ]; then
   GUI_STUB="$TMP/gui-stub-send"
@@ -527,8 +527,8 @@ STUB
       ok "A1 回归：env -i（PATH=/usr/bin:/bin）下发送桥不再是 exit 127"
       expect_contains "A1 回归：含换行/引号/前导 - 的指令原样到达桥" \
         "$(cat "$TMP/gui-env-send.log")" "argv 原样到达"
-      expect_contains "发件人隔离回归：全部非白名单 ORCA_*（含 16 已知键与未知键）已清理且 --from bot:A2ORCA / --new-chat 正确" \
-        "$(cat "$TMP/gui-env-send.log")" "ORCA_* 身份变量已清理且 --from bot:A2ORCA / --new-chat 均通过"
+      expect_contains "发件人隔离回归：全部非白名单 ORCA_*（含 16 已知键与未知键）已清理且 --from app:a2orca / --new-chat 正确" \
+        "$(cat "$TMP/gui-env-send.log")" "ORCA_* 身份变量已清理且 --from app:a2orca / --new-chat 均通过"
     else
       bad "A1 / 发件人隔离回归失败（exit $GUI_STATUS）"
       tail -20 "$TMP/gui-env-send.log"

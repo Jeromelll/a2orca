@@ -42,12 +42,12 @@ function inOrcaSession(env = process.env) {
   return ORCA_SESSION_ENV.some((key) => String((env && env[key]) || "").trim() !== "");
 }
 
-const DEFAULT_FROM = "bot:A2ORCA";
-const A2ORCA_DEFAULT_HANDLES = new Set(["a2orca", "app:a2orca", DEFAULT_FROM]);
+const DEFAULT_FROM = "app:a2orca";
+const A2ORCA_DEFAULT_HANDLES = new Set(["a2orca", DEFAULT_FROM]);
 
-// a2orca CLI / App 的默认句柄统一映射为 bot:A2ORCA（含旧别名 a2orca / app:a2orca 与空值）；
+// a2orca CLI / App 的默认句柄统一为 app:a2orca（含旧别名 a2orca 与空值）；
 // Orca 会话里返回空串，sendArgv 就不拼 --from。
-// 显式传进来的其它句柄（Chrome 的 ext:orca-select）原样保留。
+// 显式传进来的其它句柄（Chrome 的 ext:orca-select 等）原样保留。
 function resolveFrom({ from, env = process.env } = {}) {
   const value = from == null ? DEFAULT_FROM : String(from).trim() || DEFAULT_FROM;
   if (!A2ORCA_DEFAULT_HANDLES.has(value)) return value;
@@ -301,7 +301,7 @@ function resendEntry(entry, opts = {}) {
       chatMode: intent,
       subject: entry.subject,
       body: entry.body,
-      // 旧条目里的 from 可能是 a2orca / app:a2orca 或空值；重发时统一映射为 bot:A2ORCA 并按当前环境决定要不要带。
+      // 旧条目里的 from 可能是 a2orca / app:a2orca 或空值；重发时统一归一化为 app:a2orca 并按当前环境决定要不要带。
       from: resolveFrom({ from: entry.from || DEFAULT_FROM, env: ctx.env }),
       env: ctx.env,
       timeoutMs: ctx.timeoutMs,
