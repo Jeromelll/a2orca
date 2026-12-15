@@ -4,18 +4,15 @@ import {
   Button,
   Callout,
   Card,
-  Code,
   EmptyState,
   Heading,
   IconButton,
-  KeyValue,
   List,
   ListItem,
   plugin,
   read,
   Row,
   Select,
-  Separator,
   set,
   Spinner,
   Stack,
@@ -25,23 +22,24 @@ import {
   type PanelContext,
   type Tone
 } from 'orca'
-import type {
-  A2OrcaSnapshot,
-  HelperPrefKey,
-  HistoryEntryItem,
-  HistoryResult,
-  PrivacyKind,
-  TriggerKind
+import {
+  formatLocalDateTime,
+  type A2OrcaSnapshot,
+  type HelperPrefKey,
+  type HistoryEntryItem,
+  type HistoryResult,
+  type PrivacyKind,
+  type TriggerKind
 } from './protocol.ts'
 
 type FeedbackState = { tone: Tone; text: string } | null
 
 const snapshotAtom = atom<A2OrcaSnapshot | null>(null)
 const historyAtom = atom<HistoryResult | null>(null)
-const selectedHistoryIdAtom = atom<string | null>(null)
 const loadingAtom = atom<boolean>(true)
 const busyActionAtom = atom<string | null>(null)
 const feedbackAtom = atom<FeedbackState>(null)
+const historyFeedbackAtom = atom<FeedbackState>(null)
 
 function formatStatusBadge(snapshot: A2OrcaSnapshot): { label: string; tone: Tone } {
   if (!snapshot.installed) return { label: '未安装', tone: 'warning' }
@@ -85,15 +83,10 @@ function formatEntryStatus(status: HistoryEntryItem['status']): { label: string;
   }
 }
 
-function formatShortTime(iso: string): string {
-  if (!iso) return '—'
-  return iso.replace('T', ' ').replace(/\.\d+Z$/, 'Z').slice(0, 19)
-}
-
-function clipForDisplay(text: string, maxChars = 4000): string {
-  if (!text) return '（无正文）'
-  if (text.length <= maxChars) return text
-  return `${text.slice(0, maxChars)}\n…（内容较长已截断）`
+function clipSingleLine(text: string, maxChars = 60): string {
+  const flat = text.replace(/\s+/g, ' ').trim()
+  if (flat.length <= maxChars) return flat
+  return `${flat.slice(0, maxChars)}…`
 }
 
 async function refreshSnapshot(signal?: AbortSignal): Promise<void> {
@@ -114,7 +107,7 @@ async function refreshHistory(signal?: AbortSignal): Promise<void> {
     set(historyAtom, history)
   } catch (err) {
     if (signal?.aborted) return
-    set(feedbackAtom, { tone: 'danger', text: `读取历史台账失败：${(err as Error).message}` })
+    set(historyFeedbackAtom, { tone: 'danger', text: `读取历史台账失败：${(err as Error).message}` })
   }
 }
 
@@ -177,14 +170,39 @@ async function onPrefChange(key: HelperPrefKey, value: boolean): Promise<void> {
 }
 
 async function onRetryHistory(id?: string): Promise<void> {
+  if (read(busyActionAtom) !== null) return
   set(busyActionAtom, id ? `retry:${id}` : 'retry:all')
-  set(feedbackAtom, null)
+  set(historyFeedbackAtom, null)
   try {
     const res = await plugin.request('a2orca.retryHistory', id ? { id } : {})
     set(historyAtom, res.history)
-    set(feedbackAtom, { tone: res.ok ? 'success' : 'danger', text: res.message })
+    set(historyFeedbackAtom, { tone: res.ok ? 'success' : 'danger', text: res.message })
   } catch (err) {
-    set(feedbackAtom, { tone: 'danger', text: `重发失败：${(err as Error).message}` })
+    set(historyFeedbackAtom, { tone: 'danger', text: `重发失败：${(err as Error).message}` })
+  } finally {
+    set(busyActionAtom, null)
+  }
+}
+
+async function onOpenHistoryChat(entry: HistoryEntryItem): Promise<void> {
+  if (read(busyActionAtom) !== null) return
+  if (!entry.chatId) {
+    set(historyFeedbackAtom, {
+      tone: 'warning',
+      text: '这条记录没有对应的 Orca 会话，无法跳转。'
+    })
+    return
+  }
+  set(busyActionAtom, `openChat:${entry.id}`)
+  set(historyFeedbackAtom, null)
+  try {
+    const res = await plugin.request('a2orca.openChat', {
+      bot: entry.bot,
+      chatId: entry.chatId
+    })
+    set(historyFeedbackAtom, { tone: res.ok ? 'success' : 'danger', text: res.message })
+  } catch (err) {
+    set(historyFeedbackAtom, { tone: 'danger', text: `跳转会话失败：${(err as Error).message}` })
   } finally {
     set(busyActionAtom, null)
   }
@@ -205,10 +223,10 @@ export function setup(ctx: PanelContext): void {
 export default function A2OrcaControlPanel() {
   const snapshot = read(snapshotAtom)
   const history = read(historyAtom)
-  const selectedId = read(selectedHistoryIdAtom)
   const loading = read(loadingAtom)
   const busy = read(busyActionAtom) !== null
   const feedback = read(feedbackAtom)
+  const historyFeedback = read(historyFeedbackAtom)
 
   if (loading && !snapshot) {
     return (
@@ -267,17 +285,15 @@ export default function A2OrcaControlPanel() {
   const entries = history?.entries ?? []
   const stats = history?.stats ?? { total: 0, sent: 0, failed: 0, pending: 0 }
   const visibleEntries = entries.slice(0, 20)
-  const activeEntry: HistoryEntryItem | null =
-    (selectedId ? entries.find((item) => item.id === selectedId) : null) ?? visibleEntries[0] ?? null
 
   const pidLabel = snap.helperPids.length > 0 ? `PID ${snap.helperPids.join(', ')}` : '未运行'
   const versionLabel = snap.version ? `v${snap.version}` : '未安装'
   const statsText =
     stats.total === 0
-      ? '暂无记录'
+      ? '暂无记录 · 点击记录可直接跳转到对应会话'
       : stats.pending > 0
-        ? `共 ${stats.total} 条 · 已送达 ${stats.sent} · 失败 ${stats.failed} · 待发 ${stats.pending}`
-        : `共 ${stats.total} 条 · 已送达 ${stats.sent} · 失败 ${stats.failed}`
+        ? `共 ${stats.total} 条 · 已送达 ${stats.sent} · 失败 ${stats.failed} · 待发 ${stats.pending} · 点击跳转会话`
+        : `共 ${stats.total} 条 · 已送达 ${stats.sent} · 失败 ${stats.failed} · 点击跳转会话`
 
   return (
     <Stack gap="md">
@@ -492,6 +508,15 @@ export default function A2OrcaControlPanel() {
             </Button>
           </Row>
 
+          {historyFeedback ? (
+            <Callout
+              tone={historyFeedback.tone}
+              title={historyFeedback.tone === 'success' ? '会话跳转' : '台账提示'}
+            >
+              <Text size="xs">{historyFeedback.text}</Text>
+            </Callout>
+          ) : null}
+
           {visibleEntries.length === 0 ? (
             <EmptyState
               title="暂无发送记录"
@@ -499,67 +524,59 @@ export default function A2OrcaControlPanel() {
               icon="file-text"
             />
           ) : (
-            <Stack gap="sm">
-              <List label="最近发送记录">
-                {visibleEntries.map((entry) => {
-                  const st = formatEntryStatus(entry.status)
-                  const modeLabel = entry.chatMode === 'new' ? '新建会话' : '固定入口'
+            <List label="最近发送记录">
+              {visibleEntries.map((entry) => {
+                const st = formatEntryStatus(entry.status)
+                const modeLabel = entry.chatMode === 'new' ? '新建会话' : '固定入口'
+                const timeLabel = formatLocalDateTime(entry.createdAt)
+                const baseDesc = `${st.label} · ${entry.bot}（${modeLabel}）· ${timeLabel}`
+                if (entry.status === 'failed') {
+                  const description = entry.error
+                    ? `${baseDesc} · ${clipSingleLine(entry.error)}`
+                    : baseDesc
                   return (
                     <ListItem
                       key={entry.id}
                       title={entry.summary}
-                      description={`${st.label} · ${entry.bot}（${modeLabel}）· ${formatShortTime(entry.createdAt)}`}
+                      description={description}
                       icon={st.icon}
-                      current={activeEntry?.id === entry.id}
-                      onPress={() => set(selectedHistoryIdAtom, entry.id)}
-                    />
+                    >
+                      <Row gap="xs">
+                        {entry.chatId ? (
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            disabled={busy}
+                            onPress={() => void onOpenHistoryChat(entry)}
+                          >
+                            跳转
+                          </Button>
+                        ) : null}
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          tone="accent"
+                          disabled={busy}
+                          onPress={() => void onRetryHistory(entry.id)}
+                        >
+                          重发
+                        </Button>
+                      </Row>
+                    </ListItem>
                   )
-                })}
-              </List>
-
-              {activeEntry ? (
-                <Stack gap="xs">
-                  <Separator />
-                  <Row justify="between" align="center" gap="xs">
-                    <Heading level={3}>记录详情</Heading>
-                    {activeEntry.status === 'failed' ? (
-                      <Button
-                        size="xs"
-                        tone="accent"
-                        disabled={busy}
-                        onPress={() => void onRetryHistory(activeEntry.id)}
-                      >
-                        重发此条
-                      </Button>
-                    ) : null}
-                  </Row>
-                  <KeyValue
-                    label="记录元信息"
-                    items={[
-                      { label: '记录 ID', value: activeEntry.id, code: true },
-                      {
-                        label: '状态',
-                        value: formatEntryStatus(activeEntry.status).label,
-                        tone: formatEntryStatus(activeEntry.status).tone
-                      },
-                      {
-                        label: '目标与模式',
-                        value: `${activeEntry.bot} · ${activeEntry.chatMode === 'new' ? '新建会话' : '固定入口'}`
-                      },
-                      { label: '来源', value: activeEntry.source || '—' },
-                      { label: '时间', value: formatShortTime(activeEntry.createdAt) },
-                      { label: '尝试次数', value: activeEntry.attempts }
-                    ]}
+                }
+                return (
+                  <ListItem
+                    key={entry.id}
+                    title={entry.summary}
+                    description={baseDesc}
+                    icon={st.icon}
+                    disabled={busy}
+                    onPress={() => void onOpenHistoryChat(entry)}
                   />
-                  {activeEntry.error ? (
-                    <Callout tone="danger" title="失败原因" icon="error">
-                      <Text size="xs">{activeEntry.error}</Text>
-                    </Callout>
-                  ) : null}
-                  <Code block>{clipForDisplay(activeEntry.body)}</Code>
-                </Stack>
-              ) : null}
-            </Stack>
+                )
+              })}
+            </List>
           )}
         </Stack>
       </Card>

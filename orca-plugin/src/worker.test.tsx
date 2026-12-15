@@ -75,6 +75,7 @@ test('worker handles panel requests, updates status bar, executes commands, and 
   let triggerCalls: string[] = []
   let privacyCalls: string[] = []
   let retryCalls: (string | undefined)[] = []
+  let openChatCalls: { bot: string; chatId: string }[] = []
 
   const service: A2OrcaService = {
     getSnapshot: async () => current,
@@ -113,6 +114,10 @@ test('worker handles panel requests, updates status bar, executes commands, and 
     retryHistory: async (id) => {
       retryCalls.push(id)
       return { ok: true, message: '重发完成', history: makeHistory() }
+    },
+    openHistoryChat: async (params) => {
+      openChatCalls.push(params)
+      return { ok: true, message: `已跳转到「${params.bot}」对应会话。` }
     }
   }
 
@@ -147,6 +152,8 @@ test('worker handles panel requests, updates status bar, executes commands, and 
   await worker.request('a2orca.openPrivacy', { kind: 'accessibility' })
   await worker.request('a2orca.triggerHelper', { kind: 'compose' })
   await worker.request('a2orca.retryHistory', { id: 'entry-1' })
+  const openChatRes = await worker.request('a2orca.openChat', { bot: '主', chatId: 'chat-abc' })
+  assert.equal(openChatRes.ok, true)
 
   const openMsg = await worker.command('a2orca.openPanel')
   assert.match(String(openMsg), /A2Orca/)
@@ -158,6 +165,7 @@ test('worker handles panel requests, updates status bar, executes commands, and 
   assert.deepEqual(privacyCalls, ['accessibility'])
   assert.deepEqual(triggerCalls, ['compose', 'shot'])
   assert.deepEqual(retryCalls, ['entry-1', undefined])
+  assert.deepEqual(openChatCalls, [{ bot: '主', chatId: 'chat-abc' }])
   assert.ok(worker.host.callsOf('statusBar.update').length >= 4)
   assert.ok(worker.host.callsOf('notifications.show').length >= 3)
   assert.ok(worker.posts.some((p) => p.event === 'a2orca.snapshot'))
@@ -179,7 +187,8 @@ test('worker initial/poll refresh posts a2orca.snapshot to open panels', async (
     openPrivacy: async () => ({ ok: true, message: 'ok' }),
     triggerHelper: async () => ({ ok: true, message: 'ok' }),
     listHistory: async () => makeHistory(),
-    retryHistory: async () => ({ ok: true, message: 'ok', history: makeHistory() })
+    retryHistory: async () => ({ ok: true, message: 'ok', history: makeHistory() }),
+    openHistoryChat: async () => ({ ok: true, message: 'ok' })
   }
 
   const host = mockHost({ capabilities: ['notifications:show'] })

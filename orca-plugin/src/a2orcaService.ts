@@ -2,20 +2,24 @@ import { execFile as nodeExecFile } from 'node:child_process'
 import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import type {
-  A2OrcaSnapshot,
-  ActionResult,
-  HelperPrefKey,
-  HelperSettings,
-  HistoryEntryItem,
-  HistoryEntryStatus,
-  HistoryResult,
-  PrivacyKind,
-  RetryHistoryResult,
-  TriggerKind
+import {
+  formatLocalDateTime,
+  type A2OrcaSnapshot,
+  type ActionResult,
+  type HelperPrefKey,
+  type HelperSettings,
+  type HistoryEntryItem,
+  type HistoryEntryStatus,
+  type HistoryResult,
+  type PrivacyKind,
+  type RetryHistoryResult,
+  type TriggerKind
 } from './protocol.ts'
 
+export { formatLocalDateTime }
+
 export const DEFAULT_APP_PATH = '/Applications/A2Orca.app'
+export const DEFAULT_ORCA_BIN_PATH = '/Applications/Orca.app/Contents/Resources/bin/orca'
 export const DEFAULT_BUNDLE_ID = 'com.onorca.entry'
 export const MIN_CLI_MAJOR_VERSION = 3
 
@@ -48,6 +52,7 @@ export type ExecFileFn = (
 export type A2OrcaServiceDeps = {
   appPath?: string
   bridgeBinPath?: string
+  orcaBinPath?: string
   botsDir?: string
   configPath?: string
   outboxDir?: string
@@ -74,6 +79,7 @@ export type A2OrcaService = {
   triggerHelper(kind: TriggerKind): Promise<ActionResult>
   listHistory(limit?: number): Promise<HistoryResult>
   retryHistory(id?: string): Promise<RetryHistoryResult>
+  openHistoryChat(params: { bot: string; chatId: string }): Promise<ActionResult>
 }
 
 export function buildCleanChildEnv(
@@ -300,6 +306,24 @@ export function createA2OrcaService(deps: A2OrcaServiceDeps = {}): A2OrcaService
   const readDir = deps.readDir ?? ((p) => fs.readdir(p))
 
   const cleanEnv = () => buildCleanChildEnv(baseEnv, homeDir)
+
+  async function resolveOrcaBinPath(env: Record<string, string>): Promise<string | null> {
+    const candidates: string[] = []
+    if (deps.orcaBinPath?.trim()) candidates.push(deps.orcaBinPath.trim())
+    if (env.ORCA_CLI_COMMAND?.trim()) candidates.push(env.ORCA_CLI_COMMAND.trim())
+    if (env.ORCA_BIN?.trim()) candidates.push(env.ORCA_BIN.trim())
+    candidates.push(DEFAULT_ORCA_BIN_PATH)
+    for (const dir of (env.PATH || '').split(':').filter(Boolean)) {
+      candidates.push(path.join(dir, 'orca'))
+    }
+    const seen = new Set<string>()
+    for (const candidate of candidates) {
+      if (!candidate || seen.has(candidate)) continue
+      seen.add(candidate)
+      if (await isExecutable(candidate)) return candidate
+    }
+    return null
+  }
 
   async function readBots(): Promise<string[]> {
     let entries: string[]
@@ -885,6 +909,56 @@ export function createA2OrcaService(deps: A2OrcaServiceDeps = {}): A2OrcaService
     }
   }
 
+  async function openHistoryChat(params: { bot: string; chatId: string }): Promise<ActionResult> {
+    const bot = typeof params?.bot === 'string' ? params.bot.trim() : ''
+    const chatId = typeof params?.chatId === 'string' ? params.chatId.trim() : ''
+    if (!chatId) {
+      return { ok: false, message: '这条记录没有对应的 Orca 会话，无法跳转。' }
+    }
+    if (!bot) {
+      return { ok: false, message: '这条记录缺少目标 Bot 信息，无法跳转。' }
+    }
+
+    const env = cleanEnv()
+    const orcaBin = await resolveOrcaBinPath(env)
+    if (!orcaBin) {
+      return { ok: false, message: '未找到本机 orca 命令，无法跳转到对应会话。' }
+    }
+
+    const res = await execFile(
+      orcaBin,
+      ['bot', 'chats', 'open', '--environment', 'local', '--bot', bot, '--chat', chatId, '--focus', '--json'],
+      { timeoutMs: 10000, env }
+    )
+
+    let parsed: Record<string, unknown> | null = null
+    const rawOut = res.stdout.trim()
+    if (rawOut) {
+      try {
+        const obj = JSON.parse(rawOut)
+        if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+          parsed = obj as Record<string, unknown>
+        }
+      } catch {
+        // Ignore non-JSON stdout
+      }
+    }
+
+    if (res.code === 0 && parsed?.ok !== false) {
+      return { ok: true, message: `已跳转到「${bot}」对应会话。` }
+    }
+
+    const parsedErr =
+      parsed?.error && typeof parsed.error === 'object'
+        ? nonEmptyString((parsed.error as Record<string, unknown>).message)
+        : null
+    const detail =
+      parsedErr ||
+      res.stderr.trim() ||
+      (res.timedOut ? '跳转会话超时（10s）' : `exit ${res.code}`)
+    return { ok: false, message: `跳转会话失败：${detail}` }
+  }
+
   return {
     getSnapshot,
     startHelper,
@@ -895,6 +969,7 @@ export function createA2OrcaService(deps: A2OrcaServiceDeps = {}): A2OrcaService
     openPrivacy,
     triggerHelper,
     listHistory,
-    retryHistory
+    retryHistory,
+    openHistoryChat
   }
 }

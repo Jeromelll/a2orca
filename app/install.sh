@@ -164,4 +164,6 @@ Launchpad 里应该只有一个 A2Orca（就是 /Applications 这份）。
 再用引导窗口的「去授权」重新加一次——这是最后一次，之后重编译重装都不必再授权。
 如果构建时警告「退回 ad-hoc」，先跑一次 app/make-signing-identity.sh（可能要主人在
 钥匙串弹窗点一次「始终允许」）；否则每次升级后都要把系统设置里旧的 A2Orca 删掉再重勾。
+
+Orca 原生插件（orca-plugin/）安装与审批步骤请见 docs/v2-app.md。
 TXT

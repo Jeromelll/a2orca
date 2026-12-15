@@ -15,7 +15,7 @@ v1 的四个入口（Chrome 划词、Automator 服务、终端、管道）继续
   - `A2Orca --trigger <compose|shot>`：通过 `com.onorca.entry.triggerCompose` / `triggerShot` 通知运行中的 Helper 触发派活或框选截图（未运行则返回非 0 与清晰报错）
 - 自带图标：`app/make-icon.sh` 用一段内置的 CoreGraphics 画图代码出 1024 PNG，再 `sips` + `iconutil` 打包成 `.icns`，`build.sh` 自动调用（没有第三方依赖）
 - 唯一主操作：**双击 `⌥`（连按两下 Option）**——默认自动附带当前前台窗口截图（AppShot），有选字一并附带作为重点强调（面板内提供「框选」一键换局部截图与「×」一键移除截图；控制台可关闭「默认附带窗口截图」回退到无选字手动框选模式）
-- 控制台主窗口（`DashboardWindowController`）：点 Dock 图标 / Spotlight / 菜单栏「打开控制台…」/ `A2Orca --show` 打开，统一承载顶部状态条 + 「状态与设置」/「历史记录」双标签页；点红叉或 `⌘W` 仅隐藏窗口，绝不退出后台进程
+- 控制台主窗口（`DashboardWindowController`）：点 Dock 图标（仅开启 Dock 时）/ Spotlight / 菜单栏「打开控制台…」/ `A2Orca --show` 打开，统一承载顶部状态条 + 「状态与设置」/「历史记录」双标签页；点红叉或 `⌘W` 仅隐藏窗口，绝不退出后台进程
 - 源码：`app/Sources/*.swift`（AppKit + Carbon + CoreGraphics，无第三方依赖）
 
 ## 装
@@ -37,7 +37,7 @@ cd ~/Projects/a2orca          # 或你的 worktree
 
 ### 安装 Orca 原生插件（`orca-plugin/`）
 
-3.0.0 配套的 Orca 原生插件位于仓库 `orca-plugin/`（`id: "a2orca-control"`，`execution: "trusted-worker"`，`capabilities: ["notifications:show"]`）。安装与审批须由用户亲自核对权限与指纹后执行：
+3.0.1 配套的 Orca 原生插件位于仓库 `orca-plugin/`（`id: "a2orca-control"`，`execution: "trusted-worker"`，`capabilities: ["notifications:show"]`；历史台账按本机本地时区展示时间，点击记录直接在 Orca 内跳转到对应会话，失败记录支持行内重发）。安装与审批须由用户亲自核对权限与指纹后执行：
 
 ```sh
 # 1. 只读校验并查看贡献项、权限与摘要
@@ -90,9 +90,9 @@ open app/.build/A2Orca.app            # 只想试一下；不要拖进 /Applicat
 
 3.0.0 起默认关闭「在 Dock 显示图标」（无感后台驻留，由 Orca 原生插件 `orca-plugin/` 在 Orca 底部状态栏与右侧栏提供统一控制入口；用户可在插件面板或控制台随时开启 Dock 图标），且无论菜单栏是否拥挤都随时能通过 Orca 插件或 `--show` 控制：
 
-- **静默后台启动（`--background`）与单实例保护**：`app/install.sh` 与开机自动启动 LaunchAgent 均传 `--background`，仅在后台常驻（Dock 图标有运行点、绝不弹主窗口、不抢焦点）。`open -g -a ... --args --background` 仅在 App 未运行时生效；启动时检查同 Bundle ID 是否已有运行实例，有则 `--background` 静默退出、普通启动则通过分布式通知唤起已有实例控制台并退出，杜绝双进程。
+- **静默后台启动（`--background`）与单实例保护**：`app/install.sh` 与开机自动启动 LaunchAgent 均传 `--background`，仅在后台常驻（不弹主窗口、不抢焦点；仅开启 Dock 时在 Dock 显示运行点）。`open -g -a ... --args --background` 仅在 App 未运行时生效；启动时检查同 Bundle ID 是否已有运行实例，有则 `--background` 静默退出、普通启动则通过分布式通知唤起已有实例控制台并退出，杜绝双进程。
 - **随时打开「A2Orca 控制台」**：
-  - 点击 Dock 图标、Spotlight 搜索 A2Orca、访达双击或 `open -a A2Orca`（走 `applicationShouldHandleReopen`，窗口最小化到 Dock 时先 `deminiaturize(nil)` 再前置）
+  - 点击 Dock 图标（仅开启 Dock 时）、Spotlight 搜索 A2Orca、访达双击或 `open -a A2Orca`（走 `applicationShouldHandleReopen`，窗口最小化到 Dock 时先 `deminiaturize(nil)` 再前置）
   - 终端：`/Applications/A2Orca.app/Contents/MacOS/A2Orca --show`（已经在跑的话通知运行实例把控制台叫出来，自己退出 0）
   - 菜单栏图标 →「打开控制台…」「历史记录…」「框选截图」「试着派活」「退出 A2Orca」
 - **关窗不退出**：点控制台红叉或按 `⌘W` 只关闭隐藏窗口（`applicationShouldTerminateAfterLastWindowClosed` 返回 `false`），后台继续监听双击 `⌥`。
@@ -186,7 +186,7 @@ h   = appKitH
 
 ## 控制台：状态与设置 / 历史记录
 
-点 Dock 图标或菜单栏「打开控制台…」进入 `A2Orca 控制台`（约 `680×560`，可缩放，最小 `600×460`）：
+点 Dock 图标（仅开启 Dock 时）或菜单栏「打开控制台…」进入 `A2Orca 控制台`（约 `680×560`，可缩放，最小 `600×460`）：
 
 1. **顶部常驻状态条**：显示鲸鱼图标、`A2Orca 3.0.3` 与实时运行指示灯（辅助功能已授为绿灯，未授为橙灯），右侧提供「试着派活」「框选截图」「退出 A2Orca」。
 2. **标签页「状态与设置」**：

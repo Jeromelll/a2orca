@@ -73,6 +73,19 @@ export type RetryHistoryResult = {
   history: HistoryResult
 }
 
+/**
+ * Formats an ISO-8601 timestamp string into local timezone `YYYY-MM-DD HH:mm:ss`.
+ * Falls back cleanly to the original trimmed string when invalid, or `—` when empty.
+ */
+export function formatLocalDateTime(iso: string): string {
+  const trimmed = typeof iso === 'string' ? iso.trim() : ''
+  if (!trimmed) return '—'
+  const date = new Date(trimmed)
+  if (Number.isNaN(date.getTime())) return trimmed
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+}
+
 declare module 'orca' {
   interface PluginRequests {
     'a2orca.getSnapshot': { input?: { refresh?: boolean }; output: A2OrcaSnapshot }
@@ -85,6 +98,7 @@ declare module 'orca' {
     'a2orca.triggerHelper': { input: { kind: TriggerKind }; output: ActionResult }
     'a2orca.listHistory': { input?: { limit?: number }; output: HistoryResult }
     'a2orca.retryHistory': { input?: { id?: string }; output: RetryHistoryResult }
+    'a2orca.openChat': { input: { bot: string; chatId: string }; output: ActionResult }
   }
 
   interface PluginPanelEvents {

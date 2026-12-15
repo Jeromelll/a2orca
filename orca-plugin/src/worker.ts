@@ -217,6 +217,10 @@ export function createWorkerModule(options: WorkerFactoryOptions = {}) {
         const res = await service.retryHistory(input?.id)
         orca.panels.post('a2orca.historyChanged', res.history)
         return res
+      }),
+
+      orca.panels.handle('a2orca.openChat', async (input) => {
+        return service.openHistoryChat(input)
       })
     )
 

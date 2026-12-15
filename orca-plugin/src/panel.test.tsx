@@ -70,21 +70,38 @@ function makeHistory(): HistoryResult {
         chatId: 'chat-1',
         messageId: 'msg-1',
         error: null
+      },
+      {
+        id: '20261215T005000000Z-nochat',
+        status: 'pending',
+        createdAt: '2026-12-15T00:50:00.000Z',
+        updatedAt: '2026-12-15T00:50:00.000Z',
+        attempts: 0,
+        bot: '主',
+        subject: '无会话记录摘要',
+        body: '来源：Terminal\n\n指令：测试无会话',
+        source: 'Terminal',
+        summary: '无会话记录摘要',
+        chatMode: 'new',
+        chatId: null,
+        messageId: null,
+        error: null
       }
     ],
-    stats: { total: 2, sent: 1, failed: 1, pending: 0 },
-    inspectedFiles: 2,
+    stats: { total: 3, sent: 1, failed: 1, pending: 1 },
+    inspectedFiles: 3,
     outboxDir: '/tmp/outbox'
   }
 }
 
-test('renders all four control sections and wires actions, settings, and history retry cleanly', async () => {
+test('renders all four control sections without detail pane, jumps to Orca chat on click, formats local time, and keeps failed retry', async () => {
   let snap = makeSnapshot()
   const history = makeHistory()
   const prefWrites: { key: string; value: boolean }[] = []
   const botWrites: string[] = []
   const triggers: string[] = []
   const retries: (string | undefined)[] = []
+  const openedChats: { bot: string; chatId: string }[] = []
 
   const host = mockHost({
     requests: {
@@ -107,15 +124,30 @@ test('renders all four control sections and wires actions, settings, and history
       'a2orca.retryHistory': (input) => {
         retries.push(input?.id)
         return { ok: true, message: '重发完成', history }
+      },
+      'a2orca.openChat': (input) => {
+        openedChats.push(input)
+        return { ok: true, message: `已跳转到「${input.bot}」对应会话。` }
       }
     }
   })
 
   view = await mount(panel, { host })
 
+  // Must NOT render old 记录详情 pane
+  assert.equal(view.find({ text: '记录详情' }), null)
   assert.ok(view.find({ text: '运行中' }))
-  assert.ok(view.find({ text: /失败任务摘要/ }))
-  assert.ok(view.find({ text: /orca unreachable/ }))
+  const failedItem = view.find({ label: '失败任务摘要' })
+  assert.ok(failedItem)
+  assert.match(String(failedItem.props.description ?? ''), /orca unreachable/)
+
+  // Local timezone formatting check for 2026-12-15T01:00:00.000Z
+  const d = new Date('2026-12-15T01:00:00.000Z')
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const expectedLocalTime = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+  const okItem = view.find({ label: '成功任务摘要' })
+  assert.ok(okItem)
+  assert.match(String(okItem.props.description ?? ''), new RegExp(expectedLocalTime))
 
   await view.select({ label: '默认目标 Bot' }, '开发')
   await view.select({ label: '默认 Enter 投递方式' }, 'entry')
@@ -125,7 +157,18 @@ test('renders all four control sections and wires actions, settings, and history
 
   await view.press({ role: 'button', text: '框选截图' })
   await view.press({ role: 'button', text: '试着派活' })
-  await view.press({ role: 'button', text: '重发此条' })
+
+  // Clicking history item with chatId jumps straight to Orca chat
+  await view.press({ label: '成功任务摘要' })
+  assert.deepEqual(openedChats, [{ bot: '主', chatId: 'chat-1' }])
+
+  // Clicking history item without chatId shows clear hint and does not call openChat
+  await view.press({ label: '无会话记录摘要' })
+  assert.equal(openedChats.length, 1)
+  assert.ok(view.find({ text: /没有对应的 Orca 会话/ }))
+
+  // Inline single-item retry and retry-all still work without detail pane
+  await view.press({ role: 'button', text: '重发' })
   await view.press({ role: 'button', text: '重发全部失败' })
 
   assert.deepEqual(botWrites, ['开发'])
@@ -137,10 +180,6 @@ test('renders all four control sections and wires actions, settings, and history
   ])
   assert.deepEqual(triggers, ['shot', 'compose'])
   assert.deepEqual(retries, ['20261215T010500000Z-fail1', undefined])
-
-  // Selecting the second history entry switches detail view
-  await view.press({ text: /成功任务摘要/ })
-  assert.ok(view.find({ text: /汇总新闻/ }))
 
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.warnings, [])

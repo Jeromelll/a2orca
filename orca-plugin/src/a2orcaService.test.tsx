@@ -2,6 +2,7 @@ import { assert, test } from 'orca/testing'
 import {
   buildCleanChildEnv,
   createA2OrcaService,
+  formatLocalDateTime,
   isCliSupportedVersion,
   parseBundleShortVersionFromPlist,
   type ExecResult
@@ -554,4 +555,83 @@ test('restartHelper succeeds only after old PID stops and a new distinct install
   const res = await svc.restartHelper()
   assert.equal(res.ok, true)
   assert.deepEqual(res.snapshot?.helperPids, [9002])
+})
+
+test('formatLocalDateTime converts UTC ISO timestamps to local timezone YYYY-MM-DD HH:mm:ss and handles invalid strings', () => {
+  const iso = '2026-12-15T02:55:07.123Z'
+  const d = new Date(iso)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const expected = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+
+  assert.equal(formatLocalDateTime(iso), expected)
+  assert.equal(formatLocalDateTime(''), '—')
+  assert.equal(formatLocalDateTime('not-a-date'), 'not-a-date')
+})
+
+test('openHistoryChat validates chatId, strips non-whitelisted ORCA_* env, and invokes orca bot chats open via execFile', async () => {
+  const calls: { file: string; args: readonly string[]; env: Record<string, string> }[] = []
+  let nextResult: ExecResult = {
+    code: 0,
+    stdout: JSON.stringify({ ok: true, result: { opened: true } }),
+    stderr: '',
+    timedOut: false
+  }
+
+  const svc = createA2OrcaService({
+    homeDir: '/Users/tester',
+    env: {
+      HOME: '/Users/tester',
+      PATH: '/usr/bin:/bin',
+      ORCA_CLI_COMMAND: '/Applications/Orca.app/Contents/Resources/bin/orca',
+      ORCA_SESSION_ID: 'strip-me',
+      ORCA_ENVIRONMENT: 'remote-strip',
+      ORCA_PAIRING_CODE: 'pair-strip'
+    },
+    isExecutable: async (p) => p === '/Applications/Orca.app/Contents/Resources/bin/orca',
+    execFile: async (file, args, opts) => {
+      calls.push({ file, args, env: opts.env })
+      return nextResult
+    }
+  })
+
+  const missingChat = await svc.openHistoryChat({ bot: '主', chatId: '' })
+  assert.equal(missingChat.ok, false)
+  assert.match(missingChat.message, /没有对应的 Orca 会话/)
+  assert.equal(calls.length, 0)
+
+  const okRes = await svc.openHistoryChat({
+    bot: '主',
+    chatId: '002a0215-9988-4ec3-9044-19547a40c21a'
+  })
+  assert.equal(okRes.ok, true)
+  assert.match(okRes.message, /主/)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].file, '/Applications/Orca.app/Contents/Resources/bin/orca')
+  assert.deepEqual(calls[0].args, [
+    'bot',
+    'chats',
+    'open',
+    '--environment',
+    'local',
+    '--bot',
+    '主',
+    '--chat',
+    '002a0215-9988-4ec3-9044-19547a40c21a',
+    '--focus',
+    '--json'
+  ])
+  assert.equal(calls[0].env.ORCA_SESSION_ID, undefined)
+  assert.equal(calls[0].env.ORCA_ENVIRONMENT, undefined)
+  assert.equal(calls[0].env.ORCA_PAIRING_CODE, undefined)
+  assert.equal(calls[0].env.ORCA_CLI_COMMAND, '/Applications/Orca.app/Contents/Resources/bin/orca')
+
+  nextResult = {
+    code: 1,
+    stdout: JSON.stringify({ ok: false, error: { code: 'invalid_argument', message: 'chat not found' } }),
+    stderr: '',
+    timedOut: false
+  }
+  const failRes = await svc.openHistoryChat({ bot: '主', chatId: 'missing-id' })
+  assert.equal(failRes.ok, false)
+  assert.match(failRes.message, /chat not found/)
 })
