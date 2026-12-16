@@ -102,12 +102,12 @@ test("agentSendArgv：已有会话用 agent send --id 复用", () => {
   ]);
 });
 
-test("buildPrompt：单向派活头 + Subject + 正文，不含回信指令", () => {
+test("buildPrompt：A2Orca 消息头 + Subject + 正文，不含回信指令", () => {
   const body = "来源：Safari\n\n选中内容：\n> x\n\n指令：总结";
   const prompt = buildPrompt({ subject: "[入口] 标题", body });
   assert.equal(
     prompt,
-    ["[来自 A2Orca（单向派活，无需回信）]", "Subject: [入口] 标题", "", body].join("\n")
+    ["[来自 A2Orca]", "Subject: [入口] 标题", "", body].join("\n")
   );
   assert.equal(prompt.includes("orchestration reply"), false);
   assert.equal(prompt.includes("botRequest"), false);

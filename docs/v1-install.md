@@ -33,7 +33,7 @@ a2orca target
 printf '第一行\n第二行' | a2orca send --dry-run --title "测试页" --url https://example.com --source-app Chrome
 ```
 
-期望打印 `{argv, body, prompt, subject, from, ...}`：`argv` 是 `agent launch`，里含 `--environment local`、`--agent <agent>`、`--worktree path:<bot 主目录>`、`--surface chat`、`--prompt <单向派活头+Subject+正文>`；`subject` 是 `[入口] 测试页`，`body` 里选中内容每行带 `> `。这一步不落盘、不调用 orca。
+期望打印 `{argv, body, prompt, subject, from, ...}`：`argv` 是 `agent launch`，里含 `--environment local`、`--agent <agent>`、`--worktree path:<bot 主目录>`、`--surface chat`、`--prompt <A2Orca 消息头+Subject+正文>`；`subject` 是 `[入口] 测试页`，`body` 里选中内容每行带 `> `。这一步不落盘、不调用 orca。
 
 ## 3. Chrome 原生消息宿主
 

@@ -76,10 +76,10 @@ a2orca ping                    # orca 命令与运行时是否可达
 - 入口会话：每个 bot 一个固定会话，标题 `[入口] <bot>`。第一次发送用 `agent launch` 建一次并记住 `outcome.sessionId`，之后用 `orca agent send --environment local --id <chatId> --text <完整文本> --json` 复用。`agent send` 报会话失效/已关闭时改用 `agent launch` 重建并把新 id 覆盖回配置；瞬时错误只重试一次、不换会话。
 - 结果未知（`operation_unknown` / `runtime_timeout` / spawn 超时 / 无 JSON）：launch 带 `error.data.operationId` 时第二次用同一命令加 `--retry-launch <id>` 重放；send 带 `error.data.orchestrationRequestId` / `orchestration_request_id` / `requestId` / `request_id` 时加 `--retry-request <id>` 重放（重放失败文案改为「已按原 ID 重放仍未确认，请先核对会话」）。拿不到 id 不自动 fresh 重试，直接写 outbox failed 并提示「结果未知，未自动重试，请先核对会话」，核对后由 `a2orca retry` 手动重发；明确失败（如 `invalid_argument`、`chat_not_found`、`agent_unknown`、`agent_invalid_id`）才允许一次普通重试或失效入口 fallback（非 stale 的泛化 code 仍回看 message 的 stale 线索；stale fallback 的 launch 遇到 replay id 也会再重放一次）。
 - `orca agent launch` 返回的 `outcome.kind` 存在且不是 `structured`（例如回退成 `terminal`）时直接判失败、不重试，outbox 记 failed 并带上 kind / worktreeId / handle 线索。整次投递共享总预算 `AGENT_TOTAL_BUDGET_MS = 32s`（低于 App 侧 45 秒）：每次 `orca agent launch/send` 超时取 min(单次上限 30s, 剩余预算)，重试延迟计时入预算，`chat rename` 最多 8s 且同样受剩余预算约束；预算耗尽直接按结果未知失败、不再调用 orca，保证重试/fallback/rename 最坏路径仍小于 45 秒。
-- `--from` 只用于会话标题与 outbox 记录，不再作为 `--from` 传给 orca。outbox 里仍保存 composeBody 原正文；发出去的 prompt 在正文前加一行单向派活头：
+- `--from` 只用于会话标题与 outbox 记录，不再作为 `--from` 传给 orca。outbox 里仍保存 composeBody 原正文；发出去的 prompt 在正文前加一行 A2Orca 消息头：
 
 ```
-[来自 A2Orca（单向派活，无需回信）]
+[来自 A2Orca]
 Subject: <subject>
 
 <正文>

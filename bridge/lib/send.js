@@ -18,7 +18,7 @@ const RENAME_TIMEOUT_MS = 8000;
 const ENTRY_LOCK_WAIT_MS = 150000;
 const ENTRY_LOCK_STALE_MS = 300000;
 const NEW_CHAT_TITLE_MAX = 80;
-const PROMPT_HEADER = "[来自 A2Orca（单向派活，无需回信）]";
+const PROMPT_HEADER = "[来自 A2Orca]";
 
 const SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
 function sleepSync(ms) {
@@ -81,7 +81,7 @@ function agentSendArgv({ chatId, prompt }) {
   ];
 }
 
-// 发出去的完整消息：正文前加单向派活头，明确无回信通道。不得出现 Reply:/botRequest 等指令。
+// 发出去的完整消息：正文前加 A2Orca 消息头。不得出现 Reply:/botRequest 等指令。
 function buildPrompt({ subject, body }) {
   const subjectText = String(subject == null ? "" : subject).trim() || "未命名";
   const bodyText = String(body == null ? "" : body);

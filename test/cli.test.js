@@ -10,7 +10,7 @@ const { spawnSync, spawn } = require("node:child_process");
 const { writeStubOrca, writeOsascriptStub, writeFakeBot } = require("./helpers/stub-orca");
 
 const CLI = path.join(__dirname, "..", "bridge", "a2orca");
-const HEADER = "[来自 A2Orca（单向派活，无需回信）]";
+const HEADER = "[来自 A2Orca]";
 
 function setup() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "a2orca-cli-"));
@@ -316,7 +316,7 @@ test("send（截图内联）：--image 规划持久路径进正文，dry-run 不
   assert.ok(bothJson.body.includes("指令：请拆解原因"));
   assert.equal(bothJson.subject, "请拆解原因");
 
-  // 发出去的 prompt 带单向头 + 完整正文（含截图 markdown / 原图路径 / 来源 / 指令），无回信指令。
+  // 发出去的 prompt 带 A2Orca 消息头 + 完整正文（含截图 markdown / 原图路径 / 来源 / 指令），不含回信指令。
   const prompt = argValue(bothJson.argv, "--prompt");
   assert.ok(prompt.startsWith(`${HEADER}\nSubject: 请拆解原因\n\n`));
   assert.ok(prompt.includes(`![窗口截图](<${target}>)`));

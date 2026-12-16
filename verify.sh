@@ -214,9 +214,9 @@ check("dry-run 首次用 agent launch", () => {
 });
 check("dry-run subject 带入口前缀", () => assert.equal(dryJson.subject, "[入口] verify 标题"));
 check("dry-run 正文引用选中内容", () => assert.ok(dryJson.body.includes("> verify 选中")));
-check("dry-run prompt 带单向派活头与完整正文，无回信指令", () => {
+check("dry-run prompt 带 A2Orca 消息头与完整正文，不含回信指令", () => {
   const prompt = argValue(dryJson.argv, "--prompt");
-  assert.ok(prompt.startsWith("[来自 A2Orca（单向派活，无需回信）]\nSubject: [入口] verify 标题\n\n"));
+  assert.ok(prompt.startsWith("[来自 A2Orca]\nSubject: [入口] verify 标题\n\n"));
   assert.ok(prompt.includes("> verify 选中"));
   assert.equal(prompt.includes("orchestration reply"), false);
   assert.equal(prompt.includes("botRequest"), false);
@@ -368,7 +368,7 @@ check("旧扩展请求走新通道 launch", () => {
   assert.equal(argValue(hostLaunch, "--worktree"), "path:" + botDir);
   assert.equal(argValue(hostLaunch, "--surface"), "chat");
   const prompt = argValue(hostLaunch, "--prompt");
-  assert.ok(prompt.startsWith("[来自 A2Orca（单向派活，无需回信）]\nSubject: [划词] 兼容测试\n\n旧扩展形状 body"));
+  assert.ok(prompt.startsWith("[来自 A2Orca]\nSubject: [划词] 兼容测试\n\n旧扩展形状 body"));
   assert.equal(prompt.includes("orchestration reply"), false);
   assert.equal(prompt.includes("botRequest"), false);
 });
