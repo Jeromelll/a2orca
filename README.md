@@ -39,6 +39,8 @@ workflows/install.sh            # 只装不勾；--enable 才写 pbs
 
 Chrome 里打开 `chrome://extensions`，开开发者模式，「加载已解压的扩展程序」选 `extension/`。加载后的 ID 必须是 `enpglegfekldjaiagkkoofkcglhmidoc`（清单里的 `key` 决定，换 ID 原生宿主就拒收）。改完扩展代码点一次刷新。
 
+ego lite 同样加载（默认 profile「Profile 4」）：`chrome://extensions` → 开发者模式 → 加载未打包的扩展程序 → 选 `extension/`，确认 ID 为 `enpglegfekldjaiagkkoofkcglhmidoc`。ego lite 的 native messaging 清单目录是 `~/Library/Application Support/Citro Labs/ego lite/NativeMessagingHosts/`，把 `com.onorca.select.json` 复制进去（Chrome 那份仍在原处，互不影响）。
+
 服务启用：系统设置 → 键盘 → 键盘快捷键 → 服务。「文本」勾「向 Orca 提问」，「文件与文件夹」勾「发送到 Orca」，右边「添加快捷键」绑键。
 
 ## 用
