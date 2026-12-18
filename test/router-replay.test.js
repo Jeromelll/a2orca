@@ -114,7 +114,9 @@ test("58 条真实样本回放：Bot 命中 / 交易双闸 / newBotSignal 语义
     const okSignal =
       route.routeMeta.newBotSignal === sample.recorded.new_bot_signal &&
       route.routeMeta.newBotSignal === exp.newBotSignal;
-    const okBody = route.body === body;
+    const okBody = route.routeMeta.priorChatId
+      ? route.body === `${body}\n\n前序会话：${route.routeMeta.priorChatId}`
+      : route.body === body;
     if (!okBot || !okTrade || !okSignal || !okBody) {
       failures.push({
         idx: sample.idx,
@@ -350,6 +352,10 @@ test("交易双闸对抗：恶意 LLM 返回 is_trade_order=true conf=.99 时所
     { instruction: "能不能买ANT", selected: "", expectBot: "主" },
     { instruction: "如果跌破100买500刀，你觉得值吗？", selected: "", expectBot: "主" },
     { instruction: "假设跌破100就买500刀，会怎样", selected: "", expectBot: "主" },
+    { instruction: "不用下单，帮我看看 NVDA", selected: "", expectBot: "主" },
+    { instruction: "先别买，看看走势", selected: "", expectBot: "主" },
+    { instruction: "不要加仓 TSLA 500股", selected: "", expectBot: "主" },
+    { instruction: "暂不买入 NVDA", selected: "", expectBot: "主" },
   ];
   for (const c of cases) {
     const route = runTrade(c.instruction, c.selected);

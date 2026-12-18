@@ -521,7 +521,7 @@ function applyRouteSuccess(store, { routeMeta = {}, chatId = null, bot = null, l
     if (!entry) entry = store.topics.find((t) => String(t.chatId) === chatKey);
     if (entry) {
       entry.turns = num(entry.turns, 0) + 1;
-      entry.messageCount = num(entry.messageCount, 0) + 1;
+      entry.messageCount = num(entry.messageCount, 0) + 2;
       entry.lastUsedAt = nowIso;
       entry.updatedAt = nowIso;
       if (snippet) entry.lastSnippet = snippet;
@@ -544,7 +544,7 @@ function applyRouteSuccess(store, { routeMeta = {}, chatId = null, bot = null, l
         topicLabel: label,
         keywords,
         turns: 1,
-        messageCount: 1,
+        messageCount: 2,
         createdAt: nowIso,
         lastUsedAt: nowIso,
         periodKey: policy.kind === "weekly" ? meetingPeriodKey(nowMs) : null,
@@ -573,7 +573,7 @@ function applyRouteSuccess(store, { routeMeta = {}, chatId = null, bot = null, l
         entry.keywords = normalizeKeywords([...(entry.keywords || []), ...keywords]);
         entry.lastUsedAt = nowIso;
         entry.updatedAt = nowIso;
-        entry.messageCount = num(entry.messageCount, 0) + 1;
+        entry.messageCount = num(entry.messageCount, 0) + 2;
         if (snippet) entry.lastSnippet = snippet;
         if (policy.kind === "weekly") entry.periodKey = meetingPeriodKey(nowMs);
         if (title) entry.title = String(title);
@@ -584,7 +584,7 @@ function applyRouteSuccess(store, { routeMeta = {}, chatId = null, bot = null, l
           topicLabel: label,
           keywords,
           turns: 1,
-          messageCount: 1,
+          messageCount: 2,
           createdAt: nowIso,
           lastUsedAt: nowIso,
           periodKey: policy.kind === "weekly" ? meetingPeriodKey(nowMs) : null,

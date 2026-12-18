@@ -669,22 +669,36 @@ function finalizeDelivery({ ctx, bot, mode, subject, run, resolved, routeTitle =
   return chatId;
 }
 
-function deliver({ ctx, bot, mode, subject, body, resolved, notify, routeMeta = null, routeTitle = null }) {
+function deliver({
+  ctx,
+  bot,
+  mode,
+  subject,
+  body,
+  resolved,
+  notify,
+  routeMeta = null,
+  routeTitle = null,
+  entry: existingEntry = null,
+}) {
   const routeFields = {};
   if (routeMeta) routeFields.routeMeta = routeMeta;
   if (routeTitle) {
     routeFields.routeTitle = routeTitle;
     routeFields.title = routeTitle;
   }
-  const entry = outbox.createEntry(ctx.paths.outbox, {
-    bot,
-    subject,
-    body,
-    from: ctx.from,
-    chatMode: mode,
-    chatId: resolved.chat || null,
-    ...routeFields,
-  });
+  let entry = existingEntry;
+  if (!entry) {
+    entry = outbox.createEntry(ctx.paths.outbox, {
+      bot,
+      subject,
+      body,
+      from: ctx.from,
+      chatMode: mode,
+      chatId: resolved.chat || null,
+      ...routeFields,
+    });
+  }
 
   if (!ctx.bin) {
     // 没有 orca 可执行也是「内容已经安全落地」：先写 failed，retry 才有东西可发，
@@ -777,6 +791,16 @@ function performSend(opts = {}) {
   let routeTitle = null;
   let routeChatId = null;
 
+  // 路由前先按请求原字段落一条 pending outbox：路由（最多 6s）期间崩溃也不丢单。
+  const entry = outbox.createEntry(ctx.paths.outbox, {
+    bot: requestedBot,
+    subject: requestedSubject,
+    body: requestedBody,
+    from: ctx.from,
+    chatMode: requestedMode,
+    chatId: null,
+  });
+
   // 自动路由层：在总体 32s budget 创建之后、resolveChat/deliver 之前执行；耗时直接计入同一 budget。
   if (ctx.env.A2ORCA_ROUTING !== "off") {
     try {
@@ -820,8 +844,39 @@ function performSend(opts = {}) {
     }
   }
 
+  const routedFields = {
+    bot,
+    subject,
+    body,
+    from: ctx.from,
+    chatMode: mode,
+    chatId: resolved.chat || null,
+  };
+  if (routeMeta) routedFields.routeMeta = routeMeta;
+  if (routeTitle) {
+    routedFields.routeTitle = routeTitle;
+    routedFields.title = routeTitle;
+  }
+  let routedEntry = { ...entry, ...routedFields };
   try {
-    return deliver({ ctx, bot, mode, subject, body, resolved, notify, routeMeta, routeTitle });
+    routedEntry = outbox.updateEntry(ctx.paths.outbox, entry.id, routedFields) || routedEntry;
+  } catch {
+    /* 保留已落盘 pending 条目，deliver 仍会继续更新同一条 */
+  }
+
+  try {
+    return deliver({
+      ctx,
+      bot,
+      mode,
+      subject,
+      body,
+      resolved,
+      notify,
+      routeMeta,
+      routeTitle,
+      entry: routedEntry,
+    });
   } finally {
     if (release) release();
   }

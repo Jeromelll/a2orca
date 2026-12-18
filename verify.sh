@@ -56,7 +56,7 @@ TEST_STATUS=$?
 if [ "$TEST_STATUS" -eq 124 ]; then
   bad "测试套件 240 秒没有退出（--test-force-exit 没生效？）"
 elif [ "$TEST_STATUS" -ne 0 ]; then
-  bad "测试套件失败（exit $TEST_STATUS）"
+  bad "测试套件失败（exit ${TEST_STATUS}）"
   tail -40 "$TEST_LOG"
 else
   PASSED="$(grep -E '^# pass ' "$TEST_LOG" | tail -1 | awk '{print $3}')"

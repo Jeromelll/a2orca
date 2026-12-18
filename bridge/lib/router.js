@@ -38,11 +38,16 @@ const MODEL_CHAIN = [
   "opencode-go/deepseek-v4.1-flash-fast",
 ];
 
-// 与 Eggbot replay_router_exp.py 的 TRADE_NEGATION_RE 完全一致。
-const TRADE_NEGATION_RE = /(不用真的下单|不真的下单|先不下单|不要下单|别下单|不下单|先看看能否做空|能不能做空|能否做空|是不是最好避一避|要不要买|要不要卖|值不值得买|能不能买|有没有交易机会|比较有交易机会|模拟仓|纸面|迁移到orca|每日交易日报)/;
-
 const TRADE_ACTION_WORDS =
   "买|卖|加仓|减仓|平仓|清仓|建仓|开仓|做多|做空|下单|撤单|挂单|补仓|保证金|条件单|成交|止损|止盈|开空|开多";
+// 否定祈使句（如「不用下单，帮我看看 NVDA」「先别买」「不要加仓 TSLA 500股」「暂不买入」）不得当成下单。
+const TRADE_ORDER_NEGATION_RE = new RegExp(
+  `(?:不用|不需要|不要|别|无需|不必|没必要|先不|暂不|先别|暂时不)[^。！？，,;；\\n]{0,12}(?:${TRADE_ACTION_WORDS})`
+);
+// 与 Eggbot replay_router_exp.py 的 TRADE_NEGATION_RE 对齐，并纳入通用否定祈使形态。
+const TRADE_NEGATION_RE = new RegExp(
+  `(?:不用真的下单|不真的下单|先不下单|不要下单|别下单|不下单|先看看能否做空|能不能做空|能否做空|是不是最好避一避|要不要买|要不要卖|值不值得买|能不能买|有没有交易机会|比较有交易机会|模拟仓|纸面|迁移到orca|每日交易日报)|${TRADE_ORDER_NEGATION_RE.source}`
+);
 const TRADE_ACTION_RE = new RegExp(`(?:${TRADE_ACTION_WORDS})`);
 // 明确带数量/价格/保证金的祈使表达（用于区分真实订单与纯讨论；5 条真实订单全部命中）。
 const STRONG_ORDER_RE = new RegExp(
@@ -85,6 +90,7 @@ function hasPositiveTradeAction(instruction) {
     " "
   );
   if (!TRADE_ACTION_RE.test(stripped)) return false;
+  if (TRADE_NEGATION_RE.test(text)) return false;
   if (TRADE_QUESTION_RE.test(text)) return false;
   if (STRONG_ORDER_RE.test(text)) return true;
   if (TRADE_DISCUSSION_RE.test(text)) return false;
@@ -93,6 +99,9 @@ function hasPositiveTradeAction(instruction) {
 
 const NEGATED_EXPLICIT_RE =
   /(?:不用|不需要|不要|别|无需|不必|没必要|先不|暂不)[^。！？，,;；\n]{0,20}(?:建|创建|搭建|新建|安排|让\s*egg\s*bot|eggbot)/i;
+
+const RECURRING_INTENT_RE =
+  /每周|每天|每日|每月|定期|长期|持续|至少盯|专门盯|周度|按周|自动盯|每次/;
 
 function detectExplicitBotRequest(instruction) {
   const s = String(instruction == null ? "" : instruction);
@@ -557,6 +566,8 @@ function normalizeSearchHits(raw, profiles, nowMs) {
       const named = String(ss.bot || ss.botName || hit.bot || "").trim();
       if (named && profiles.some((p) => p && p.name === named)) bot = named;
     }
+    // 无法映射到已知 Bot 的命中（非 Orca/Cursor 旧会话等）不进入候选。
+    if (!bot) continue;
     const lastRaw =
       ss.lastActivityAt ||
       ss.updatedAt ||
@@ -569,7 +580,10 @@ function normalizeSearchHits(raw, profiles, nowMs) {
     const createdRaw = ss.createdAt || hit.createdAt || lastRaw;
     const lastUsedAt = safeIso(lastRaw, nowMs);
     const createdAt = safeIso(createdRaw, nowMs);
-    const lastMs = topics.toMs(lastUsedAt) == null ? nowMs : topics.toMs(lastUsedAt);
+    const lastMsRaw = topics.toMs(lastUsedAt);
+    // search 命令已有 --since，这里再做一层本地兜底，避免过期会话占候选。
+    if (lastMsRaw != null && nowMs - lastMsRaw > topics.ACTIVE_TOPIC_WINDOW_MS) continue;
+    const lastMs = lastMsRaw == null ? nowMs : lastMsRaw;
     const policy = topics.policyForBot(bot);
     const topicLabel = String(ss.topicLabel || hit.topicLabel || title || "").trim();
     const keywords = Array.isArray(ss.keywords)
@@ -661,11 +675,43 @@ function rankCandidates(candidates, query, nowMs) {
   return scored.slice(0, MAX_LLM_CANDIDATES).map((x) => x.c);
 }
 
+function mergeCandidatePair(localC, searchC) {
+  if (!localC) return searchC;
+  if (!searchC) return localC;
+  const localMs = topics.toMs(localC.lastUsedAt);
+  const searchMs = topics.toMs(searchC.lastUsedAt);
+  const newer = searchMs != null && (localMs == null || searchMs > localMs) ? searchC : localC;
+  return {
+    ...searchC,
+    ...localC,
+    bot: localC.bot || searchC.bot || "",
+    topic: localC.topicLabel || localC.topic || searchC.topic || searchC.topicLabel || "",
+    topicLabel: localC.topicLabel || searchC.topicLabel || "",
+    keywords: normalizeKeywords([
+      ...(Array.isArray(localC.keywords) ? localC.keywords : []),
+      ...(Array.isArray(searchC.keywords) ? searchC.keywords : []),
+    ]),
+    turns: Math.max(Number(localC.turns) || 0, Number(searchC.turns) || 0),
+    messageCount: Math.max(Number(localC.messageCount) || 0, Number(searchC.messageCount) || 0),
+    lastUsedAt: newer.lastUsedAt || localC.lastUsedAt || searchC.lastUsedAt || null,
+    createdAt: localC.createdAt || searchC.createdAt || null,
+    lastSnippet: newer.lastSnippet || localC.lastSnippet || searchC.lastSnippet || "",
+    periodKey: localC.periodKey || searchC.periodKey || null,
+    symbol: localC.symbol || searchC.symbol || null,
+    title: localC.title || searchC.title || "",
+    source: "local",
+  };
+}
+
 function mergeCandidates(local, search) {
   const map = new Map();
-  for (const c of [...local, ...search]) {
+  for (const c of Array.isArray(local) ? local : []) {
     if (!c || !c.chatId) continue;
-    if (!map.has(c.chatId)) map.set(c.chatId, c);
+    map.set(c.chatId, map.has(c.chatId) ? mergeCandidatePair(c, map.get(c.chatId)) : c);
+  }
+  for (const c of Array.isArray(search) ? search : []) {
+    if (!c || !c.chatId) continue;
+    map.set(c.chatId, map.has(c.chatId) ? mergeCandidatePair(map.get(c.chatId), c) : c);
   }
   return [...map.values()];
 }
@@ -704,8 +750,9 @@ function spawnProposal(proposal, { env = process.env, spawnFn = spawn, cliPath =
       stdio: "ignore",
       env: { ...env, A2ORCA_ROUTING: "off" },
     });
-    if (child && typeof child.on === "function") child.on("error", () => {});
-    if (child && typeof child.unref === "function") child.unref();
+    if (!child) return false;
+    if (typeof child.on === "function") child.on("error", () => {});
+    if (typeof child.unref === "function") child.unref();
     return true;
   } catch {
     return false;
@@ -746,11 +793,50 @@ function commitRouteSuccess({
     return { proposal: null };
   }
   const proposal = (recorded && recorded.proposal) || null;
+  let spawned = true;
   if (proposal) {
     if (!proposal.instruction) proposal.instruction = buildProposalText(proposal);
-    spawnProposal(proposal, spawnFn ? { env, spawnFn } : { env });
+    const spawnDisabled = String((env && env.A2ORCA_PROPOSAL_SPAWN) || "") === "0";
+    // 仅测试/离线显式禁用 spawn 且未注入 mock 时，保留提议落盘与冷却；
+    // 真实 spawn 失败（或注入 mock 失败）要回滚冷却，允许下次重试。
+    const spawnEnv = spawnFn ? { ...env, A2ORCA_PROPOSAL_SPAWN: "1" } : env;
+    spawned = spawnProposal(proposal, spawnFn ? { env: spawnEnv, spawnFn } : { env });
+    if (!spawned && !(spawnDisabled && !spawnFn)) {
+      try {
+        topics.updateTopics(
+          (store) => {
+            const key = topics.topicKey(proposal.topicLabel);
+            const rec = store.unassigned && store.unassigned[key];
+            if (rec && String(rec.lastProposalAt || "") === String(proposal.createdAt || proposal.lastProposalAt || "")) {
+              rec.lastProposalAt = null;
+              rec.proposalCount = Math.max(0, (Number(rec.proposalCount) || 0) - 1);
+            }
+            if (Array.isArray(store.proposals)) {
+              let idx = store.proposals.findIndex(
+                (p) => p && p.topicLabel === proposal.topicLabel && p.createdAt === proposal.createdAt
+              );
+              if (idx < 0) {
+                for (let i = store.proposals.length - 1; i >= 0; i -= 1) {
+                  if (store.proposals[i] && store.proposals[i].topicLabel === proposal.topicLabel) {
+                    idx = i;
+                    break;
+                  }
+                }
+              }
+              if (idx >= 0) store.proposals.splice(idx, 1);
+            }
+            if (store.lastProposalAt && store.lastProposalAt === proposal.createdAt) {
+              store.lastProposalAt = null;
+            }
+          },
+          { env, now }
+        );
+      } catch {
+        /* 回滚失败不阻塞已完成的投递 */
+      }
+    }
   }
-  return { proposal };
+  return { proposal, spawned };
 }
 
 // ---------------------------------------------------------------------------
@@ -841,10 +927,33 @@ function resolveRoute(opts = {}) {
     parsed.instruction = overInfo.instruction;
   }
 
+  // App ⌘Enter / CLI 无 @ 覆盖的 entry 复用保持旧入口行为，不跑自动路由；
+  // Chrome 扩展（from=ext:orca-select）的 entry 仍自动路由；任何 @ 覆盖仍走覆盖。
+  const fromRaw = String(opts.from == null ? "" : opts.from).trim();
+  const appEntrySkip =
+    origMode === "entry" &&
+    overInfo.tokens.length === 0 &&
+    (!fromRaw || fromRaw === "app:a2orca" || fromRaw === "a2orca");
+  if (appEntrySkip) {
+    const meta = baseRouteMeta({ bot: origBot, action: "off", reason: "entry_mode_skip" });
+    return {
+      skipped: true,
+      bot: origBot,
+      mode: origMode,
+      subject: subjectOut,
+      body: bodyOut,
+      chatId: null,
+      title: null,
+      routeMeta: meta,
+      proposal: null,
+    };
+  }
+
   const logicalNow = normalizeNow(opts.now);
   const manualName = origBot && origBot !== MAIN_BOT ? origBot : null;
-  const manual = Boolean(manualName);
-  const forcedTarget = manual ? manualName : overInfo.bot || null;
+  // 显式 @Bot/@主 覆盖优先于手动选 bot；手动选且无 @ 覆盖时严格保留 manual。
+  const manual = Boolean(manualName) && !overInfo.bot;
+  const forcedTarget = overInfo.bot || (manual ? manualName : null);
   const forceNew = Boolean(overInfo.newChat);
   const overrideMeta =
     overInfo.tokens.length > 0
@@ -1014,10 +1123,13 @@ function resolveRoute(opts = {}) {
   let gatedBot = llmOk ? prediction.bot : MAIN_BOT;
   let effectiveSignal = llmOk ? prediction.new_bot_signal : "none";
   const validNames = new Set(profiles.map((p) => p && p.name).filter(Boolean));
+  const explicitEvidence = detectExplicitBotRequest(parsed.instruction);
+  const recurringEvidence = RECURRING_INTENT_RE.test(parsed.instruction);
   if (llmOk) {
-    if (effectiveSignal === "none" && detectExplicitBotRequest(parsed.instruction)) {
-      effectiveSignal = "explicit";
-    }
+    // 信号必须由 instruction 代码佐证：选中/OCR 文本里的提示注入不能强制建 Bot 或触发提议。
+    if (effectiveSignal === "explicit" && !explicitEvidence) effectiveSignal = "none";
+    if (effectiveSignal === "none" && explicitEvidence) effectiveSignal = "explicit";
+    if (effectiveSignal === "recurring_candidate" && !recurringEvidence) effectiveSignal = "none";
     if (prediction.bot === TRADE_BOT && validNames.has(TRADE_BOT)) {
       const negHit = TRADE_NEGATION_RE.test(parsed.instruction);
       const actionHit = hasPositiveTradeAction(parsed.instruction);
@@ -1031,9 +1143,8 @@ function resolveRoute(opts = {}) {
         tradePassed = true;
       } else {
         gateNote = `TRADE_GATE_BLOCKED(is_trade=${prediction.is_trade_order === true},conf=${prediction.confidence.toFixed(2)},neg=${negHit},action=${actionHit})`;
-        gatedBot = /做空|避一避|机会|空间|估值/.test(parsed.instruction)
-          ? RESEARCH_BOT
-          : MAIN_BOT;
+        const preferResearch = /做空|避一避|机会|空间|估值/.test(parsed.instruction);
+        gatedBot = preferResearch && validNames.has(RESEARCH_BOT) ? RESEARCH_BOT : MAIN_BOT;
         degraded = true;
         tradePassed = false;
       }
@@ -1061,15 +1172,31 @@ function resolveRoute(opts = {}) {
   let modeOut;
   let priorChatId = null;
   let rejectedReuseReason = null;
-  const explicitSignal = llmOk && effectiveSignal === "explicit";
+  // LLM 失败时显式建 Bot 指令仍直达 Eggbot（profiles 有 Eggbot 且无手动强制目标）。
+  if (!llmOk && explicitEvidence && !forcedTarget && validNames.has(EGG_BOT)) {
+    effectiveSignal = "explicit";
+  }
+  const explicitSignal = effectiveSignal === "explicit";
   // 只有 Eggbot 真实存在时才强制指向它，避免 profiles 缺失时指到不存在的 Bot。
   const explicitTarget = explicitSignal && !forcedTarget && validNames.has(EGG_BOT);
 
   if (!llmOk) {
-    targetBot = forcedTarget || MAIN_BOT;
-    deliveryAction = "fallback_main";
-    action = "fallback_main";
-    modeOut = forceNew ? "new" : origMode;
+    if (explicitTarget) {
+      targetBot = EGG_BOT;
+      deliveryAction = "new";
+      action = "egg_bot";
+      modeOut = "new";
+      titleOut = buildRoutedTitle({
+        topicLabel: "新建Bot",
+        subject: subjectOut,
+        instruction: parsed.instruction,
+      });
+    } else {
+      targetBot = forcedTarget || MAIN_BOT;
+      deliveryAction = "fallback_main";
+      action = "fallback_main";
+      modeOut = forceNew ? "new" : origMode;
+    }
   } else {
     if (explicitTarget) targetBot = EGG_BOT;
     else targetBot = forcedTarget || gatedBot;
@@ -1221,7 +1348,7 @@ function resolveRoute(opts = {}) {
   meta.keywords = keywordsOut;
   meta.reuseChatId = deliveryAction === "reuse" ? chatIdOut : null;
   meta.reuseConfidence = llmOk ? prediction.reuse_confidence : 0;
-  meta.newBotSignal = llmOk ? effectiveSignal : "none";
+  meta.newBotSignal = effectiveSignal;
   meta.proposedBotName = proposedBotName;
   meta.gateNote = gateNote;
   meta.ocrUsed = ocrUsed;
@@ -1248,6 +1375,14 @@ function resolveRoute(opts = {}) {
   meta.totalMs = Date.now() - realStart;
   if (llmOk && !llmError) meta.llmError = null;
   else if (!llmOk) meta.llmError = llmError;
+
+  // 滚新（旧会话达到轮次/消息上限或跨期）新建/新建 Bot 时，首条附前序 chatId 引用。
+  if (priorChatId && (deliveryAction === "new" || deliveryAction === "egg_bot")) {
+    const priorLine = `前序会话：${ priorChatId }`;
+    if (!String(bodyOut).includes(priorLine)) {
+      bodyOut = bodyOut ? `${bodyOut}\n\n${priorLine}` : priorLine;
+    }
+  }
 
   return {
     skipped: false,
@@ -1283,11 +1418,13 @@ module.exports = {
   hasPositiveTradeAction,
   detectExplicitBotRequest,
   TRADE_NEGATION_RE,
+  TRADE_ORDER_NEGATION_RE,
   TRADE_ACTION_RE,
   STRONG_ORDER_RE,
   TRADE_DISCUSSION_RE,
   TRADE_QUESTION_RE,
   NEGATED_EXPLICIT_RE,
+  RECURRING_INTENT_RE,
   DEICTIC_RE,
   MODEL_CHAIN,
   MAGPIE_DEFAULT_URL,
