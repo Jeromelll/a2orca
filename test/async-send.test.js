@@ -13,7 +13,7 @@ const { spawn, spawnSync } = require("node:child_process");
 
 const { writeStubOrca, writeOsascriptStub, writeFakeBot } = require("./helpers/stub-orca");
 const outboxMod = require("../bridge/lib/outbox");
-const { performSend, appendSendLog } = require("../bridge/lib/send");
+const { performSend, runWorkerEntry, appendSendLog } = require("../bridge/lib/send");
 
 const ROOT = path.join(__dirname, "..");
 const CLI = path.join(ROOT, "bridge", "a2orca");
@@ -1064,6 +1064,76 @@ test("send-worker 顶层 fatal：require 失败也把 pending 标 failed + 通�
   assert.equal(t2.outbox().length, 1);
 });
 
+test("异步 send：前台 performSend 不同步清扫陈旧 pending 或弹通知，后台 worker 照常回收", async () => {
+  const t = setup({ routing: "off" });
+  const old = Date.now() - outboxMod.STALE_PENDING_MS - 5000;
+  const stale = outboxMod.createEntry(
+    t.outboxDir,
+    {
+      bot: "主",
+      subject: "陈旧待后台回收",
+      body: "SECRET_STALE_BODY",
+      from: "app:a2orca",
+      chatMode: "entry",
+      chatId: null,
+    },
+    { now: old }
+  );
+  // 再铺一批普通在途条目，放大「同步扫全 outbox」本会产生的成本；前台不得触碰它们。
+  for (let i = 0; i < 150; i += 1) {
+    outboxMod.createEntry(t.outboxDir, {
+      bot: "主",
+      subject: `在途 ${i}`,
+      body: "在途正文",
+      from: "app:a2orca",
+      chatMode: "entry",
+      chatId: null,
+    });
+  }
+
+  const res = performSend({
+    bot: "主",
+    mode: "entry",
+    subject: "前台立即接受",
+    body: "来源：测试\n\n> 新正文",
+    from: "app:a2orca",
+    notify: false,
+    env: { ...t.env, A2ORCA_STUB_CHAT_ID: "chat-fg-fast" },
+    // 只验证前台路径：不真的拉起后台 worker，便于立刻检查陈旧条目未被同步清扫。
+    spawnFn: () => ({ pid: 424242, on() {}, unref() {} }),
+  });
+  assert.equal(res.ok, true, res.error);
+  assert.equal(res.accepted, true);
+  assert.equal(res.background, true);
+  assert.equal(res.status, "pending");
+  assert.equal(
+    outboxMod.readEntry(t.outboxDir, stale.id).status,
+    "pending",
+    "前台 performSend 不得同步清扫陈旧 pending"
+  );
+  assert.equal(t.notifications().length, 0, "前台 performSend 不得同步弹陈旧 pending 通知");
+  assert.equal(
+    t.logLines().some((l) => l.event === "stale_pending_failed"),
+    false,
+    "前台 performSend 不得写陈旧 pending 清扫日志"
+  );
+
+  // 后台 worker 启动后仍负责清扫陈旧 pending，且正常投递当前条目。
+  const workerResult = runWorkerEntry(res.outboxId, {
+    env: { ...t.env, A2ORCA_STUB_CHAT_ID: "chat-fg-fast" },
+  });
+  assert.equal(workerResult.ok, true, workerResult.error);
+  const staleAfter = outboxMod.readEntry(t.outboxDir, stale.id);
+  assert.equal(staleAfter.status, "failed");
+  assert.match(staleAfter.error, /陈旧 pending/);
+  assert.equal(t.notifications().length, 1, "后台清扫陈旧 pending 应通知一次");
+  assert.equal(
+    t.logLines().some((l) => l.event === "stale_pending_failed" && l.outboxId === stale.id),
+    true
+  );
+  assert.equal(outboxMod.readEntry(t.outboxDir, res.outboxId).status, "sent");
+});
+
 test("陈旧 pending：queue/send/retry 清扫为 failed 可见可恢复，通知与日志脱敏", async () => {
   {
     const t = setup({ routing: "off" });
@@ -1133,7 +1203,7 @@ test("陈旧 pending：queue/send/retry 清扫为 failed 可见可恢复，通�
     assert.equal(outboxMod.readEntry(t.outboxDir, fresh.id).updatedAt, fresh.updatedAt);
   }
   {
-    // 新的 send 也触发陈旧 pending 清扫；旧条目失败通知，新条目正常送达。
+    // 新的 send 由后台 worker 触发陈旧 pending 清扫；旧条目失败通知，新条目正常送达。
     const t = setup({ routing: "off" });
     const old = Date.now() - outboxMod.STALE_PENDING_MS - 5000;
     const stale = outboxMod.createEntry(

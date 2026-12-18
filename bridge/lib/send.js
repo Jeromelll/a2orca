@@ -142,14 +142,13 @@ function spawnBackgroundWorker({ env, entryId, spawnFn = spawn, workerScript = n
   } catch (e) {
     return { ok: false, error: `后台日志打不开：${(e && (e.code || e.message)) || e}` };
   }
-  // 拉起 worker 前顺手清扫别的陈旧 pending；当前条目是新落的 pending，排除在外。
+  // 陈旧 pending 清扫留给后台 worker（runWorkerEntry），前台拉起 worker 前不做扫描/通知。
   try {
     const rawTimeout = Number(env && env.A2ORCA_WATCHDOG_TIMEOUT_MS);
     const timeoutMs =
       Number.isFinite(rawTimeout) && rawTimeout > 0
         ? Math.floor(rawTimeout)
         : WORKER_WATCHDOG_TIMEOUT_MS;
-    sweepStalePending(env, { excludeId: entryId });
     let child;
     try {
       child = spawnFn(
@@ -1109,6 +1108,13 @@ function processEntry({ entry, env, notify, opts = {} }) {
 // 自己拿 claim 锁并处理同一 pending 条目，返回实际投递结果。
 function processOwnedEntry({ entry, env, notify, opts = {} }) {
   const p = paths(env);
+  // 同步路径（A2ORCA_ASYNC=off 或 detached spawn 失败回退）仍顺手清扫其它陈旧 pending；
+  // 当前条目是新落的 pending，排除在外。
+  try {
+    sweepStalePending(env, { excludeId: entry.id });
+  } catch {
+    /* 清扫失败不阻塞当前同步发送 */
+  }
   const release = claimOutboxEntry(env, entry.id, { waitMs: 0 });
   if (!release) {
     const latest = outbox.readEntry(p.outbox, entry.id);
@@ -1270,14 +1276,9 @@ function performSend(opts = {}) {
   const notify = opts.notify !== false;
   const from = resolveFrom({ from: opts.from, env });
 
-  // 每次新发送都顺手把超过安全阈值的陈旧 pending 标 failed + 通知，保证重启后遗留条目可见可重试。
-  try {
-    sweepStalePending(env);
-  } catch {
-    /* 清扫失败不阻塞当前发送 */
-  }
-
   // 路由/投递前先按请求原字段落一条 pending outbox：前台返回后进程退出也不丢单。
+  // 陈旧 pending 清扫不放在前台：由后台 worker（或同步回退路径 / queue / retry）处理，
+  // 避免扫描整个 outbox 与逐条通知拖慢立即 accepted。
   // notify:false 只用于「同步失败直接返回给调用方」时避免与调用方提示重复；
   // 不写进持久 outbox，后台投递失败必须弹通知。
   const entry = outbox.createEntry(p.outbox, {
