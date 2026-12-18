@@ -97,7 +97,21 @@ let okReuse = verifyCase(
     expectNewChat: false
 )
 
-let allOK = okNew && okReuse
+let okContext = verifyCase(
+    label: "appshot-context",
+    request: SendRequest(
+        bot: "主",
+        text: "",
+        images: ["/tmp/appshot-context-test.png"],
+        files: [],
+        instruction: "看图",
+        sourceApp: "Safari",
+        newChat: false,
+        appshotContextPath: "/tmp/appshot-context-test.json"
+    ),
+    expectNewChat: false
+)
+let allOK = okNew && okReuse && okContext
 if allOK {
     print("ORCA_* 身份变量已清理且 --from app:a2orca / --new-chat 均通过")
 }

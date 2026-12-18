@@ -357,6 +357,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
                     screenshot: screenshot?.url,
                     screenshotKind: screenshot?.kind ?? .regionSelection,
                     windowTitle: screenshot?.windowTitle ?? "",
+                    appshot: screenshot?.appshotContext,
                     notice: notice,
                     restoreApp: effectiveRestore,
                     near: mouseLocation,
@@ -491,6 +492,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         screenshot: URL?,
         screenshotKind: AppShotKind = .regionSelection,
         windowTitle: String = "",
+        appshot: AppShotContext? = nil,
         initialInstruction: String = "",
         keepScreenshotHeaderWhenEmpty: Bool = false,
         preferredBot: String? = nil,
@@ -539,7 +541,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
             bots: bots,
             initialBot: initial,
             notice: notice,
-            restoreApp: restoreApp
+            restoreApp: restoreApp,
+            appshot: appshot
         )
         let controller = ComposePanelController(context: context)
         controller.delegate = self
@@ -588,6 +591,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
                     screenshot: draft.oldScreenshot,
                     screenshotKind: draft.oldScreenshotKind,
                     windowTitle: draft.oldWindowTitle,
+                    appshot: draft.oldAppshot,
                     initialInstruction: draft.instruction,
                     keepScreenshotHeaderWhenEmpty: draft.keepScreenshotHeaderWhenEmpty,
                     preferredBot: draft.selectedBot,
@@ -613,6 +617,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
                             screenshot: newURL,
                             screenshotKind: .regionSelection,
                             windowTitle: "",
+                            appshot: nil,
                             initialInstruction: draft.instruction,
                             preferredBot: draft.selectedBot,
                             notice: nil,
@@ -627,6 +632,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
                             screenshot: draft.oldScreenshot,
                             screenshotKind: draft.oldScreenshotKind,
                             windowTitle: draft.oldWindowTitle,
+                            appshot: draft.oldAppshot,
                             initialInstruction: draft.instruction,
                             keepScreenshotHeaderWhenEmpty: draft.keepScreenshotHeaderWhenEmpty,
                             preferredBot: draft.selectedBot,

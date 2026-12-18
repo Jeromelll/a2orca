@@ -583,6 +583,8 @@ STUB
       ok "A1 回归：env -i（PATH=/usr/bin:/bin）下发送桥不再是 exit 127"
       expect_contains "A1 回归：含换行/引号/前导 - 的指令原样到达桥" \
         "$(cat "$TMP/gui-env-send.log")" "argv 原样到达"
+      expect_contains "AppShot sidecar 路径经 --appshot-context 原样到达桥" \
+        "$(cat "$TMP/gui-env-send.log")" "appshot-context-test.json"
       expect_contains "发件人隔离回归：全部非白名单 ORCA_*（含 16 已知键与未知键）已清理且 --from app:a2orca / --new-chat 正确" \
         "$(cat "$TMP/gui-env-send.log")" "ORCA_* 身份变量已清理且 --from app:a2orca / --new-chat 均通过"
     else
@@ -620,6 +622,7 @@ if [ -f "$OFFSCREEN_HARNESS_SRC" ]; then
     "$ROOT/app/Sources/Permissions.swift" \
     "$ROOT/app/Sources/SelectionReader.swift" \
     "$ROOT/app/Sources/Capture.swift" \
+    "$ROOT/app/Sources/AXWindowText.swift" \
     "$ROOT/app/Sources/AppShotCapture.swift" \
     "$ROOT/app/Sources/HotKey.swift" \
     "$ROOT/app/Sources/AppMainMenu.swift" \

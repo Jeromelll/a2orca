@@ -51,6 +51,7 @@ ego lite 同样加载（默认 profile「Profile 4」）：`chrome://extensions`
 a2orca send --text "看一下这段" --title "页面标题"          # 直接给正文
 pbpaste | a2orca send                                     # 从 stdin 读
 a2orca send --file ~/a.pdf --file ~/b.xlsx --instruction "对比这两份"
+a2orca send --image shot.png --appshot-context context.json # 带窗口 AX 上下文的窗口截图
 a2orca send --dry-run --text "x"                          # 只打印 argv 与正文，不落盘不发
 
 # 旗标值可以以 -- 开头（--总结、---divider、--notes.txt）；`--` 之后一律当原样正文
@@ -117,8 +118,15 @@ URL：<有才写>
 来源 App：<有才写>
 
 已附当前窗口截图（AppShot）：
+App：Google Chrome（com.google.Chrome）
+窗口：<窗口标题>
 ![窗口截图](</持久化/绝对路径/sha1-appshot.png>)
 原图文件：/持久化/绝对路径/sha1-appshot.png
+
+窗口文字（AX）：
+AXWindow "<窗口标题>"
+  AXHeading "…"
+  AXStaticText value="…"
 
 选中内容：
 > 每行都加引用前缀
@@ -130,6 +138,8 @@ URL：<有才写>
 ```
 
 截图（`--image`）会先复制到 `~/Library/Application Support/a2orca/screenshots/`（测试或 `A2ORCA_HOME` 下是 `<home>/screenshots/`），文件名由内容 sha1 + 原 basename 组成，同一张图重复发送复用同一文件、不增生；正文用 CommonMark 尖括号目标内联 markdown 图片，路径含空格也能显示，并另附「原图文件：」一行。`--dry-run` 只规划持久路径，不创建目录也不复制。源图缺失或复制失败时逐张回退原路径并写 stderr 提示，发送流程不中断。**不做自动清理任务**：截图文件很小，持久保留以便回看历史会话。
+
+AppShot 的窗口文字通过临时 JSON sidecar 传入（不在 argv 里塞 AX 正文）：`a2orca send --image <截图> --appshot-context <文件>`，sidecar 字段为 `{appName, bundleId, windowTitle, axStatus, axText}`（App 3.1.0 自动写临时文件并在发送后清理；测试或手工调用时自备）。bridge 读取失败、缺失或 JSON 不合法时优雅忽略，仍按旧格式发送截图；outbox 存的是拼好的完整正文，之后 `a2orca retry` 重发不依赖这个临时文件。带 sidecar 时 AppShot 块顶部出现 `App：<App 名>（<bundleId>）` 与 `窗口：<窗口标题>`，图片后附 `窗口文字（AX）：` 与按层级缩进的 AX 文本树（每节点一行 `AXRole "title" value="..." desc="..."`，深度上限 12 层、节点上限 400、字符上限 12000，超限追加省略标记）。AX 降级时正文保留截图并写明可读原因与标记：`ax_not_granted`（未授辅助功能）、`ax_timeout`（读取超时）、`ax_unavailable`（窗口无法读取）、`ax_empty`（窗口没有可读文字）、`ax_no_window`（屏幕回退未定位到窗口）。不传 `--appshot-context` 时正文与旧格式完全一致（Chrome 扩展走这条路）。
 
 选中内容超过 12000 字截断，并在块尾注明原文字数。subject 是 `[入口] <标题前 60 字>`；没标题时用 `[入口] 选中内容 <n> 字` 或 `[入口] <n> 个文件`。`--new-chat` 的 subject 优先取指令摘要，不带 `[入口]` 前缀。
 

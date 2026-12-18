@@ -45,11 +45,122 @@ enum AppShotKind: Equatable {
     }
 }
 
+/// App 名称与 bundle id（NSRunningApplication 失败时允许退回 CGWindow 的 ownerName）。
+struct AppShotAppIdentity: Equatable {
+    let appName: String
+    let bundleId: String
+
+    static func resolve(appName: String?, bundleId: String?, fallbackOwnerName: String = "") -> AppShotAppIdentity {
+        let name = (appName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let owner = fallbackOwnerName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let bundle = (bundleId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return AppShotAppIdentity(appName: name.isEmpty ? owner : name, bundleId: bundle)
+    }
+}
+
+/// 随 AppShot 一起送进 bridge 的窗口上下文（临时 JSON sidecar / 面板上下文）。
+struct AppShotContext: Equatable {
+    var appName: String
+    var bundleId: String
+    var windowTitle: String
+    var axStatus: AppShotAXStatus
+    var axText: String
+
+    init(
+        appName: String = "",
+        bundleId: String = "",
+        windowTitle: String = "",
+        axStatus: AppShotAXStatus = .unavailable,
+        axText: String = ""
+    ) {
+        self.appName = appName
+        self.bundleId = bundleId
+        self.windowTitle = windowTitle
+        self.axStatus = axStatus
+        self.axText = axText
+    }
+
+    var jsonObject: [String: Any] {
+        [
+            "appName": appName,
+            "bundleId": bundleId,
+            "windowTitle": windowTitle,
+            "axStatus": axStatus.rawValue,
+            "axText": axText,
+        ]
+    }
+
+    func jsonData() -> Data? {
+        try? JSONSerialization.data(withJSONObject: jsonObject, options: [.sortedKeys])
+    }
+
+    static func decode(from data: Data) -> AppShotContext? {
+        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        func text(_ key: String) -> String { (object[key] as? String) ?? "" }
+        let statusRaw = text("axStatus")
+        let status = AppShotAXStatus(rawValue: statusRaw) ?? .unavailable
+        return AppShotContext(
+            appName: text("appName"),
+            bundleId: text("bundleId"),
+            windowTitle: text("windowTitle"),
+            axStatus: status,
+            axText: text("axText")
+        )
+    }
+
+    /// 写到 App 临时目录（与 AppShot 截图同目录，启动 sweepStale 会按一天清理）。
+    func writeTemporarySidecar(directory: URL = Screenshot.temporaryDirectory(), now: Date = Date()) -> URL? {
+        guard let data = jsonData() else { return nil }
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let stamp = Int(now.timeIntervalSince1970 * 1000)
+        let name = "appshot-context-\(stamp)-\(UUID().uuidString.prefix(8)).json"
+        let url = directory.appendingPathComponent(name)
+        do {
+            try data.write(to: url, options: .atomic)
+            return url
+        } catch {
+            return nil
+        }
+    }
+}
+
 /// 一次 AppShot 截图产物。
 struct AppShotResult: Equatable {
     let url: URL
     let kind: AppShotKind
     let windowTitle: String
+    var appName: String = ""
+    var bundleId: String = ""
+    var axStatus: AppShotAXStatus = .unavailable
+    var axText: String = ""
+
+    var appshotContext: AppShotContext {
+        AppShotContext(
+            appName: appName,
+            bundleId: bundleId,
+            windowTitle: windowTitle,
+            axStatus: axStatus,
+            axText: axText
+        )
+    }
+}
+
+/// 后台 AX 抓取的线程安全结果盒。
+private final class AXResultBox {
+    private let lock = NSLock()
+    private var value: AXCaptureResult?
+
+    func set(_ result: AXCaptureResult) {
+        lock.lock()
+        value = result
+        lock.unlock()
+    }
+
+    func get() -> AXCaptureResult? {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
 }
 
 /// 纯函数窗口筛选器：按 z-order（CGWindowListCopyWindowInfo 返回顺序）选出目标 PID 的最顶层正常可见窗口。
@@ -145,6 +256,50 @@ enum AppShotCapturer {
         return captureFallback(fallbackRemaining)
     }
 
+    static func runningAppIdentity(forPID pid: pid_t?, fallbackOwnerName: String = "") -> AppShotAppIdentity {
+        var name: String?
+        var bundle: String?
+        if let pid, let app = NSRunningApplication(processIdentifier: pid) {
+            name = app.localizedName
+            bundle = app.bundleIdentifier
+        }
+        return AppShotAppIdentity.resolve(appName: name, bundleId: bundle, fallbackOwnerName: fallbackOwnerName)
+    }
+
+    /// 纯结果拼装：窗口截图 + App 元信息 + AX 抓取结果（便于离屏断言字段透传）。
+    static func makeWindowResult(
+        url: URL,
+        target: WindowCaptureTarget,
+        identity: AppShotAppIdentity,
+        ax: AXCaptureResult
+    ) -> AppShotResult {
+        let trimmed = ax.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let status: AppShotAXStatus = (ax.status == .ok && trimmed.isEmpty) ? .empty : ax.status
+        let axText = status == .ok ? ax.text : ""
+        return AppShotResult(
+            url: url,
+            kind: .window(title: target.title),
+            windowTitle: target.title,
+            appName: identity.appName,
+            bundleId: identity.bundleId,
+            axStatus: status,
+            axText: axText
+        )
+    }
+
+    /// 屏幕回退时仍带 frontmost app 的 bundleId/appName，窗口标题为空，AX 标 ax_no_window。
+    static func makeFallbackResult(url: URL, identity: AppShotAppIdentity) -> AppShotResult {
+        AppShotResult(
+            url: url,
+            kind: .screenFallback,
+            windowTitle: "",
+            appName: identity.appName,
+            bundleId: identity.bundleId,
+            axStatus: .noWindow,
+            axText: ""
+        )
+    }
+
     static func capture(
         frontmostPID: pid_t?,
         mouseLocation: CGPoint,
@@ -165,18 +320,43 @@ enum AppShotCapturer {
                       let target = WindowTargetSelector.pickFrontmostWindow(
                           forPID: pid,
                           from: WindowTargetSelector.listOnScreenWindows()
-                      ),
-                      let url = Screenshot.captureWindow(
-                          windowID: target.windowID,
-                          timeout: windowBudget,
-                          cancellation: cancellation
                       )
                 else { return nil }
-                return AppShotResult(
-                    url: url,
-                    kind: .window(title: target.title),
-                    windowTitle: target.title
+                let identity = runningAppIdentity(forPID: pid, fallbackOwnerName: target.ownerName)
+                let axTarget = AXCaptureTarget(
+                    pid: pid,
+                    windowTitle: target.title,
+                    windowBounds: target.bounds,
+                    appName: identity.appName,
+                    bundleId: identity.bundleId
                 )
+                // AX 与窗口截图并行，不额外拉长总预算：AX 最多 0.8s，且不阻塞主线程。
+                let axBudget = min(AXWindowTextCollector.defaultBudget, max(0, windowBudget))
+                let started = Date()
+                let axBox = AXResultBox()
+                let axSemaphore = DispatchSemaphore(value: 0)
+                DispatchQueue.global(qos: .utility).async {
+                    let result = AXWindowTextCollector.collect(
+                        target: axTarget,
+                        cancellation: cancellation,
+                        budget: axBudget
+                    )
+                    axBox.set(result)
+                    axSemaphore.signal()
+                }
+
+                guard let url = Screenshot.captureWindow(
+                    windowID: target.windowID,
+                    timeout: windowBudget,
+                    cancellation: cancellation
+                ) else { return nil }
+
+                let wait = started.addingTimeInterval(axBudget).timeIntervalSinceNow
+                if wait > 0 {
+                    _ = axSemaphore.wait(timeout: .now() + wait)
+                }
+                let ax = axBox.get() ?? AXCaptureResult(status: .timeout, text: "")
+                return makeWindowResult(url: url, target: target, identity: identity, ax: ax)
             },
             captureFallback: { fallbackBudget in
                 let screenFrame = ScreenGeometry.screenContaining(point: mouseLocation, in: NSScreen.screens)?.frame
@@ -188,7 +368,8 @@ enum AppShotCapturer {
                           cancellation: cancellation
                       )
                 else { return nil }
-                return AppShotResult(url: url, kind: .screenFallback, windowTitle: "")
+                let identity = runningAppIdentity(forPID: frontmostPID)
+                return makeFallbackResult(url: url, identity: identity)
             }
         )
     }

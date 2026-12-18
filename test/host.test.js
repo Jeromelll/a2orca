@@ -147,3 +147,14 @@ test("host：扩展 0.2 请求端到端保留页面标题（buildSendRequest →
   assert.ok(d.calls[0].body.includes("URL：https://example.com/q3"));
   assert.ok(d.calls[0].body.includes("> 选中一段文字"));
 });
+
+
+test("host：没有 appshot 字段时旧请求正文不含窗口文字块（兼容不变）", () => {
+  const d = deps();
+  handleRequest({ type: "ask", bot: "主", mode: "new", text: "内容", title: "标题", sourceApp: "Safari" }, d);
+  const body = d.calls[0].body;
+  assert.ok(body.includes("来源：标题"));
+  assert.ok(body.includes("> 内容"));
+  assert.equal(body.includes("窗口文字（AX）"), false);
+  assert.equal(body.includes("\nApp："), false);
+});

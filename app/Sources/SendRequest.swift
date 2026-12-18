@@ -14,6 +14,8 @@ struct SendRequest: Equatable {
     var newChat: Bool = true
     /// 明确的外部发件人句柄，避免在 Orca 内被误归属成拉起 App 的 worker。
     var from: String = Bridge.defaultFrom
+    /// AppShot 上下文临时 JSON sidecar 路径（AX 文本不塞 argv）；Chrome 扩展 / 无 AppShot 时为空。
+    var appshotContextPath: String = ""
 }
 
 struct SendOutcome {
@@ -132,6 +134,11 @@ enum Bridge {
         for file in request.files where !file.isEmpty {
             argv.append("--file")
             argv.append(file)
+        }
+        let contextPath = request.appshotContextPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !contextPath.isEmpty {
+            argv.append("--appshot-context")
+            argv.append(contextPath)
         }
         // 指令原样传，不 trim、不裁行：以 `-` 开头、含换行、含引号、带缩进的指令
         // 都要完整到桥（trim 过的版本会吃掉缩进和行尾换行）。只有「全是空白」才算没写。

@@ -4,9 +4,17 @@
 // 两者由 test/core.test.js 逐例比对，改这里必须同步改那边。
 
 const MAX_SELECTION = 12000;
+const MAX_AX_TEXT = 12000;
 const DEFAULT_INSTRUCTION = "请按上下文处理，必要时先问我。";
 const SERVICE_SOURCE = "剪贴板/服务";
 const SUBJECT_TITLE_MAX = 60;
+const AX_STATUS_TEXT = {
+  ax_not_granted: "未授予辅助功能权限，未读取窗口文字",
+  ax_timeout: "读取窗口文字超时，已降级为仅截图",
+  ax_unavailable: "当前窗口无法读取辅助功能文字",
+  ax_empty: "当前窗口没有可读文字",
+  ax_no_window: "未定位到目标窗口，未读取窗口文字",
+};
 
 function normalizeText(text) {
   return String(text == null ? "" : text)
@@ -44,6 +52,64 @@ function pickInstruction(input) {
   return fallback || DEFAULT_INSTRUCTION;
 }
 
+function normalizeAXText(raw) {
+  return String(raw == null ? "" : raw)
+    .replace(/\r\n?/g, "\n")
+    .trim();
+}
+
+function truncateAXText(raw) {
+  const s = normalizeAXText(raw);
+  const chars = Array.from(s);
+  const original = chars.length;
+  if (original <= MAX_AX_TEXT) return s;
+  let keep = Math.max(0, MAX_AX_TEXT - 50);
+  for (let i = 0; i < 10; i += 1) {
+    const marker = `\n…（窗口文字过长已截断：原 ${original} 字，保留前 ${keep} 字）`;
+    const next = Math.max(0, MAX_AX_TEXT - marker.length);
+    if (next === keep) break;
+    keep = next;
+  }
+  let end = keep;
+  let marker = `\n…（窗口文字过长已截断：原 ${original} 字，保留前 ${end} 字）`;
+  while (end > 0 && end + marker.length > MAX_AX_TEXT) {
+    end -= Math.max(1, end + marker.length - MAX_AX_TEXT);
+    marker = `\n…（窗口文字过长已截断：原 ${original} 字，保留前 ${end} 字）`;
+  }
+  if (end <= 0 || end + marker.length > MAX_AX_TEXT) return chars.slice(0, MAX_AX_TEXT).join("");
+  return chars.slice(0, end).join("") + marker;
+}
+
+function appshotBlock(appshot, images) {
+  const lines = ["已附当前窗口截图（AppShot）："];
+  const appName = normalizeLine(appshot.appName);
+  const bundleId = normalizeLine(appshot.bundleId);
+  const windowTitle = normalizeLine(appshot.windowTitle);
+  if (appName && bundleId) lines.push(`App：${appName}（${bundleId}）`);
+  else if (appName) lines.push(`App：${appName}`);
+  else if (bundleId) lines.push(`App：${bundleId}`);
+  lines.push(windowTitle ? `窗口：${windowTitle}` : "窗口：（无标题）");
+  for (const image of images) {
+    lines.push(`![窗口截图](<${image}>)`);
+    lines.push(`原图文件：${image}`);
+  }
+  lines.push("");
+  const status = normalizeLine(appshot.axStatus);
+  const ax = normalizeAXText(appshot.axText);
+  if ((!status || status === "ok") && ax) {
+    lines.push("窗口文字（AX）：");
+    lines.push(truncateAXText(ax));
+  } else {
+    let key = "ax_empty";
+    if (status && status !== "ok") {
+      key = Object.prototype.hasOwnProperty.call(AX_STATUS_TEXT, status) ? status : "ax_unavailable";
+    }
+    const reason = AX_STATUS_TEXT[key] || "当前窗口无法读取辅助功能文字";
+    lines.push(`窗口文字（AX）：${reason}（${key}）`);
+  }
+  return lines.join("\n");
+}
+
 // 来源：标题 > 来源 App > 「剪贴板/服务」；URL 与来源 App 只在有值且不重复时出现。
 // 有选中文字才写「选中内容」块，有文件才写「文件」块，指令永远在最后。
 function composeBody(input = {}) {
@@ -53,6 +119,7 @@ function composeBody(input = {}) {
   const text = normalizeText(input.text);
   const images = fileList(input.images);
   const files = fileList(input.files);
+  const appshot = input.appshot && typeof input.appshot === "object" ? input.appshot : null;
   const source = title || sourceApp || SERVICE_SOURCE;
 
   const head = [`来源：${source}`];
@@ -62,12 +129,16 @@ function composeBody(input = {}) {
   const blocks = [head.join("\n")];
 
   if (images.length) {
-    const lines = ["已附当前窗口截图（AppShot）："];
-    for (const image of images) {
-      lines.push(`![窗口截图](<${image}>)`);
-      lines.push(`原图文件：${image}`);
+    if (appshot) {
+      blocks.push(appshotBlock(appshot, images));
+    } else {
+      const lines = ["已附当前窗口截图（AppShot）："];
+      for (const image of images) {
+        lines.push(`![窗口截图](<${image}>)`);
+        lines.push(`原图文件：${image}`);
+      }
+      blocks.push(lines.join("\n"));
     }
-    blocks.push(lines.join("\n"));
   }
 
   if (text) {
@@ -142,6 +213,7 @@ module.exports = {
   normalizeText,
   normalizeLine,
   MAX_SELECTION,
+  MAX_AX_TEXT,
   DEFAULT_INSTRUCTION,
   SERVICE_SOURCE,
 };

@@ -17,6 +17,8 @@ struct ComposeContext {
     var notice: String?
     /// 面板关掉后要把焦点还给的外部 App。
     var restoreApp: NSRunningApplication?
+    /// AppShot 窗口上下文（App/bundle id/窗口标题/AX 状态与文本）；无 AppShot 或框选截图为 nil。
+    var appshot: AppShotContext? = nil
 }
 
 /// 从面板点击「框选」替换默认 AppShot 时保留的用户草稿快照。
@@ -27,6 +29,7 @@ struct ComposeDraftSnapshot: Equatable {
     let oldScreenshot: URL?
     let oldScreenshotKind: AppShotKind
     let oldWindowTitle: String
+    let oldAppshot: AppShotContext?
     let keepScreenshotHeaderWhenEmpty: Bool
 }
 
@@ -163,6 +166,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
     private var currentScreenshot: URL?
     private var currentScreenshotKind: AppShotKind
     private var currentWindowTitle: String
+    private var currentAppshot: AppShotContext?
 
     private static let width: CGFloat = 480
     private static let horizontalPadding: CGFloat = 16
@@ -199,6 +203,12 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         self.currentScreenshot = context.screenshot
         self.currentScreenshotKind = context.screenshotKind
         self.currentWindowTitle = context.windowTitle
+        // 框选截图（regionSelection）绝不携带原窗口 AX 文本；无截图时也不保留上下文。
+        if context.screenshot != nil, context.screenshotKind != .regionSelection {
+            self.currentAppshot = context.appshot
+        } else {
+            self.currentAppshot = nil
+        }
         self.sendHandler = sendHandler ?? { request, completion in
             DispatchQueue.global(qos: .userInitiated).async {
                 let outcome = Bridge.send(request)
@@ -303,7 +313,12 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         screenshotBadgeLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
         screenshotBadgeLabel.textColor = .secondaryLabelColor
         screenshotBadgeLabel.lineBreakMode = .byTruncatingTail
-        screenshotBadgeLabel.stringValue = currentScreenshotKind.badgeText(sourceAppName: context.sourceAppName)
+        screenshotBadgeLabel.stringValue = ComposePanelController.screenshotBadgeText(
+            kind: currentScreenshotKind,
+            sourceAppName: context.sourceAppName,
+            appshot: currentAppshot,
+            hasScreenshot: currentScreenshot != nil
+        )
         screenshotBadgeLabel.setContentHuggingPriority(.init(1), for: .horizontal)
         screenshotBadgeLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
@@ -457,6 +472,26 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
 
         contentTextView.delegate = self
         instructionTextView.delegate = self
+    }
+
+    /// 面板截图 badge：有 AX 文本加「含窗口文字」，降级显示短标，框选/无截图不加。
+    static func screenshotBadgeText(
+        kind: AppShotKind,
+        sourceAppName: String,
+        appshot: AppShotContext?,
+        hasScreenshot: Bool
+    ) -> String {
+        guard hasScreenshot else { return "未附截图" }
+        let base = kind.badgeText(sourceAppName: sourceAppName)
+        guard let appshot, kind != .regionSelection else { return base }
+        if appshot.axStatus == .ok {
+            let hasText = !appshot.axText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            return hasText ? "\(base) · 含窗口文字" : "\(base) · 无窗口文字 · 空"
+        }
+        if let hint = appshot.axStatus.degradedBadgeHint {
+            return "\(base) · \(hint)"
+        }
+        return base
     }
 
     private func caption(_ text: String) -> NSTextField {
@@ -728,6 +763,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
             oldScreenshot: currentScreenshot,
             oldScreenshotKind: currentScreenshotKind,
             oldWindowTitle: currentWindowTitle,
+            oldAppshot: currentAppshot,
             keepScreenshotHeaderWhenEmpty: !screenshotSection.isHidden
         )
         onRequestRegionCapture?(snapshot)
@@ -738,6 +774,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         let removed = currentScreenshot
         currentScreenshot = nil
         currentWindowTitle = ""
+        currentAppshot = nil
         Screenshot.remove(removed)
         // 只隐藏缩略图与「×」按钮，保留「框选」按钮方便用户移掉整窗 AppShot 后继续框选局部区域。
         screenshotPreviewRow?.isHidden = true
@@ -799,6 +836,13 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         removeScreenshotButton.isEnabled = false
         setStatus(newChat ? "正在新建会话发送…" : "正在发送到入口会话…", error: false)
 
+        // 只把 AppShot 上下文写进临时 JSON sidecar（不把大段 AX 文本塞 argv）；写入失败则优雅降级成纯截图。
+        var contextSidecarURL: URL?
+        if currentScreenshot != nil,
+           currentScreenshotKind != .regionSelection,
+           let currentAppshot {
+            contextSidecarURL = currentAppshot.writeTemporarySidecar()
+        }
         let request = SendRequest(
             bot: selectedBot,
             text: text,
@@ -808,10 +852,14 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
             instruction: instruction,
             sourceApp: context.sourceAppName,
             newChat: newChat,
-            from: Bridge.defaultFrom
+            from: Bridge.defaultFrom,
+            appshotContextPath: contextSidecarURL?.path ?? ""
         )
 
         sendHandler(request) { [weak self] outcome in
+            if let contextSidecarURL {
+                try? FileManager.default.removeItem(at: contextSidecarURL)
+            }
             DispatchQueue.main.async { self?.finish(outcome) }
         }
     }

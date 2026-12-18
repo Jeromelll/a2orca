@@ -1530,3 +1530,110 @@ test("并发：3 个进程同时发给不同 bot，config 不丢任何一条", a
   for (const bot of bots) assert.equal(cfg.entryChats[bot], `chat-${bot}`, `丢了 ${bot}`);
   assert.equal(t.outbox().filter((e) => e.status === "sent").length, 3);
 });
+
+
+test("send --appshot-context：sidecar 元数据进正文；outbox 存完整 body，重发不依赖 sidecar；坏文件优雅忽略", () => {
+  const t = setup();
+  const shotDir = path.join(t.root, "shots-ax");
+  fs.mkdirSync(shotDir, { recursive: true });
+  const shot = path.join(shotDir, "appshot-ax.png");
+  fs.writeFileSync(shot, "AX-SHOT-BYTES");
+  const sidecar = path.join(t.root, "context.json");
+  fs.writeFileSync(
+    sidecar,
+    JSON.stringify({
+      appName: "Google Chrome",
+      bundleId: "com.google.Chrome",
+      windowTitle: "Q3 财报",
+      axStatus: "ok",
+      axText: 'AXWindow "Q3 财报"\n  AXStaticText value="营收 42%"',
+    })
+  );
+
+  const dry = t.run([
+    "send",
+    "--dry-run",
+    "--new-chat",
+    "--from",
+    "app:a2orca",
+    "--source-app",
+    "Google Chrome",
+    "--title",
+    "Q3 财报",
+    "--image",
+    shot,
+    "--appshot-context",
+    sidecar,
+    "--instruction",
+    "看财报",
+  ]);
+  assert.equal(dry.status, 0, dry.stderr);
+  const dryJson = JSON.parse(dry.stdout);
+  assert.ok(dryJson.body.includes("已附当前窗口截图（AppShot）："));
+  assert.ok(dryJson.body.includes("App：Google Chrome（com.google.Chrome）"));
+  assert.ok(dryJson.body.includes("窗口：Q3 财报"));
+  assert.ok(dryJson.body.includes("窗口文字（AX）："));
+  assert.ok(dryJson.body.includes('AXWindow "Q3 财报"'));
+  assert.ok(dryJson.body.includes('  AXStaticText value="营收 42%"'));
+  assert.equal(dryJson.argv.includes("--appshot-context"), false, "桥内部参数不传给 orca");
+
+  // 写坏 sidecar / 缺失 sidecar：优雅忽略，不影响发送、不写错误元数据
+  const badSidecar = path.join(t.root, "bad-context.json");
+  fs.writeFileSync(badSidecar, "{not-json");
+  for (const file of [badSidecar, path.join(t.root, "missing-context.json")]) {
+    const fallback = t.run([
+      "send",
+      "--dry-run",
+      "--source-app",
+      "Google Chrome",
+      "--image",
+      shot,
+      "--appshot-context",
+      file,
+      "--instruction",
+      "看图",
+    ]);
+    assert.equal(fallback.status, 0, fallback.stderr);
+    const out = JSON.parse(fallback.stdout);
+    assert.ok(out.body.includes("已附当前窗口截图（AppShot）："));
+    assert.equal(out.body.includes("窗口文字（AX）"), false);
+    assert.equal(out.body.includes("App："), false);
+  }
+
+  // 真实发送失败入 outbox：body 已含 AX 文本；删除临时 sidecar 后 retry 仍发完整正文
+  const failed = t.run(
+    [
+      "send",
+      "--source-app",
+      "Google Chrome",
+      "--title",
+      "Q3 财报",
+      "--image",
+      shot,
+      "--appshot-context",
+      sidecar,
+      "--instruction",
+      "看财报",
+    ],
+    { A2ORCA_STUB_FAIL: "agent launch", A2ORCA_STUB_CHAT_ID: "chat-ax" }
+  );
+  assert.equal(failed.status, 2, failed.stdout);
+  const [entry] = t.outbox();
+  assert.equal(entry.status, "failed");
+  assert.ok(entry.body.includes("窗口文字（AX）："));
+  assert.ok(entry.body.includes('AXStaticText value="营收 42%"'));
+  assert.equal(entry.body.includes(HEADER), false);
+  fs.rmSync(sidecar);
+  assert.equal(fs.existsSync(sidecar), false);
+
+  const retry = t.run(["retry"], { A2ORCA_STUB_CHAT_ID: "chat-ax" });
+  assert.equal(retry.status, 0, retry.stderr);
+  const [after] = t.outbox();
+  assert.equal(after.status, "sent");
+  assert.equal(after.body, entry.body);
+  const launch = launches(t.calls())[0];
+  const prompt = promptOf(launch);
+  assert.ok(prompt.includes("App：Google Chrome（com.google.Chrome）"));
+  assert.ok(prompt.includes('AXWindow "Q3 财报"'));
+  assert.equal(prompt.includes(HEADER), true);
+});

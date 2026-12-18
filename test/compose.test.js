@@ -9,6 +9,7 @@ const {
   buildNewChatSubject,
   truncate,
   MAX_SELECTION,
+  MAX_AX_TEXT,
   DEFAULT_INSTRUCTION,
 } = require("../bridge/lib/compose");
 
@@ -261,4 +262,123 @@ test("正文：多张截图逐张内联图片并保留原图文件行", () => {
   assert.deepEqual(parsed, ["/a/shot 1.png", "/a/shot-2.png"]);
   assert.ok(body.includes("原图文件：/a/shot 1.png"));
   assert.ok(body.includes("原图文件：/a/shot-2.png"));
+});
+
+
+test("正文（3.1.0 AppShot AX）：带 appshot 输出 App/bundleId/窗口标题/截图/AX 文本树", () => {
+  const body = composeBody({
+    sourceApp: "Google Chrome",
+    images: ["/tmp/appshot-1.png"],
+    appshot: {
+      appName: "Google Chrome",
+      bundleId: "com.google.Chrome",
+      windowTitle: "Q3 财报",
+      axStatus: "ok",
+      axText: 'AXWindow "Q3 财报"\n  AXHeading "摘要"\n  AXStaticText value="营收 42%"',
+    },
+    instruction: "看财报",
+  });
+  assert.equal(
+    body,
+    [
+      "来源：Google Chrome",
+      "",
+      "已附当前窗口截图（AppShot）：",
+      "App：Google Chrome（com.google.Chrome）",
+      "窗口：Q3 财报",
+      "![窗口截图](</tmp/appshot-1.png>)",
+      "原图文件：/tmp/appshot-1.png",
+      "",
+      "窗口文字（AX）：",
+      'AXWindow "Q3 财报"',
+      '  AXHeading "摘要"',
+      '  AXStaticText value="营收 42%"',
+      "",
+      "指令：看财报",
+    ].join("\n")
+  );
+});
+
+test("正文（3.1.0 AppShot AX）：五种降级状态保留截图并带中文说明与明确标记", () => {
+  const reasons = {
+    ax_not_granted: "未授予辅助功能权限",
+    ax_timeout: "读取窗口文字超时",
+    ax_unavailable: "无法读取辅助功能文字",
+    ax_empty: "没有可读文字",
+    ax_no_window: "未定位到目标窗口",
+  };
+  for (const [status, reason] of Object.entries(reasons)) {
+    const body = composeBody({
+      sourceApp: "Safari",
+      images: ["/tmp/shot.png"],
+      appshot: {
+        appName: "Safari",
+        bundleId: "com.apple.Safari",
+        windowTitle: status === "ax_no_window" ? "" : "文档",
+        axStatus: status,
+        axText: "",
+      },
+      instruction: "看图",
+    });
+    assert.ok(body.includes("已附当前窗口截图（AppShot）："), status);
+    assert.ok(body.includes("![窗口截图](</tmp/shot.png>)"), status);
+    assert.ok(body.includes("App：Safari（com.apple.Safari）"), status);
+    assert.ok(body.includes(reason), status);
+    assert.ok(body.includes(status), status);
+    assert.ok(body.includes("窗口文字（AX）："), status);
+    assert.equal(body.includes("窗口文字（AX）：\n"), false, status);
+  }
+});
+
+test("正文（3.1.0 AppShot AX）：空窗口标题写（无标题），缺 appName 时保留 bundleId", () => {
+  const body = composeBody({
+    images: ["/tmp/shot.png"],
+    appshot: { bundleId: "com.example.app", windowTitle: "", axStatus: "ax_no_window", axText: "" },
+    instruction: "看图",
+  });
+  assert.ok(body.includes("App：com.example.app"));
+  assert.ok(body.includes("窗口：（无标题）"));
+  assert.ok(body.includes("（ax_no_window）"));
+});
+
+test("正文（3.1.0 AppShot AX）：axText 超过 12000 字符截断并安全处理代理对", () => {
+  const text = "a".repeat(MAX_AX_TEXT - 1) + "😀" + "b".repeat(20);
+  const body = composeBody({
+    sourceApp: "Safari",
+    images: ["/tmp/shot.png"],
+    appshot: {
+      appName: "Safari",
+      bundleId: "com.apple.Safari",
+      windowTitle: "T",
+      axStatus: "ok",
+      axText: text,
+    },
+    instruction: "看",
+  });
+  assert.equal(hasLoneSurrogate(body), false);
+  assert.ok(body.includes(`窗口文字过长已截断：原 ${Array.from(text).length} 字`));
+  const axBlock = body.split("窗口文字（AX）：\n")[1].split("\n\n指令：")[0];
+  assert.ok(axBlock.length <= MAX_AX_TEXT, `ax block ${axBlock.length}`);
+  assert.ok(axBlock.includes("…"));
+});
+
+test("正文：无 appshot 对象时 AppShot 块保持旧格式不变", () => {
+  const body = composeBody({
+    sourceApp: "Safari",
+    images: ["/tmp/a.png"],
+    instruction: "看图",
+  });
+  assert.equal(
+    body,
+    [
+      "来源：Safari",
+      "",
+      "已附当前窗口截图（AppShot）：",
+      "![窗口截图](</tmp/a.png>)",
+      "原图文件：/tmp/a.png",
+      "",
+      "指令：看图",
+    ].join("\n")
+  );
+  assert.equal(body.includes("窗口文字（AX）"), false);
 });

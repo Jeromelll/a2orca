@@ -126,6 +126,14 @@ enum SelfCheck {
             twoFiles == ["send", "--bot", "主", "--source-app", "Finder", "--text-file", "-", "--from", "app:a2orca", "--new-chat", "--file", "/a.png", "--file", "/b.png", "--instruction", "两图"],
             twoFiles.joined(separator: " ")
         )
+        let withContext = Bridge.arguments(for: SendRequest(
+            bot: "主", text: "", images: ["/tmp/a.png"], files: [], instruction: "看图", sourceApp: "Safari", appshotContextPath: "/tmp/appshot-context.json"
+        ))
+        check(
+            "AppShot 上下文经 --appshot-context 传 sidecar 路径（不把 AX 文本塞进 argv）",
+            withContext == ["send", "--bot", "主", "--source-app", "Safari", "--text-file", "-", "--from", "app:a2orca", "--new-chat", "--image", "/tmp/a.png", "--appshot-context", "/tmp/appshot-context.json", "--instruction", "看图"],
+            withContext.joined(separator: " ")
+        )
         check(
             "retry / target 参数拼装（全部重发、单条重发与切换默认 bot）",
             Bridge.retryArguments(entryId: nil) == ["retry"]
@@ -276,6 +284,100 @@ enum SelfCheck {
             ]
         )
         check("WindowTargetSelector 跳过 layer!=0 选中最顶层普通窗口", sampleWin?.windowID == 2 && sampleWin?.title == "Main")
+        let axTree = AXNode(role: "AXWindow", title: "财报", children: [
+            AXNode(role: "AXHeading", title: "摘要"),
+            AXNode(role: "AXStaticText", value: "营收 42%"),
+        ])
+        let axFormatted = AXWindowTextFormatter.format(root: axTree)
+        check(
+            "3.1.0 AX 文本树：按层级缩进输出 AXRole + title/value/description",
+            axFormatted.text == "AXWindow \"财报\"\n  AXHeading \"摘要\"\n  AXStaticText value=\"营收 42%\""
+        )
+        let manyNodes = AXNode(role: "AXWindow", title: "T", children: (0..<405).map { _ in AXNode(role: "AXStaticText", value: "行") })
+        let axNodeCut = AXWindowTextFormatter.format(root: manyNodes)
+        check(
+            "3.1.0 AX 文本树：节点上限 400 与省略标记",
+            axNodeCut.renderedNodeCount == 400 && axNodeCut.text.contains("AX 节点超过 400 个，已截断"),
+            "nodes=\(axNodeCut.renderedNodeCount)"
+        )
+        let longAX = AXNode(role: "AXWindow", title: "T", children: (0..<80).map { _ in AXNode(role: "AXStaticText", value: "中文字符😀") })
+        let axCharCut = AXWindowTextFormatter.format(root: longAX, maxChars: 120)
+        check(
+            "3.1.0 AX 文本树：字符上限截断安全且带省略标记",
+            axCharCut.text.count <= 120
+                && axCharCut.text.contains("窗口文字过长已截断：原")
+                && !axCharCut.text.contains("\u{FFFD}"),
+            "chars=\(axCharCut.text.count)"
+        )
+        var stubBackend = SelfCheckAXBackend(
+            result: .success(
+                windows: [AXWindowSnapshot(title: "Demo", bounds: CGRect(x: 0, y: 0, width: 800, height: 600), root: axTree)],
+                focused: nil
+            )
+        )
+        let collected = AXWindowTextCollector.collect(
+            target: AXCaptureTarget(pid: 42, windowTitle: "Demo", windowBounds: CGRect(x: 0, y: 0, width: 800, height: 600), appName: "Demo", bundleId: "com.demo"),
+            backend: stubBackend
+        )
+        stubBackend.trusted = false
+        let noGrant = AXWindowTextCollector.collect(
+            target: AXCaptureTarget(pid: 42, windowTitle: "Demo", windowBounds: .zero, appName: "Demo", bundleId: "com.demo"),
+            backend: stubBackend
+        )
+        let noWindow = AXWindowTextCollector.collect(target: nil, backend: stubBackend)
+        check(
+            "3.1.0 AX 采集状态：ok / ax_not_granted / ax_no_window",
+            collected.status == .ok
+                && collected.text.contains("AXHeading \"摘要\"")
+                && noGrant.status == .notGranted
+                && noWindow.status == .noWindow
+        )
+        let timeoutBackend = SelfCheckAXBackend(result: .timeout)
+        let timeoutAX = AXWindowTextCollector.collect(
+            target: AXCaptureTarget(pid: 42, windowTitle: "Demo", windowBounds: .zero, appName: "Demo", bundleId: "com.demo"),
+            backend: timeoutBackend
+        )
+        let unavailableBackend = SelfCheckAXBackend(result: .unavailable)
+        let unavailableAX = AXWindowTextCollector.collect(
+            target: AXCaptureTarget(pid: 42, windowTitle: "Demo", windowBounds: .zero, appName: "Demo", bundleId: "com.demo"),
+            backend: unavailableBackend
+        )
+        check(
+            "3.1.0 AX 采集降级状态：ax_timeout / ax_unavailable",
+            timeoutAX.status == .timeout && unavailableAX.status == .unavailable
+        )
+        let contextShot = AppShotCapturer.makeWindowResult(
+            url: URL(fileURLWithPath: "/tmp/demo.png"),
+            target: WindowCaptureTarget(windowID: 1, title: "Demo", ownerName: "Safari", bounds: CGRect(x: 0, y: 0, width: 800, height: 600)),
+            identity: AppShotAppIdentity(appName: "Safari", bundleId: "com.apple.Safari"),
+            ax: collected
+        )
+        let fallbackShot = AppShotCapturer.makeFallbackResult(
+            url: URL(fileURLWithPath: "/tmp/demo.png"),
+            identity: AppShotAppIdentity(appName: "Safari", bundleId: "com.apple.Safari")
+        )
+        check(
+            "3.1.0 AppShotResult 带 App/bundleId/AX 上下文，screenFallback 标 ax_no_window",
+            contextShot.appshotContext.appName == "Safari"
+                && contextShot.appshotContext.bundleId == "com.apple.Safari"
+                && contextShot.appshotContext.windowTitle == "Demo"
+                && contextShot.appshotContext.axStatus == .ok
+                && contextShot.appshotContext.axText.contains("AXWindow")
+                && fallbackShot.appName == "Safari"
+                && fallbackShot.bundleId == "com.apple.Safari"
+                && fallbackShot.windowTitle == ""
+                && fallbackShot.axStatus == .noWindow
+                && fallbackShot.axText == ""
+        )
+        let sidecarDir = FileManager.default.temporaryDirectory.appendingPathComponent("a2orca-sc-sidecar-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: sidecarDir) }
+        let sidecarURL = contextShot.appshotContext.writeTemporarySidecar(directory: sidecarDir)
+        let decodedSidecar = sidecarURL.flatMap { try? Data(contentsOf: $0) }.flatMap { AppShotContext.decode(from: $0) }
+        check(
+            "3.1.0 AppShotContext sidecar 写入/回读且含 appName/bundleId/windowTitle/axStatus/axText",
+            sidecarURL != nil && decodedSidecar == contextShot.appshotContext,
+            sidecarURL?.lastPathComponent ?? "nil"
+        )
         var skippedCopy = true
         let emptyAX = SelectionReader.readSelection(probeAX: { .confirmedEmpty }, copyFallback: { skippedCopy = false; return "bad" })
         check("AX 明确空选区（range.length==0）跳过 ⌘C 回退", emptyAX == nil && skippedCopy)
@@ -536,4 +638,20 @@ enum SelfCheck {
         let ok = process.terminationStatus == 0 && text.hasPrefix("v")
         return (ok, ok ? text : "exit \(process.terminationStatus) \(text)")
     }
+}
+
+
+private struct SelfCheckAXBackend: AXWindowBackend {
+    var isLive: Bool { false }
+    var trusted: Bool = true
+    var result: AXFetchResult = .unavailable
+
+    func isAccessibilityTrusted() -> Bool { trusted }
+
+    func fetchWindows(
+        target: AXCaptureTarget,
+        deadline: Date,
+        cancellation: ReadCancellationToken,
+        axTimeout: Float
+    ) -> AXFetchResult { result }
 }

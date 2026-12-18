@@ -29,6 +29,7 @@ const USAGE = [
   "用法：",
   "  a2orca send [--bot <名>] [--instruction <文本>] [--text <文本>|--text-file <路径|->]",
   "              [--image <路径>]... [--file <路径>]... [--source-app <名>] [--url <url>] [--title <标题>]",
+  "              [--appshot-context <JSON 文件>]",
   "              [--new-chat] [--from <handle>] [--dry-run] [-- 原样正文]",
   "  a2orca target [<名>]     查看 / 切换目标 bot",
   "  a2orca queue             查看发送队列（outbox）",
@@ -58,6 +59,7 @@ const SEND_FLAGS = {
   "--url": "url",
   "--title": "title",
   "--from": "from",
+  "--appshot-context": "appshotContext",
 };
 
 // 只有 SEND_FLAGS 里的旗标才当旗标：旗标后面的值不论是否以 -- 开头都照收
@@ -148,6 +150,30 @@ function readTextFile(file) {
   return "";
 }
 
+// AppShot 上下文 sidecar：读取失败/缺失/形状不对一律优雅忽略，不影响截图发送。
+function readAppshotContext(file) {
+  if (!file) return null;
+  let raw;
+  try {
+    raw = JSON.parse(fs.readFileSync(absoluteFile(file), "utf8"));
+  } catch {
+    return null;
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const text = (key) => (raw[key] == null ? "" : String(raw[key]));
+  const context = {
+    appName: text("appName"),
+    bundleId: text("bundleId"),
+    windowTitle: text("windowTitle"),
+    axStatus: text("axStatus"),
+    axText: text("axText"),
+  };
+  if (!context.appName && !context.bundleId && !context.windowTitle && !context.axStatus && !context.axText) {
+    return null;
+  }
+  return context;
+}
+
 function cmdSend(argv, env) {
   const opts = parseSendArgs(argv);
   // dry-run 只读配置：不能因为「只打印」就创建 config.json 或任何目录。
@@ -171,6 +197,7 @@ function cmdSend(argv, env) {
   const bot = String(opts.bot || config.targetBot || "主").trim() || "主";
   const mode = opts.newChat ? "new" : "entry";
   const from = opts.from || DEFAULT_FROM;
+  const appshot = readAppshotContext(opts.appshotContext);
 
   const buildMessage = (bodyImages) => {
     const body = composeBody({
@@ -182,6 +209,7 @@ function cmdSend(argv, env) {
       files,
       instruction: opts.instruction,
       defaultInstruction: config.defaultInstruction,
+      appshot,
     });
     const subject =
       mode === "new"
@@ -354,4 +382,4 @@ if (require.main === module) {
   process.exitCode = code;
 }
 
-module.exports = { main, parseSendArgs, readStdin, absoluteFile, USAGE };
+module.exports = { main, parseSendArgs, readStdin, absoluteFile, readAppshotContext, USAGE };

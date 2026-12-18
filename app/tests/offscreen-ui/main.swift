@@ -38,6 +38,25 @@ func check(_ name: String, _ condition: @autoclosure () -> Bool, _ detail: Strin
     print("  \(ok ? "✓" : "✗") \(name)\(suffix)")
 }
 
+private final class OffscreenAXBackend: AXWindowBackend {
+    var isLive: Bool { false }
+    var trusted: Bool = true
+    var result: AXFetchResult = .unavailable
+    var fetchCount: Int = 0
+
+    func isAccessibilityTrusted() -> Bool { trusted }
+
+    func fetchWindows(
+        target: AXCaptureTarget,
+        deadline: Date,
+        cancellation: ReadCancellationToken,
+        axTimeout: Float
+    ) -> AXFetchResult {
+        fetchCount += 1
+        return result
+    }
+}
+
 func makeKeyEvent(
     windowNumber: Int,
     characters: String,
@@ -2135,6 +2154,467 @@ do {
     terminatedSet.insert("OldApp")
     check("ExternalAppTracker 过滤已退出（isTerminated）的外部应用，不归还给失效句柄",
           termTracker.resolveTargetApp(frontmost: FakeApp(name: "A2Orca", terminated: false)) == nil)
+}
+
+// 6.5 A2Orca 3.1.0：AppShot 窗口 AX 文本树（纯格式化/截断/匹配/状态/上下文透传/面板提示）
+do {
+    // 6.5.1 格式化：缩进、字段清洗、单行截断、引号转义
+    let tree = AXNode(role: "AXWindow", title: "  财报\n摘要  ", value: "", description: "", children: [
+        AXNode(role: "AXHeading", title: "Q3 业绩"),
+        AXNode(role: "AXLink", title: "详情", description: "打开  详情\n页面"),
+        AXNode(role: "AXStaticText", value: "营收\t同比   增长  \"42%\"", description: "说明"),
+    ])
+    let formatted = AXWindowTextFormatter.format(root: tree)
+    check(
+        "3.1.0 AX 格式化：2 空格缩进 + AXRole/title/value/desc + 空白规范化与引号转义",
+        formatted.text == [
+            "AXWindow \"财报 摘要\"",
+            "  AXHeading \"Q3 业绩\"",
+            "  AXLink \"详情\" desc=\"打开 详情 页面\"",
+            "  AXStaticText value=\"营收 同比 增长 \\\"42%\\\"\" desc=\"说明\"",
+        ].joined(separator: "\n"),
+        formatted.text
+    )
+    let longFieldNode = AXNode(role: "AXStaticText", value: String(repeating: "长", count: 260))
+    let longFieldLine = AXWindowTextFormatter.formatLine(for: longFieldNode)
+    let longFieldValue = AXWindowTextFormatter.normalizeField(String(repeating: "长", count: 260))
+    check(
+        "3.1.0 AX 单行字段上限 200 字符并补省略号",
+        longFieldValue.count == 200 && longFieldValue.hasSuffix("…") && longFieldLine.contains("…"),
+        "len=\(longFieldValue.count)"
+    )
+
+    // 6.5.2 深度 / 节点 / 字符截断与省略标记
+    var deep = AXNode(role: "AXStaticText", value: "DEEP")
+    for level in 0..<13 {
+        deep = AXNode(role: "AXGroup", title: "L\(level)", children: [deep])
+    }
+    let deepRes = AXWindowTextFormatter.format(root: deep)
+    check(
+        "3.1.0 AX 深度上限 12 层：保留 <=12 层并追加深度省略标记",
+        deepRes.text.contains("AX 树深度超过 12 层，已截断") && !deepRes.text.contains("DEEP"),
+        "nodes=\(deepRes.renderedNodeCount)"
+    )
+
+    let manyNodes = AXNode(role: "AXWindow", title: "T", children: (0..<405).map { AXNode(role: "AXStaticText", value: "行\($0)") })
+    let nodeRes = AXWindowTextFormatter.format(root: manyNodes)
+    check(
+        "3.1.0 AX 节点上限 400：只渲染 400 个节点并追加节点省略标记",
+        nodeRes.renderedNodeCount == 400
+            && nodeRes.text.contains("AX 节点超过 400 个，已截断")
+            && !nodeRes.text.contains("行404"),
+        "nodes=\(nodeRes.renderedNodeCount)"
+    )
+
+    let longAX = AXNode(role: "AXWindow", title: "T", children: (0..<80).map { _ in AXNode(role: "AXStaticText", value: "中文字符😀") })
+    let charRes = AXWindowTextFormatter.format(root: longAX, maxChars: 120)
+    let charResUtf8Valid = String(data: Data(charRes.text.utf8), encoding: .utf8) == charRes.text
+    check(
+        "3.1.0 AX 字符上限（含中文/emoji 多字节）：最终 <= 上限、带原文/保留字数标记、UTF-8 完整无替换符",
+        charRes.truncated
+            && charRes.text.count <= 120
+            && charRes.text.contains("窗口文字过长已截断：原")
+            && charRes.text.contains("保留前")
+            && charResUtf8Valid
+            && !charRes.text.contains("\u{FFFD}")
+            && charRes.originalCharCount > 120,
+        "chars=\(charRes.text.count) original=\(charRes.originalCharCount)"
+    )
+
+    // 6.5.3 纯窗口匹配：标题/多窗口/bounds 容差/focused 标题兜底
+    let windowsForMatch: [AXWindowCandidateInfo] = [
+        AXWindowCandidateInfo(title: "Back", bounds: CGRect(x: 0, y: 0, width: 1000, height: 700)),
+        AXWindowCandidateInfo(title: "目标窗口", bounds: CGRect(x: 100, y: 100, width: 800, height: 600)),
+        AXWindowCandidateInfo(title: "Dup", bounds: CGRect(x: 0, y: 0, width: 800, height: 600)),
+        AXWindowCandidateInfo(title: "Dup", bounds: CGRect(x: 500, y: 300, width: 800, height: 600)),
+    ]
+    check(
+        "3.1.0 AX 窗口匹配：按标题选中多窗口中的目标窗口",
+        AXWindowMatcher.matchIndex(targetTitle: " 目标窗口 ", targetBounds: .zero, candidates: windowsForMatch) == 1
+    )
+    check(
+        "3.1.0 AX 窗口匹配：同名多窗口按 bounds 最近选择",
+        AXWindowMatcher.matchIndex(
+            targetTitle: "Dup",
+            targetBounds: CGRect(x: 505, y: 300, width: 800, height: 600),
+            candidates: windowsForMatch
+        ) == 3
+    )
+    check(
+        "3.1.0 AX 窗口匹配：标题不匹配时按 bounds 容差匹配（含 24pt 内偏移）",
+        AXWindowMatcher.matchIndex(
+            targetTitle: "CG 标题",
+            targetBounds: CGRect(x: 112, y: 108, width: 796, height: 604),
+            candidates: windowsForMatch
+        ) == 1
+            && AXWindowMatcher.matchIndex(
+                targetTitle: "完全不匹配",
+                targetBounds: CGRect(x: 999, y: 999, width: 100, height: 100),
+                candidates: windowsForMatch
+            ) == nil
+    )
+    check(
+        "3.1.0 AX focusedWindow 兜底：仅标题匹配时采用（空目标/不同标题拒绝）",
+        AXWindowMatcher.focusedFallbackMatches(targetTitle: "目标窗口", focusedTitle: " 目标窗口 ")
+            && !AXWindowMatcher.focusedFallbackMatches(targetTitle: "目标窗口", focusedTitle: "别的窗口")
+            && !AXWindowMatcher.focusedFallbackMatches(targetTitle: "", focusedTitle: "")
+    )
+
+    // 6.5.4 采集器降级状态 + 注入后端匹配/兜底 + 取消
+    let sampleTarget = AXCaptureTarget(
+        pid: 4242,
+        windowTitle: "目标窗口",
+        windowBounds: CGRect(x: 100, y: 100, width: 800, height: 600),
+        appName: "Demo",
+        bundleId: "com.example.Demo"
+    )
+    let sampleRoot = AXNode(role: "AXWindow", title: "目标窗口", children: [AXNode(role: "AXStaticText", value: "窗口正文")])
+    let sampleSnapshot = AXWindowSnapshot(title: "目标窗口", bounds: sampleTarget.windowBounds, root: sampleRoot)
+
+    let notGrantedBackend = OffscreenAXBackend()
+    notGrantedBackend.trusted = false
+    let noGrantRes = AXWindowTextCollector.collect(target: sampleTarget, backend: notGrantedBackend)
+    check(
+        "3.1.0 AX 无辅助功能权限：直接 ax_not_granted，不读取 AX 树",
+        noGrantRes.status == .notGranted && noGrantRes.text.isEmpty && notGrantedBackend.fetchCount == 0,
+        noGrantRes.status.rawValue
+    )
+
+    let timeoutBackend = OffscreenAXBackend()
+    timeoutBackend.result = .timeout
+    let timeoutRes = AXWindowTextCollector.collect(target: sampleTarget, backend: timeoutBackend)
+    check(
+        "3.1.0 AX 超时：返回 ax_timeout 降级（纯截图继续发）",
+        timeoutRes.status == .timeout && timeoutRes.text.isEmpty,
+        timeoutRes.status.rawValue
+    )
+
+    let unavailableBackend = OffscreenAXBackend()
+    unavailableBackend.result = .unavailable
+    let unavailableRes = AXWindowTextCollector.collect(target: sampleTarget, backend: unavailableBackend)
+    check(
+        "3.1.0 AX 不匹配/失败：返回 ax_unavailable",
+        unavailableRes.status == .unavailable && unavailableRes.text.isEmpty,
+        unavailableRes.status.rawValue
+    )
+
+    let emptyBackend = OffscreenAXBackend()
+    emptyBackend.result = .success(
+        windows: [AXWindowSnapshot(title: "目标窗口", bounds: sampleTarget.windowBounds, root: AXNode(role: "AXUnknown"))],
+        focused: nil
+    )
+    let emptyRes = AXWindowTextCollector.collect(target: sampleTarget, backend: emptyBackend)
+    check(
+        "3.1.0 AX 空树：返回 ax_empty",
+        emptyRes.status == .empty && emptyRes.text.isEmpty,
+        emptyRes.status.rawValue
+    )
+
+    let noWindowRes = AXWindowTextCollector.collect(target: nil, backend: notGrantedBackend)
+    check(
+        "3.1.0 AX 无窗口目标（screenFallback）：返回 ax_no_window",
+        noWindowRes.status == .noWindow && noWindowRes.text.isEmpty,
+        noWindowRes.status.rawValue
+    )
+
+    let cancelledToken = ReadCancellationToken()
+    cancelledToken.cancel()
+    let cancelledBackend = OffscreenAXBackend()
+    cancelledBackend.result = .success(windows: [sampleSnapshot], focused: nil)
+    let cancelledRes = AXWindowTextCollector.collect(target: sampleTarget, backend: cancelledBackend, cancellation: cancelledToken)
+    check(
+        "3.1.0 AX 遵守 ReadCancellationToken：已取消直接 ax_timeout 且不读取 AX",
+        cancelledRes.status == .timeout && cancelledBackend.fetchCount == 0,
+        cancelledRes.status.rawValue
+    )
+
+    let multiWindowBackend = OffscreenAXBackend()
+    multiWindowBackend.result = .success(
+        windows: [
+            AXWindowSnapshot(title: "Back", bounds: CGRect(x: 0, y: 0, width: 1000, height: 700), root: AXNode(role: "AXWindow", title: "Back", children: [AXNode(role: "AXStaticText", value: "后台窗口")])),
+            sampleSnapshot,
+        ],
+        focused: nil
+    )
+    let okRes = AXWindowTextCollector.collect(target: sampleTarget, backend: multiWindowBackend)
+    check(
+        "3.1.0 AX 采集成功：多窗口按标题选中并输出缩进文本树",
+        okRes.status == .ok
+            && okRes.text.contains("AXWindow \"目标窗口\"")
+            && okRes.text.contains("  AXStaticText value=\"窗口正文\"")
+            && !okRes.text.contains("后台窗口"),
+        okRes.text
+    )
+
+    let boundsOnlyBackend = OffscreenAXBackend()
+    boundsOnlyBackend.result = .success(
+        windows: [
+            AXWindowSnapshot(
+                title: "AX 自己的标题",
+                bounds: CGRect(x: sampleTarget.windowBounds.minX + 8, y: sampleTarget.windowBounds.minY - 6, width: sampleTarget.windowBounds.width, height: sampleTarget.windowBounds.height),
+                root: AXNode(role: "AXWindow", title: "AX 自己的标题", children: [AXNode(role: "AXStaticText", value: "bounds 命中")])
+            ),
+        ],
+        focused: nil
+    )
+    let boundsOnlyRes = AXWindowTextCollector.collect(target: sampleTarget, backend: boundsOnlyBackend)
+    check(
+        "3.1.0 AX 采集成功：标题不同但 bounds 在容差内也命中",
+        boundsOnlyRes.status == .ok && boundsOnlyRes.text.contains("bounds 命中"),
+        boundsOnlyRes.status.rawValue
+    )
+
+    let focusedBackend = OffscreenAXBackend()
+    focusedBackend.result = .success(windows: [], focused: AXWindowSnapshot(title: " 目标窗口 ", bounds: .zero, root: sampleRoot))
+    let focusedRes = AXWindowTextCollector.collect(target: sampleTarget, backend: focusedBackend)
+    let focusedMismatchBackend = OffscreenAXBackend()
+    focusedMismatchBackend.result = .success(windows: [], focused: AXWindowSnapshot(title: "别的窗口", bounds: .zero, root: sampleRoot))
+    let focusedMismatchRes = AXWindowTextCollector.collect(target: sampleTarget, backend: focusedMismatchBackend)
+    check(
+        "3.1.0 AX 窗口列表匹配不到时：focusedWindow 标题匹配可用，不匹配返回 ax_unavailable",
+        focusedRes.status == .ok && focusedRes.text.contains("窗口正文")
+            && focusedMismatchRes.status == .unavailable,
+        "focused=\(focusedRes.status.rawValue) mismatch=\(focusedMismatchRes.status.rawValue)"
+    )
+
+    // .prohibited 离屏护栏：真实 AX 后端绝不发起 AX / screencapture
+    let prohibitedStart = Date()
+    let prohibitedAX = AXWindowTextCollector.collect(target: sampleTarget)
+    let prohibitedElapsed = Date().timeIntervalSince(prohibitedStart)
+    check(
+        "3.1.0 .prohibited 离屏护栏：默认真实 AX 后端直接 ax_unavailable，不触碰真实 AX",
+        prohibitedAX.status == .unavailable && prohibitedAX.text.isEmpty && prohibitedElapsed < 0.5,
+        "status=\(prohibitedAX.status.rawValue) elapsed=\(String(format: "%.3f", prohibitedElapsed))"
+    )
+
+    // 6.5.5 AppShotResult 字段 / sidecar JSON / screenFallback
+    let resultWindow = AppShotCapturer.makeWindowResult(
+        url: v22TmpDir.appendingPathComponent("ax-window.png"),
+        target: WindowCaptureTarget(windowID: 7, title: "目标窗口", ownerName: "Demo", bounds: sampleTarget.windowBounds),
+        identity: AppShotAppIdentity(appName: "Demo", bundleId: "com.example.Demo"),
+        ax: okRes
+    )
+    let resultFallback = AppShotCapturer.makeFallbackResult(
+        url: v22TmpDir.appendingPathComponent("ax-fallback.png"),
+        identity: AppShotAppIdentity(appName: "Demo", bundleId: "com.example.Demo")
+    )
+    let legacyResult = AppShotResult(url: URL(fileURLWithPath: "/tmp/legacy.png"), kind: .window(title: "Legacy"), windowTitle: "Legacy")
+    check(
+        "3.1.0 AppShotResult 带 appName/bundleId/windowTitle/axStatus/axText；旧三参初始化兼容",
+        resultWindow.appName == "Demo"
+            && resultWindow.bundleId == "com.example.Demo"
+            && resultWindow.windowTitle == "目标窗口"
+            && resultWindow.axStatus == .ok
+            && resultWindow.axText.contains("窗口正文")
+            && resultWindow.appshotContext.bundleId == "com.example.Demo"
+            && legacyResult.appName == "" && legacyResult.bundleId == "" && legacyResult.axStatus == .unavailable
+    )
+    check(
+        "3.1.0 screenFallback 带 frontmost app bundleId/appName、空窗口标题与 ax_no_window",
+        resultFallback.kind == .screenFallback
+            && resultFallback.appName == "Demo"
+            && resultFallback.bundleId == "com.example.Demo"
+            && resultFallback.windowTitle == ""
+            && resultFallback.axStatus == .noWindow
+            && resultFallback.axText == ""
+    )
+    let sidecarDirectory = v22TmpDir.appendingPathComponent("ax-sidecar")
+    let sidecarURL = resultWindow.appshotContext.writeTemporarySidecar(directory: sidecarDirectory)
+    let sidecarJSON = sidecarURL.flatMap { try? Data(contentsOf: $0) }.flatMap {
+        (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any]
+    }
+    check(
+        "3.1.0 AppShotContext sidecar JSON 含 appName/bundleId/windowTitle/axStatus/axText",
+        sidecarJSON?["appName"] as? String == "Demo"
+            && sidecarJSON?["bundleId"] as? String == "com.example.Demo"
+            && sidecarJSON?["windowTitle"] as? String == "目标窗口"
+            && sidecarJSON?["axStatus"] as? String == "ok"
+            && (sidecarJSON?["axText"] as? String)?.contains("窗口正文") == true
+    )
+
+    // 6.5.6 ComposePanel 上下文透传、badge 提示、sidecar 发送与清理、移除/框选清空
+    let pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    let ctxPngURL = v22TmpDir.appendingPathComponent("ax-panel.png")
+    if let data = Data(base64Encoded: pngBase64) { try? data.write(to: ctxPngURL) }
+    let ctxBots = [BotInfo(name: "主", directory: v22TmpDir.appendingPathComponent("axb1"))]
+    let axAppshot = AppShotContext(
+        appName: "Google Chrome",
+        bundleId: "com.google.Chrome",
+        windowTitle: "财报页面",
+        axStatus: .ok,
+        axText: "AXWindow \"财报页面\"\n  AXStaticText value=\"营收 42%\""
+    )
+    var capturedAXReq: SendRequest?
+    var capturedSidecarJSON: [String: Any]?
+    var sidecarPathForCheck = ""
+    let panelAX = ComposePanelController(context: ComposeContext(
+        sourceAppName: "Google Chrome",
+        sourceAppIcon: nil,
+        text: "",
+        screenshot: ctxPngURL,
+        screenshotKind: .window(title: "财报页面"),
+        windowTitle: "财报页面",
+        bots: ctxBots,
+        initialBot: "主",
+        notice: nil,
+        restoreApp: nil,
+        appshot: axAppshot
+    )) { req, completion in
+        capturedAXReq = req
+        sidecarPathForCheck = req.appshotContextPath
+        if let data = FileManager.default.contents(atPath: req.appshotContextPath),
+           let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            capturedSidecarJSON = obj
+        }
+        completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
+    }
+    panelAX.prepareOffscreenForTesting()
+    check(
+        "3.1.0 ComposePanel AX 有文本：截图 badge 追加「含窗口文字」",
+        panelAX.testScreenshotBadgeText == "窗口截图 · 财报页面 · 含窗口文字",
+        panelAX.testScreenshotBadgeText
+    )
+    panelAX.testSendButton.performClick(nil)
+    let axArgv = capturedAXReq.map { Bridge.arguments(for: $0) } ?? []
+    check(
+        "3.1.0 ComposePanel 发送：sidecar 含窗口上下文，argv 传 --appshot-context，发送完成后清理临时文件",
+        capturedSidecarJSON?["appName"] as? String == "Google Chrome"
+            && capturedSidecarJSON?["bundleId"] as? String == "com.google.Chrome"
+            && capturedSidecarJSON?["windowTitle"] as? String == "财报页面"
+            && capturedSidecarJSON?["axStatus"] as? String == "ok"
+            && (capturedSidecarJSON?["axText"] as? String)?.contains("营收 42%") == true
+            && !sidecarPathForCheck.isEmpty
+            && axArgv.contains("--appshot-context")
+            && axArgv.contains(sidecarPathForCheck)
+            && !FileManager.default.fileExists(atPath: sidecarPathForCheck),
+        "argv=\(axArgv)"
+    )
+
+    var degradedReq: SendRequest?
+    let degradedPanel = ComposePanelController(context: ComposeContext(
+        sourceAppName: "Google Chrome",
+        sourceAppIcon: nil,
+        text: "",
+        screenshot: ctxPngURL,
+        screenshotKind: .window(title: "财报页面"),
+        windowTitle: "财报页面",
+        bots: ctxBots,
+        initialBot: "主",
+        notice: nil,
+        restoreApp: nil,
+        appshot: AppShotContext(
+            appName: "Google Chrome",
+            bundleId: "com.google.Chrome",
+            windowTitle: "财报页面",
+            axStatus: .notGranted,
+            axText: ""
+        )
+    )) { req, completion in
+        degradedReq = req
+        completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
+    }
+    degradedPanel.prepareOffscreenForTesting()
+    check(
+        "3.1.0 ComposePanel AX 降级：badge 显示短标且不显示「含窗口文字」",
+        degradedPanel.testScreenshotBadgeText.contains("无窗口文字")
+            && degradedPanel.testScreenshotBadgeText.contains("未授权")
+            && !degradedPanel.testScreenshotBadgeText.contains("含窗口文字"),
+        degradedPanel.testScreenshotBadgeText
+    )
+    degradedPanel.testSendButton.performClick(nil)
+    let degradedArgv = degradedReq.map { Bridge.arguments(for: $0) } ?? []
+    check(
+        "3.1.0 ComposePanel AX 降级仍发送纯截图并带 ax_not_granted sidecar",
+        degradedReq?.images == [ctxPngURL.path]
+            && degradedArgv.contains("--appshot-context")
+            && degradedArgv.contains("--image")
+    )
+
+    // 框选替换（regionSelection）即使传入 appshot 也必须清掉，不得冒充选区上下文
+    var regionReq: SendRequest?
+    let regionPanel = ComposePanelController(context: ComposeContext(
+        sourceAppName: "Google Chrome",
+        sourceAppIcon: nil,
+        text: "选区文字",
+        screenshot: ctxPngURL,
+        screenshotKind: .regionSelection,
+        windowTitle: "财报页面",
+        bots: ctxBots,
+        initialBot: "主",
+        notice: nil,
+        restoreApp: nil,
+        appshot: axAppshot
+    )) { req, completion in
+        regionReq = req
+        completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
+    }
+    regionPanel.prepareOffscreenForTesting()
+    regionPanel.testSendButton.performClick(nil)
+    check(
+        "3.1.0 ComposePanel regionSelection 不带原窗口 AX 上下文（badge 与请求均清空）",
+        !regionPanel.testScreenshotBadgeText.contains("含窗口文字")
+            && regionReq?.appshotContextPath == ""
+            && !(regionReq.map { Bridge.arguments(for: $0) } ?? []).contains("--appshot-context"),
+        "badge=\(regionPanel.testScreenshotBadgeText) path=\(regionReq?.appshotContextPath ?? "nil")"
+    )
+
+    // 移除截图后既无 AX 上下文也不再显示「含窗口文字」；框选草稿保留原 appshot 供 Esc 取消恢复
+    var removedReq: SendRequest?
+    var draftWithAX: ComposeDraftSnapshot?
+    let removePanel = ComposePanelController(context: ComposeContext(
+        sourceAppName: "Google Chrome",
+        sourceAppIcon: nil,
+        text: "",
+        screenshot: ctxPngURL,
+        screenshotKind: .window(title: "财报页面"),
+        windowTitle: "财报页面",
+        bots: ctxBots,
+        initialBot: "主",
+        notice: nil,
+        restoreApp: nil,
+        appshot: axAppshot
+    )) { req, completion in
+        removedReq = req
+        completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
+    }
+    removePanel.onRequestRegionCapture = { draft in draftWithAX = draft }
+    removePanel.prepareOffscreenForTesting()
+    removePanel.testRegionCaptureButton.performClick(nil)
+    check(
+        "3.1.0 ComposePanel 点击框选：草稿快照保留原 AppShot 上下文供 Esc 取消恢复",
+        draftWithAX?.oldAppshot == axAppshot && draftWithAX?.oldScreenshot == ctxPngURL
+    )
+    removePanel.testRemoveScreenshotButton.performClick(nil)
+    removePanel.testInstructionTextView.string = "只发指令"
+    removePanel.testSendButton.performClick(nil)
+    check(
+        "3.1.0 ComposePanel 移除截图：清掉 AX 上下文，badge 为未附截图，发送不带 --appshot-context",
+        removePanel.testScreenshotBadgeText == "未附截图"
+            && removedReq?.images.isEmpty == true
+            && removedReq?.appshotContextPath == ""
+            && !(removedReq.map { Bridge.arguments(for: $0) } ?? []).contains("--appshot-context")
+    )
+
+    // screenFallback：badge 不加 AX 短标，但发送仍带 noWindow 上下文（App 名/bundleId）
+    let fallbackPanel = ComposePanelController(context: ComposeContext(
+        sourceAppName: "Finder",
+        sourceAppIcon: nil,
+        text: "",
+        screenshot: ctxPngURL,
+        screenshotKind: .screenFallback,
+        windowTitle: "",
+        bots: ctxBots,
+        initialBot: "主",
+        notice: nil,
+        restoreApp: nil,
+        appshot: AppShotContext(appName: "Finder", bundleId: "com.apple.finder", windowTitle: "", axStatus: .noWindow, axText: "")
+    ))
+    fallbackPanel.prepareOffscreenForTesting()
+    check(
+        "3.1.0 ComposePanel screenFallback：badge 保持全屏回退提示，不误标含窗口文字",
+        fallbackPanel.testScreenshotBadgeText == "窗口截图 · Finder（全屏回退）",
+        fallbackPanel.testScreenshotBadgeText
+    )
 }
 
 print("")

@@ -19,6 +19,44 @@ test("core：正文与桥的正文格式完全一致（防止两套拼装漂移�
     { text: "a".repeat(core.MAX_SELECTION - 1) + "😀" + "b".repeat(20) },
     // 截图内联（含空格路径）
     { sourceApp: "Safari", images: ["/tmp/appshot-1.png"], instruction: "看图" },
+    // 3.1.0 AppShot AX 文本树
+    {
+      sourceApp: "Google Chrome",
+      images: ["/tmp/appshot-1.png"],
+      appshot: {
+        appName: "Google Chrome",
+        bundleId: "com.google.Chrome",
+        windowTitle: "Q3 财报",
+        axStatus: "ok",
+        axText: 'AXWindow "Q3 财报"\n  AXHeading "摘要"',
+      },
+      instruction: "看财报",
+    },
+    // 3.1.0 AppShot AX 降级状态
+    {
+      sourceApp: "Safari",
+      images: ["/tmp/shot.png"],
+      appshot: {
+        appName: "Safari",
+        bundleId: "com.apple.Safari",
+        windowTitle: "",
+        axStatus: "ax_not_granted",
+        axText: "",
+      },
+    },
+    // 3.1.0 AppShot AX 超长截断（代理对边界）
+    {
+      sourceApp: "Safari",
+      images: ["/tmp/shot.png"],
+      appshot: {
+        appName: "Safari",
+        bundleId: "com.apple.Safari",
+        windowTitle: "T",
+        axStatus: "ok",
+        axText: "a".repeat(core.MAX_AX_TEXT - 1) + "😀" + "b".repeat(20),
+      },
+      instruction: "看",
+    },
     {
       title: "问答",
       sourceApp: "Safari",
