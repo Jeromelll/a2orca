@@ -447,14 +447,17 @@ enum SelfCheck {
                 && ComposePanelController.resolvedNewChat(isCommandModifier: true, defaultNewChat: true) == false
                 && ComposePanelController.resolvedNewChat(isCommandModifier: false, defaultNewChat: false) == false
                 && ComposePanelController.resolvedNewChat(isCommandModifier: true, defaultNewChat: false) == true
-                && ComposePanelController.shortcutHintText(defaultNewChat: false).contains("Enter 复用入口")
+                && ComposePanelController.shortcutHintText(defaultNewChat: false).contains("Enter 入口")
+                && ComposePanelController.shortcutHintText(defaultNewChat: false).contains("⌘Enter 新建")
         )
         check(
             "3.2.0 面板自动路由提示与指令占位符文案（不再展示固定目标 Bot / 「发给」）",
             ComposePanelController.routingHintText.contains("自动交给对应 Bot")
                 && ComposePanelController.routingHintText.contains("@主 / @新会话 / @Bot名")
                 && ComposePanelController.instructionPlaceholder == "要它做什么…"
-                && ComposePanelController.shortcutHintText(defaultNewChat: true).contains("Enter 新建会话")
+                && ComposePanelController.shortcutHintText(defaultNewChat: true).contains("Enter 新建")
+                && ComposePanelController.shortcutHintText(defaultNewChat: true).contains("⌘Enter 入口")
+                && ComposePanelController.autoRouteBot == "主"
         )
         check(
             "HistoryStore 来源与摘要提取纯逻辑",

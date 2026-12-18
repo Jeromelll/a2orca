@@ -495,7 +495,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         appshot: AppShotContext? = nil,
         initialInstruction: String = "",
         keepScreenshotHeaderWhenEmpty: Bool = false,
-        preferredBot: String? = nil,
         notice: String?,
         restoreApp: NSRunningApplication?,
         near point: CGPoint = NSEvent.mouseLocation,
@@ -527,7 +526,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         // 放在 bots.isEmpty 检查之后，确保无 Bot 时不会白白隐藏控制台。
         dashboard?.hideForTransientOverlay()
 
-        let initial = preferredBot ?? Settings.initialBot(bots: bots, configured: BotCatalog.configuredTargetBot())
+        // 3.2.0 起面板不再展示 Bot 下拉：固定以「主」发送进入 bridge 自动路由入口，
+        // 不让隐藏的 config.targetBot 把自动路由变成手动定向；显式 @Bot 覆盖仍由 bridge 解析。
+        let initial = ComposePanelController.autoRouteBot
         let name = sourceAppName(sourceApp)
         let context = ComposeContext(
             sourceAppName: name,
@@ -557,7 +558,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         controller.show(near: point)
     }
 
-    /// 从派活面板点击「框选」：收起面板进入框选遮罩，完成后替换截图并保留已有指令草稿、选中文字与目标 Bot；
+    /// 从派活面板点击「框选」：收起面板进入框选遮罩，完成后替换截图并保留已有指令草稿与选中文字；
     /// 若在遮罩中按 Esc 取消，则带着原截图与原草稿无缝回到面板，绝不丢草稿。
     private func switchPanelToRegionCapture(
         controller: ComposePanelController,
@@ -594,7 +595,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
                     appshot: draft.oldAppshot,
                     initialInstruction: draft.instruction,
                     keepScreenshotHeaderWhenEmpty: draft.keepScreenshotHeaderWhenEmpty,
-                    preferredBot: draft.selectedBot,
                     notice: nil,
                     restoreApp: restoreApp,
                     near: NSEvent.mouseLocation,
@@ -619,7 +619,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
                             windowTitle: "",
                             appshot: nil,
                             initialInstruction: draft.instruction,
-                            preferredBot: draft.selectedBot,
                             notice: nil,
                             restoreApp: restoreApp,
                             near: NSEvent.mouseLocation,
@@ -635,7 +634,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
                             appshot: draft.oldAppshot,
                             initialInstruction: draft.instruction,
                             keepScreenshotHeaderWhenEmpty: draft.keepScreenshotHeaderWhenEmpty,
-                            preferredBot: draft.selectedBot,
                             notice: draft.oldScreenshot == nil ? "框选截图失败，可以重试「框选」或直接输入指令。" : "框选截图失败，已保留原截图。",
                             restoreApp: restoreApp,
                             near: NSEvent.mouseLocation,

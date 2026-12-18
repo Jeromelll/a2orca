@@ -13,6 +13,9 @@ struct ComposeContext {
     /// 保留「未附截图」与「框选」按钮行（缩略图与「×」保持隐藏）。
     var keepScreenshotHeaderWhenEmpty: Bool = false
     var bots: [BotInfo]
+    /// 历史兼容字段（旧版 Bot 下拉的初值）。3.2.0 起面板不再展示 Bot 下拉，
+    /// 派活面板固定以 `ComposePanelController.autoRouteBot`（主）进入自动路由入口，
+    /// 目标 Bot 只由正文/指令里的 `@Bot` 覆盖决定，避免隐藏 config.targetBot 劫持路由。
     var initialBot: String
     var notice: String?
     /// 面板关掉后要把焦点还给的外部 App。
@@ -39,6 +42,10 @@ final class PlaceholderTextView: NSTextView {
         didSet { needsDisplay = true }
     }
 
+    override var string: String {
+        didSet { needsDisplay = true }
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         guard string.isEmpty, !hasMarkedText(), !placeholderText.isEmpty else { return }
@@ -55,6 +62,18 @@ final class PlaceholderTextView: NSTextView {
 
     override func didChangeText() {
         super.didChangeText()
+        needsDisplay = true
+    }
+
+    /// IME 组字/取消组字不一定经过 didChangeText；这里显式整视图失效，
+    /// 避免旧的占位符碎片残留或组字取消后占位符不恢复。
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        needsDisplay = true
+    }
+
+    override func unmarkText() {
+        super.unmarkText()
         needsDisplay = true
     }
 }
@@ -203,6 +222,9 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
     /// 指令输入框占位文案；Bot 路由由桥自动完成，面板不再展示固定目标 Bot。
     static let instructionPlaceholder = "要它做什么…"
     static let routingHintText = "自动交给对应 Bot · 输入 @主 / @新会话 / @Bot名 可指定"
+    /// 自动路由面板发送的默认 bot：router 仅在 origBot == "主" 时走自动路由，
+    /// 其它值会被当成显式手动目标绕过路由；目标 Bot 只由 `@Bot` 文本覆盖决定。
+    static let autoRouteBot = "主"
 
     var isVisible: Bool { panel.isVisible }
     var screenshotURL: URL? { currentScreenshot }
@@ -225,6 +247,38 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
     var testInstructionPlaceholderVisible: Bool { instructionTextView.string.isEmpty && !instructionTextView.hasMarkedText() }
     var testSourceNameText: String { sourceNameLabel.stringValue }
     var testSourceTitleText: String { sourceTitleLabel.stringValue }
+    var testSourceNameFrameWidth: CGFloat {
+        layoutForTesting()
+        return sourceNameLabel.frame.width
+    }
+    var testSourceNameRequiredWidth: CGFloat {
+        ceil((sourceNameLabel.stringValue as NSString).size(withAttributes: [.font: sourceNameLabel.font ?? NSFont.systemFont(ofSize: 13)]).width)
+    }
+    var testSourceTitleFrameWidth: CGFloat {
+        layoutForTesting()
+        return sourceTitleLabel.frame.width
+    }
+    var testSourceTitleRequiredWidth: CGFloat {
+        ceil((sourceTitleLabel.stringValue as NSString).size(withAttributes: [.font: sourceTitleLabel.font ?? NSFont.systemFont(ofSize: 12)]).width)
+    }
+    var testShortcutHintFits: Bool {
+        layoutForTesting()
+        let font = shortcutHintLabel.font ?? NSFont.systemFont(ofSize: 10)
+        let required = ceil((shortcutHintLabel.stringValue as NSString).size(withAttributes: [.font: font]).width)
+        return shortcutHintLabel.frame.width + 0.5 >= required
+    }
+    var testShortcutHintLabelWidth: CGFloat {
+        layoutForTesting()
+        return shortcutHintLabel.frame.width
+    }
+    var testShortcutHintRequiredWidth: CGFloat {
+        ceil((shortcutHintLabel.stringValue as NSString).size(withAttributes: [.font: shortcutHintLabel.font ?? NSFont.systemFont(ofSize: 10)]).width)
+    }
+    var testFooterInfoMaxWidth: CGFloat {
+        layoutForTesting()
+        return ComposePanelController.width - ComposePanelController.horizontalPadding * 2 - 146
+    }
+    var testStatusPreferredMaxLayoutWidth: CGFloat { statusLabel.preferredMaxLayoutWidth }
     var testHasBotPicker: Bool { ComposePanelController.containsPopUpButton(in: panel.contentView) }
     var hasActiveEscapeMonitor: Bool { keyMonitor != nil }
     var testScreenshotSectionVisible: Bool { !screenshotSection.isHidden }
@@ -240,7 +294,10 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
 
     init(context: ComposeContext, sendHandler: SendHandler? = nil) {
         self.context = context
-        self.selectedBot = context.initialBot
+        // 面板已移除 Bot 下拉：固定发送「主」进入 router 自动路由入口。
+        // 不再采用 context.initialBot / config.targetBot，避免隐藏目标把自动路由变成手动定向；
+        // 显式 @Bot 覆盖由 bridge/lib/router.js 在正文解析时处理。
+        self.selectedBot = ComposePanelController.autoRouteBot
         self.currentScreenshot = context.screenshot
         self.currentScreenshotKind = context.screenshotKind
         self.currentWindowTitle = context.windowTitle
@@ -383,7 +440,8 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         sourceNameLabel.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
         sourceNameLabel.textColor = .labelColor
         sourceNameLabel.lineBreakMode = .byTruncatingTail
-        sourceNameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        // 来源 App 名优先保留，超长窗口标题先截断。
+        sourceNameLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
 
         sourceTitleLabel.font = NSFont.systemFont(ofSize: 12, weight: .regular)
         sourceTitleLabel.textColor = .secondaryLabelColor
@@ -545,11 +603,13 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         // 不设 keyEquivalent = "\u{1b}"：Esc 统一走含 IME 组字保护与发送中保护的闭环，
         // 避免按钮在 super.performKeyEquivalent 里绕过 hasMarkedText() 检查直接关面板。
 
-        // 底部：状态（仅错误/提示/发送中时显示）+ 快捷键提示 + 取消 / 发送
+        // 底部：状态（仅错误/提示/发送中时显示）+ 取消 / 发送；快捷键提示独立占一行整宽
+        let footerButtonsReserve: CGFloat = 146
+        let footerInfoMaxWidth = innerWidth - footerButtonsReserve
         statusLabel.font = NSFont.systemFont(ofSize: 11.5)
         statusLabel.lineBreakMode = .byWordWrapping
         statusLabel.maximumNumberOfLines = 3
-        statusLabel.preferredMaxLayoutWidth = innerWidth - 150
+        statusLabel.preferredMaxLayoutWidth = footerInfoMaxWidth
         statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         statusLabel.isHidden = true
 
@@ -557,15 +617,17 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         shortcutHintLabel.font = NSFont.systemFont(ofSize: 10)
         shortcutHintLabel.textColor = NSColor.secondaryLabelColor.withAlphaComponent(0.75)
         shortcutHintLabel.lineBreakMode = .byTruncatingTail
+        shortcutHintLabel.maximumNumberOfLines = 1
+        shortcutHintLabel.preferredMaxLayoutWidth = innerWidth
         shortcutHintLabel.toolTip = Self.shortcutHintText()
         shortcutHintLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let footerInfo = NSStackView(views: [statusLabel, shortcutHintLabel])
+        let footerInfo = NSStackView(views: [statusLabel])
         footerInfo.orientation = .vertical
         footerInfo.alignment = .leading
         footerInfo.spacing = 3
         footerInfo.translatesAutoresizingMaskIntoConstraints = false
-        footerInfo.widthAnchor.constraint(lessThanOrEqualToConstant: innerWidth - 126).isActive = true
+        footerInfo.widthAnchor.constraint(lessThanOrEqualToConstant: footerInfoMaxWidth).isActive = true
 
         let footerSpacer = NSView()
         footerSpacer.setContentHuggingPriority(.init(1), for: .horizontal)
@@ -576,7 +638,16 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         footerRow.alignment = .centerY
         footerRow.translatesAutoresizingMaskIntoConstraints = false
         footerRow.widthAnchor.constraint(equalToConstant: innerWidth).isActive = true
-        stack.addArrangedSubview(footerRow)
+
+        // 快捷键提示独立占一行整宽，460pt 最小宽度下也不会被按钮挤压截断。
+        shortcutHintLabel.widthAnchor.constraint(equalToConstant: innerWidth).isActive = true
+        let footerContainer = NSStackView(views: [footerRow, shortcutHintLabel])
+        footerContainer.orientation = .vertical
+        footerContainer.alignment = .leading
+        footerContainer.spacing = 3
+        footerContainer.translatesAutoresizingMaskIntoConstraints = false
+        footerContainer.widthAnchor.constraint(equalToConstant: innerWidth).isActive = true
+        stack.addArrangedSubview(footerContainer)
 
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: effect.leadingAnchor, constant: ComposePanelController.horizontalPadding),
@@ -741,9 +812,9 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
 
     static func shortcutHintText(defaultNewChat: Bool = Settings.defaultNewChat) -> String {
         if defaultNewChat {
-            return "Enter 新建会话 · ⌘Enter 复用入口 · ⇧Enter 换行 · Esc 取消"
+            return "Enter 新建 · ⌘Enter 入口 · ⇧Enter 换行 · Esc 取消"
         }
-        return "Enter 复用入口 · ⌘Enter 新建会话 · ⇧Enter 换行 · Esc 取消"
+        return "Enter 入口 · ⌘Enter 新建 · ⇧Enter 换行 · Esc 取消"
     }
 
     static func sendButtonToolTip(defaultNewChat: Bool = Settings.defaultNewChat) -> String {
@@ -908,6 +979,11 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         regionCaptureButton.toolTip = currentScreenshot != nil
             ? "改用局部框选截图替换当前整窗截图（保留已输指令与选中文字）"
             : "框选局部区域截图"
+    }
+
+    private func layoutForTesting() {
+        panel.layoutIfNeeded()
+        panel.contentView?.layoutSubtreeIfNeeded()
     }
 
     private func refitPanelSize() {

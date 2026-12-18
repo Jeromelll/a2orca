@@ -180,8 +180,10 @@ enum Settings {
         }
     }
 
-    /// 面板里实际选中的 bot：优先桥的 config.json targetBot → 兼容旧偏好 defaultBot → 列表第一个。
+    /// 控制台「默认目标 Bot」下拉选中的 bot：优先桥的 config.json targetBot → 兼容旧偏好 defaultBot → 列表第一个。
     /// 配置里的 bot 已经被删掉时退到列表里存在的，不要拿一个发不出去的名字。
+    /// 注意：3.2.0 起派活面板固定以 `ComposePanelController.autoRouteBot`（主）进入自动路由，
+    /// 不再读取这个值，避免隐藏目标把自动路由变成手动定向。
     static func initialBot(bots: [BotInfo], configured: String?) -> String {
         let candidates = [configured, defaultBot].compactMap { $0 }
         if let hit = candidates.first(where: { candidate in bots.contains { $0.name == candidate } }) {

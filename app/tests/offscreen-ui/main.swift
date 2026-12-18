@@ -330,8 +330,8 @@ do {
 do {
     let (controller, _) = makeController()
     check(
-        "面板底部快捷键提示包含 Enter 新建会话 与 ⌘Enter 复用入口",
-        controller.testShortcutHintText.contains("Enter 新建会话") && controller.testShortcutHintText.contains("⌘Enter 复用入口"),
+        "面板底部快捷键提示包含 Enter 新建 与 ⌘Enter 入口（缩短文案）",
+        controller.testShortcutHintText.contains("Enter 新建") && controller.testShortcutHintText.contains("⌘Enter 入口"),
         controller.testShortcutHintText
     )
     check(
@@ -1601,8 +1601,8 @@ do {
         completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
     }
     check(
-        "defaultNewChat=false 时面板快捷键提示反转为 Enter 复用入口 · ⌘Enter 新建会话",
-        cEnter.testShortcutHintText.contains("Enter 复用入口") && cEnter.testShortcutHintText.contains("⌘Enter 新建会话"),
+        "defaultNewChat=false 时面板快捷键提示反转为 Enter 入口 · ⌘Enter 新建",
+        cEnter.testShortcutHintText.contains("Enter 入口") && cEnter.testShortcutHintText.contains("⌘Enter 新建"),
         cEnter.testShortcutHintText
     )
     _ = cEnter.textView(cEnter.testInstructionTextView, doCommandBy: #selector(NSResponder.insertNewline(_:)))
@@ -2231,14 +2231,14 @@ do {
             && panelBoth.testContentCaptionText == "选中内容 · 重点强调",
           "badge=\(panelBoth.testScreenshotBadgeText) caption=\(panelBoth.testContentCaptionText)")
 
-    // 点击「框选」按钮：回调保留指令草稿、选中文字与当前 Bot
+    // 点击「框选」按钮：回调保留指令草稿、选中文字与固定主路由 Bot
     panelBoth.testInstructionTextView.string = "保留这份草稿"
     panelBoth.testRegionCaptureButton.performClick(nil)
     check(
-        "ComposePanel 点击「框选」按钮回调保留指令草稿、选中文字、Bot 与原截图信息",
+        "ComposePanel 点击「框选」按钮回调保留指令草稿、选中文字、固定主路由 Bot 与原截图信息",
         capturedDraft?.text == "净利润同比增长 42%"
             && capturedDraft?.instruction == "保留这份草稿"
-            && capturedDraft?.selectedBot == "开发"
+            && capturedDraft?.selectedBot == "主"
             && capturedDraft?.oldScreenshot == pngURL
     )
 
@@ -3398,12 +3398,14 @@ do {
             && controller.testScreenshotPreviewVisible
             && controller.testContentSectionVisible
             && controller.testContentCaptionText == "选中内容 · 重点强调")
-    check("3.2.0 底部快捷键提示保留 Enter / ⌘Enter / ⇧Enter / Esc",
-          controller.testShortcutHintText.contains("Enter 新建会话")
-            && controller.testShortcutHintText.contains("⌘Enter 复用入口")
+    check("3.2.0 底部快捷键提示保留 Enter / ⌘Enter / ⇧Enter / Esc（缩短文案且整行完整可见）",
+          controller.testShortcutHintText.contains("Enter 新建")
+            && controller.testShortcutHintText.contains("⌘Enter 入口")
             && controller.testShortcutHintText.contains("⇧Enter 换行")
-            && controller.testShortcutHintText.contains("Esc 取消"),
-          controller.testShortcutHintText)
+            && controller.testShortcutHintText.contains("Esc 取消")
+            && controller.testShortcutHintFits
+            && controller.testShortcutHintLabelWidth + 0.5 >= controller.testShortcutHintRequiredWidth,
+          "text=\(controller.testShortcutHintText) labelW=\(controller.testShortcutHintLabelWidth) requiredW=\(controller.testShortcutHintRequiredWidth)")
 
     let tv = controller.testInstructionTextView
     tv.string = "总结一下"
@@ -3414,11 +3416,11 @@ do {
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
     }
     check("3.2.0 正常发送仍是即发即关：accepted 后立刻回调 delegate 并关闭面板",
-          closer.sendCount == 1 && closer.closeCount == 1 && closer.lastBot == "开发"
+          closer.sendCount == 1 && closer.closeCount == 1 && closer.lastBot == "主"
             && !controller.testPanel.isVisible,
-          "send=\(closer.sendCount) close=\(closer.closeCount) visible=\(controller.testPanel.isVisible)")
-    check("3.2.0 发送请求保持兼容：内部 bot 仍取 context.initialBot（开发）",
-          captured?.bot == "开发" && captured?.instruction == "总结一下" && captured?.images == [redesignPng.path],
+          "send=\(closer.sendCount) close=\(closer.closeCount) visible=\(controller.testPanel.isVisible) lastBot=\(String(describing: closer.lastBot))")
+    check("3.2.0 自动路由面板发送 bot == 主：不被隐藏 context.initialBot（开发）劫持",
+          captured?.bot == "主" && captured?.instruction == "总结一下" && captured?.images == [redesignPng.path],
           "req=\(String(describing: captured))")
 
     // 无图无字手动打开：不显示空上下文卡片，尝试发送时仍命中原有无内容守卫
@@ -3448,6 +3450,82 @@ do {
             && emptyController.testStatusVisible
             && emptyController.testStatusText.contains("没有可发的内容"),
           "sent=\(emptySendCount) status=\(emptyController.testStatusText)")
+}
+
+
+// 3.2.0 复审修复：占位符 IME/字符串赋值重绘、隐藏目标不劫持路由、来源名与快捷键布局
+do {
+    var captured: SendRequest?
+    let (controller, _) = makeController(text: "占位符测试") { req, completion in
+        captured = req
+        completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
+    }
+    let placeholderView = controller.testInstructionTextView as! PlaceholderTextView
+    placeholderView.string = ""
+    placeholderView.needsDisplay = false
+    placeholderView.setMarkedText(
+        "zhong",
+        selectedRange: NSRange(location: 5, length: 0),
+        replacementRange: NSRange(location: NSNotFound, length: 0)
+    )
+    check("占位符重绘：IME setMarkedText 触发整视图重绘且组字中隐藏占位符",
+          placeholderView.needsDisplay && placeholderView.hasMarkedText() && !controller.testInstructionPlaceholderVisible,
+          "needs=\(placeholderView.needsDisplay) marked=\(placeholderView.hasMarkedText())")
+
+    placeholderView.needsDisplay = false
+    placeholderView.unmarkText()
+    check("占位符重绘：IME unmarkText 触发整视图重绘并退出组字态",
+          placeholderView.needsDisplay && !placeholderView.hasMarkedText(),
+          "needs=\(placeholderView.needsDisplay) marked=\(placeholderView.hasMarkedText())")
+
+    placeholderView.needsDisplay = false
+    placeholderView.string = ""
+    check("占位符重绘：直接赋空 string 触发重绘并恢复占位符可见",
+          placeholderView.needsDisplay && placeholderView.string.isEmpty && controller.testInstructionPlaceholderVisible,
+          "needs=\(placeholderView.needsDisplay) visible=\(controller.testInstructionPlaceholderVisible)")
+
+    placeholderView.needsDisplay = false
+    placeholderView.string = "abc"
+    check("占位符重绘：直接赋非空 string 触发重绘并隐藏占位符",
+          placeholderView.needsDisplay && !placeholderView.string.isEmpty && !controller.testInstructionPlaceholderVisible,
+          "needs=\(placeholderView.needsDisplay) visible=\(controller.testInstructionPlaceholderVisible)")
+
+    placeholderView.string = "@开发 总结一下"
+    controller.testSendButton.performClick(nil)
+    check("自动路由面板保留显式 @Bot 覆盖文本，同时请求 bot 仍为 主",
+          captured?.bot == "主" && captured?.instruction == "@开发 总结一下",
+          "req=\(String(describing: captured))")
+}
+
+do {
+    let bots = [
+        BotInfo(name: "主", directory: URL(fileURLWithPath: "/tmp/layout-main")),
+        BotInfo(name: "投研｜周会", directory: URL(fileURLWithPath: "/tmp/layout-weekly")),
+    ]
+    let longTitle = String(repeating: "超长窗口标题片段", count: 12)
+    let layoutController = ComposePanelController(context: ComposeContext(
+        sourceAppName: "Google Chrome",
+        sourceAppIcon: nil,
+        text: "",
+        screenshot: nil,
+        windowTitle: longTitle,
+        bots: bots,
+        initialBot: "投研｜周会",
+        notice: nil,
+        restoreApp: nil
+    ))
+    layoutController.prepareOffscreenForTesting()
+    check("布局：来源 App 名优先保留，超长窗口标题先截断",
+          layoutController.testSourceNameFrameWidth + 0.5 >= layoutController.testSourceNameRequiredWidth
+            && layoutController.testSourceTitleFrameWidth < layoutController.testSourceTitleRequiredWidth,
+          "nameW=\(layoutController.testSourceNameFrameWidth)/\(layoutController.testSourceNameRequiredWidth) titleW=\(layoutController.testSourceTitleFrameWidth)/\(layoutController.testSourceTitleRequiredWidth)")
+    check("布局：460pt 宽度下快捷键提示整行完整可见（不截断）",
+          layoutController.testShortcutHintFits
+            && layoutController.testShortcutHintLabelWidth + 0.5 >= layoutController.testShortcutHintRequiredWidth,
+          "labelW=\(layoutController.testShortcutHintLabelWidth) requiredW=\(layoutController.testShortcutHintRequiredWidth) text=\(layoutController.testShortcutHintText)")
+    check("布局：footerInfo 最大宽度与 statusLabel.preferredMaxLayoutWidth 对齐",
+          abs(layoutController.testFooterInfoMaxWidth - layoutController.testStatusPreferredMaxLayoutWidth) < 0.5,
+          "footer=\(layoutController.testFooterInfoMaxWidth) status=\(layoutController.testStatusPreferredMaxLayoutWidth)")
 }
 
 cleanupV22Tmp()
