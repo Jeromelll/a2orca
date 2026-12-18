@@ -6,7 +6,6 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
-const { EventEmitter } = require("node:events");
 
 const { writeStubOrca, writeOsascriptStub, writeFakeBot } = require("./helpers/stub-orca");
 const { composeBody } = require("../bridge/lib/compose");
@@ -1562,8 +1561,9 @@ test("router：recurring_candidate 与未归属话题 ≥3 次跨 ≥2 天触发
   store = require("../bridge/lib/topics").loadTopics({ env: ctx2.env });
   assert.equal(store.proposals.length, 1, "冷却期内不得重复记录提议");
 
-  // spawnProposal 参数：非 detached node 调 bridge/a2orca send --bot Eggbot --new-chat --from app:a2orca --instruction ...，env 强制 A2ORCA_ROUTING=off。
+  // spawnProposal：detached 拉起 proposal-runner 并 unref，父进程立即返回；payload 带 proposal+instruction。
   let captured = null;
+  let unrefCalled = false;
   const ok = router.spawnProposal(
     {
       topicLabel: "新专题Beta",
@@ -1576,21 +1576,26 @@ test("router：recurring_candidate 与未归属话题 ≥3 次跨 ≥2 天触发
       env: { ...ctx2.env, A2ORCA_PROPOSAL_SPAWN: "1" },
       spawnFn: (cmd, args, opts) => {
         captured = { cmd, args, opts };
-        return { on() {}, unref() {} };
+        return {
+          on() {},
+          unref() {
+            unrefCalled = true;
+          },
+        };
       },
     }
   );
   assert.equal(ok, true);
   assert.ok(captured);
-  assert.equal(captured.opts.detached, false);
+  assert.equal(captured.cmd, process.execPath);
+  assert.equal(captured.opts.detached, true);
+  assert.equal(captured.opts.stdio, "ignore");
   assert.equal(captured.opts.env.A2ORCA_ROUTING, "off");
-  const sendIdx = captured.args.indexOf("send");
-  assert.ok(sendIdx >= 0);
-  const argVal = (flag) => captured.args[captured.args.indexOf(flag) + 1];
-  assert.equal(argVal("--bot"), "Eggbot");
-  assert.equal(argVal("--from"), "app:a2orca");
-  assert.equal(captured.args.includes("--new-chat"), true);
-  const instruction = argVal("--instruction");
+  assert.equal(unrefCalled, true, "父进程必须 unref runner 不阻塞退出");
+  assert.ok(captured.args[0].endsWith(path.join("lib", "proposal-runner.js")));
+  const payload = JSON.parse(Buffer.from(captured.args[1], "base64").toString("utf8"));
+  assert.equal(payload.proposal.topicLabel, "新专题Beta");
+  const instruction = payload.instruction;
   assert.ok(instruction.includes("新专题Beta"));
   assert.ok(instruction.includes("beta"));
   assert.ok(instruction.includes("3"));
@@ -2561,7 +2566,7 @@ test("router：提议 spawn 失败回滚本次 cooldown，下次可重试", () =
   assert.ok(r.route.routeMeta.proposal, "失败后下次应可重新提议");
 });
 
-test("router：提议 spawn 异步 error / 非 0 退出回滚冷却，exit 0 才保留", () => {
+test("router：提议 spawn 同步抛错/返回 null 立即回滚；A2ORCA_PROPOSAL_SPAWN=0 不 spawn 也不回滚", () => {
   const now = Date.parse("2026-12-18T04:00:00Z");
   const pred = basePrediction({
     bot: "投研｜研究执行",
@@ -2570,77 +2575,73 @@ test("router：提议 spawn 异步 error / 非 0 退出回滚冷却，exit 0 才
     new_bot_signal: "recurring_candidate",
     proposed_bot_name: null,
   });
-  const makeChild = () => {
-    const child = new EventEmitter();
-    child.kill = () => {};
-    return child;
-  };
-
-  for (const failure of ["error", "exit1"]) {
-    const ctx = setupBots();
-    let r = routeOnce(ctx, {
-      instruction: "这个事情每周至少盯一次看看有没有新的信息",
-      prediction: pred,
-      now,
-    });
-    assert.ok(r.route.routeMeta.proposal);
-    const child = makeChild();
-    const res = router.commitRouteSuccess({
-      routeMeta: r.route.routeMeta,
-      bot: r.route.bot,
-      chatId: `chat-temu-${failure}`,
-      launched: true,
-      mode: r.route.mode,
-      subject: r.route.subject,
-      title: r.route.title,
-      env: { ...ctx.env, A2ORCA_PROPOSAL_SPAWN: "1" },
-      now,
-      spawnFn: () => child,
-    });
-    assert.equal(res.spawned, true, "同步已 spawn，先返回 true");
-    if (failure === "error") child.emit("error", new Error("Eggbot 不存在"));
-    else child.emit("exit", 1, null);
-    const store = topics.loadTopics({ env: ctx.env });
-    assert.equal(store.proposals.length, 0, `${failure}: 异步失败不应留下提议记录`);
-    const key = topics.topicKey("拼多多TEMU广告变现");
-    assert.equal(store.unassigned[key].lastProposalAt, null, `${failure}: 失败不应吃 30 天冷却`);
-    assert.ok(!store.lastProposalAt);
-    r = routeOnce(ctx, {
-      instruction: "这个事情每周至少盯一次看看有没有新的信息",
-      prediction: pred,
-      now: now + 3600 * 1000,
-    });
-    assert.ok(r.route.routeMeta.proposal, `${failure}: 失败后下次应可重新提议`);
-  }
-
-  // exit 0 成功：保留提议与 30 天冷却。
-  {
+  for (const spawnFn of [
+    () => {
+      throw new Error("spawn boom");
+    },
+    () => null,
+  ]) {
     const ctx = setupBots();
     const r = routeOnce(ctx, {
       instruction: "这个事情每周至少盯一次看看有没有新的信息",
       prediction: pred,
       now,
     });
-    const child = makeChild();
+    assert.ok(r.route.routeMeta.proposal);
     const res = router.commitRouteSuccess({
       routeMeta: r.route.routeMeta,
       bot: r.route.bot,
-      chatId: "chat-temu-ok",
+      chatId: "chat-temu-sync-fail",
       launched: true,
       mode: r.route.mode,
       subject: r.route.subject,
       title: r.route.title,
       env: { ...ctx.env, A2ORCA_PROPOSAL_SPAWN: "1" },
       now,
-      spawnFn: () => child,
+      spawnFn,
     });
-    assert.equal(res.spawned, true);
-    child.emit("exit", 0, null);
+    assert.equal(res.spawned, false);
     const store = topics.loadTopics({ env: ctx.env });
-    assert.equal(store.proposals.length, 1, "exit 0 应保留提议");
-    assert.ok(store.proposals.some((p) => p.topicLabel === "拼多多TEMU广告变现"));
-    assert.ok(store.unassigned[topics.topicKey("拼多多TEMU广告变现")].lastProposalAt);
+    assert.equal(store.proposals.length, 0);
+    const key = topics.topicKey("拼多多TEMU广告变现");
+    assert.equal(store.unassigned[key].lastProposalAt, null);
+    assert.ok(!store.lastProposalAt);
   }
+
+  // A2ORCA_PROPOSAL_SPAWN=0：离线/测试禁 spawn，但保留提议落盘与冷却。
+  const ctx = setupBots();
+  const r = routeOnce(ctx, {
+    instruction: "这个事情每周至少盯一次看看有没有新的信息",
+    prediction: pred,
+    now,
+  });
+  let spawnCalled = false;
+  assert.equal(
+    router.spawnProposal(r.route.routeMeta.proposal, {
+      env: { ...ctx.env, A2ORCA_PROPOSAL_SPAWN: "0" },
+      spawnFn: () => {
+        spawnCalled = true;
+        return { on() {}, unref() {} };
+      },
+    }),
+    false
+  );
+  assert.equal(spawnCalled, false, "A2ORCA_PROPOSAL_SPAWN=0 不得 spawn");
+  const res = router.commitRouteSuccess({
+    routeMeta: r.route.routeMeta,
+    bot: r.route.bot,
+    chatId: "chat-temu-disabled",
+    launched: true,
+    mode: r.route.mode,
+    subject: r.route.subject,
+    title: r.route.title,
+    env: { ...ctx.env, A2ORCA_PROPOSAL_SPAWN: "0" },
+    now,
+  });
+  assert.equal(res.spawned, false);
+  const store = topics.loadTopics({ env: ctx.env });
+  assert.equal(store.proposals.length, 1, "禁用 spawn 时提议仍保留");
+  assert.ok(store.unassigned[topics.topicKey("拼多多TEMU广告变现")].lastProposalAt);
 });
 
 test("router：entry 模式 App 跳过路由、扩展自动路由、@ 覆盖仍生效", () => {

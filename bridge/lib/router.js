@@ -30,7 +30,6 @@ const MAX_LLM_CANDIDATES = 15;
 const REUSE_CONFIDENCE_MIN = 0.72;
 const LOW_CONFIDENCE_MIN = 0.60;
 const TRADE_CONFIDENCE_MIN = 0.88;
-const PROPOSAL_SPAWN_TIMEOUT_MS = 10000;
 
 const MAGPIE_DEFAULT_URL = "http://127.0.0.1:3425/v1/chat/completions";
 const MODEL_CHAIN = [
@@ -753,35 +752,25 @@ function buildProposalText(proposal) {
   return `【建 Bot 提议】未归属话题「${p.topicLabel || ""}」在 14 天内出现 ${p.count || 0} 次（日期：${days}；关键词：${keywords}）。建议新建专职 Bot：${p.proposedBotName || ""}。请 Eggbot 评估并发起 orca bot create --offer 建 Bot 确认卡。`;
 }
 
-function spawnProposal(
-  proposal,
-  {
-    env = process.env,
-    spawnFn = spawn,
-    cliPath = null,
-    timeoutMs = PROPOSAL_SPAWN_TIMEOUT_MS,
-    onFailure = null,
-  } = {}
-) {
+const PROPOSAL_RUNNER_PATH = path.join(__dirname, "proposal-runner.js");
+
+function buildProposalRunnerPayload(proposal, instruction, cliPath = null) {
+  const payload = { proposal, instruction };
+  if (cliPath) payload.cliPath = cliPath;
+  return Buffer.from(JSON.stringify(payload), "utf8").toString("base64");
+}
+
+function spawnProposal(proposal, { env = process.env, spawnFn = spawn, cliPath = null } = {}) {
   if (!proposal || !proposal.topicLabel) return false;
   if (String(env.A2ORCA_PROPOSAL_SPAWN || "") === "0") return false;
-  const cli = cliPath || path.join(__dirname, "..", "a2orca");
   const instruction = proposal.instruction || buildProposalText(proposal);
-  const args = [
-    "send",
-    "--bot",
-    EGG_BOT,
-    "--new-chat",
-    "--from",
-    "app:a2orca",
-    "--instruction",
-    instruction,
-  ];
+  const payload = buildProposalRunnerPayload(proposal, instruction, cliPath);
   let child;
   try {
-    child = spawnFn(process.execPath, [cli, ...args], {
-      // 非 detached：桥接进程退出非 0 时要能在父进程里感知并回滚冷却/提议记录。
-      detached: false,
+    // 只负责 detached 拉起 runner 并 unref：父进程 0ms 返回，不等待子进程。
+    // Eggbot 提案发送与失败回滚由 proposal-runner.js 在独立进程里完成。
+    child = spawnFn(process.execPath, [PROPOSAL_RUNNER_PATH, payload], {
+      detached: true,
       stdio: "ignore",
       env: { ...env, A2ORCA_ROUTING: "off" },
     });
@@ -789,97 +778,9 @@ function spawnProposal(
     return false;
   }
   if (!child) return false;
-
-  let settled = false;
-  let timer = null;
-  const clearTimer = () => {
-    if (timer) {
-      clearTimeout(timer);
-      timer = null;
-    }
-  };
-  const fail = () => {
-    if (settled) return;
-    settled = true;
-    clearTimer();
-    if (typeof onFailure === "function") {
-      try {
-        onFailure();
-      } catch {
-        /* 回滚失败不阻塞已完成的投递 */
-      }
-    }
-  };
-  const succeed = () => {
-    if (settled) return;
-    settled = true;
-    clearTimer();
-  };
-
-  if (child.exitCode === 0) {
-    succeed();
-    return true;
-  }
-  if (child.exitCode != null) {
-    fail();
-    return false;
-  }
-
-  if (typeof child.on === "function") {
-    child.on("error", fail);
-    child.on("exit", (code, signal) => {
-      if (code === 0 && !signal) succeed();
-      else fail();
-    });
-  }
-  if (timeoutMs > 0) {
-    timer = setTimeout(() => {
-      try {
-        if (typeof child.kill === "function") child.kill("SIGKILL");
-      } catch {
-        /* ignore */
-      }
-      fail();
-    }, timeoutMs);
-    if (timer && typeof timer.unref === "function") timer.unref();
-  }
+  if (typeof child.on === "function") child.on("error", () => {});
+  if (typeof child.unref === "function") child.unref();
   return true;
-}
-
-function rollbackProposalSpawn(proposal, { env = process.env, now = Date.now() } = {}) {
-  if (!proposal) return;
-  try {
-    topics.updateTopics(
-      (store) => {
-        const key = topics.topicKey(proposal.topicLabel);
-        const rec = store.unassigned && store.unassigned[key];
-        if (rec && String(rec.lastProposalAt || "") === String(proposal.createdAt || proposal.lastProposalAt || "")) {
-          rec.lastProposalAt = null;
-          rec.proposalCount = Math.max(0, (Number(rec.proposalCount) || 0) - 1);
-        }
-        if (Array.isArray(store.proposals)) {
-          let idx = store.proposals.findIndex(
-            (p) => p && p.topicLabel === proposal.topicLabel && p.createdAt === proposal.createdAt
-          );
-          if (idx < 0) {
-            for (let i = store.proposals.length - 1; i >= 0; i -= 1) {
-              if (store.proposals[i] && store.proposals[i].topicLabel === proposal.topicLabel) {
-                idx = i;
-                break;
-              }
-            }
-          }
-          if (idx >= 0) store.proposals.splice(idx, 1);
-        }
-        if (store.lastProposalAt && store.lastProposalAt === proposal.createdAt) {
-          store.lastProposalAt = null;
-        }
-      },
-      { env, now }
-    );
-  } catch {
-    /* 回滚失败不阻塞已完成的投递 */
-  }
 }
 
 function commitRouteSuccess({
@@ -927,13 +828,11 @@ function commitRouteSuccess({
     const rollback = () => {
       if (rolledBack) return;
       rolledBack = true;
-      rollbackProposalSpawn(proposal, { env, now });
+      topics.rollbackProposalSpawn(proposal, { env, now });
     };
-    // 同步失败与子进程异步 error/非 0 退出都回滚 30 天冷却；只有子进程成功退出才保留冷却。
-    spawned = spawnProposal(
-      proposal,
-      spawnFn ? { env: spawnEnv, spawnFn, onFailure: rollback } : { env, onFailure: rollback }
-    );
+    // 同步 spawn 失败立即回滚 30 天冷却；异步失败由 detached proposal-runner 观察后回滚，
+    // 只有 Eggbot 提案子发送成功退出才保留冷却。
+    spawned = spawnProposal(proposal, spawnFn ? { env: spawnEnv, spawnFn } : { env });
     if (!spawned && !(spawnDisabled && !spawnFn)) rollback();
   }
   return { proposal, spawned };
@@ -1537,8 +1436,10 @@ module.exports = {
   mapCwdToBot,
   normalizeSearchHits,
   buildProposalText,
+  buildProposalRunnerPayload,
   spawnProposal,
   commitRouteSuccess,
+  rollbackProposalSpawn: topics.rollbackProposalSpawn,
   hasPositiveTradeAction,
   detectExplicitBotRequest,
   TRADE_NEGATION_RE,
@@ -1560,7 +1461,6 @@ module.exports = {
   REUSE_CONFIDENCE_MIN,
   LOW_CONFIDENCE_MIN,
   TRADE_CONFIDENCE_MIN,
-  PROPOSAL_SPAWN_TIMEOUT_MS,
   ROUTED_TITLE_MAX,
   MAIN_BOT,
   TRADE_BOT,

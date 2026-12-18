@@ -620,7 +620,52 @@ function applyRouteSuccess(store, { routeMeta = {}, chatId = null, bot = null, l
   return { proposal, store };
 }
 
+// 回滚一次 spawn 失败/未确认的提议：清掉 lastProposalAt、proposalCount 与 proposals 记录。
+// send.js/router.js 与 detached proposal-runner 共用，保证异步失败与同步失败同逻辑。
+function rollbackProposalInStore(store, proposal) {
+  if (!store || !proposal) return;
+  const key = topicKey(proposal.topicLabel);
+  const rec = store.unassigned && store.unassigned[key];
+  if (rec && String(rec.lastProposalAt || "") === String(proposal.createdAt || proposal.lastProposalAt || "")) {
+    rec.lastProposalAt = null;
+    rec.proposalCount = Math.max(0, (Number(rec.proposalCount) || 0) - 1);
+  }
+  if (Array.isArray(store.proposals)) {
+    let idx = store.proposals.findIndex(
+      (p) => p && p.topicLabel === proposal.topicLabel && p.createdAt === proposal.createdAt
+    );
+    if (idx < 0) {
+      for (let i = store.proposals.length - 1; i >= 0; i -= 1) {
+        if (store.proposals[i] && store.proposals[i].topicLabel === proposal.topicLabel) {
+          idx = i;
+          break;
+        }
+      }
+    }
+    if (idx >= 0) store.proposals.splice(idx, 1);
+  }
+  if (store.lastProposalAt && store.lastProposalAt === proposal.createdAt) {
+    store.lastProposalAt = null;
+  }
+}
+
+function rollbackProposalSpawn(proposal, { env = process.env, now = Date.now() } = {}) {
+  if (!proposal) return;
+  try {
+    updateTopics(
+      (store) => {
+        rollbackProposalInStore(store, proposal);
+      },
+      { env, now }
+    );
+  } catch {
+    /* 回滚失败不阻塞已完成的投递 */
+  }
+}
+
 module.exports = {
+  rollbackProposalInStore,
+  rollbackProposalSpawn,
   emptyStore,
   normalizeStore,
   normalizeTopicEntry,

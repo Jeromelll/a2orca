@@ -1,0 +1,105 @@
+"use strict";
+
+// detached 提议 runner：父进程 spawn 后立即 unref 退出，不阻塞主发送；
+// 由本进程同步等待 Eggbot 提案子发送（最长 45s），只在子发送非 0 / error / 超时时
+// 调用共享回滚函数清掉冷却与 proposal 记录；成功则保持冷却不受影响。
+
+const path = require("node:path");
+const { spawnSync } = require("node:child_process");
+const topics = require("./topics");
+
+const EGG_BOT = "Eggbot";
+const PROPOSAL_RUN_TIMEOUT_MS = 45000;
+
+function decodePayload(raw) {
+  const text = String(raw == null ? "" : raw).trim();
+  if (!text) return null;
+  let jsonText = text;
+  if (!text.startsWith("{")) {
+    try {
+      jsonText = Buffer.from(text, "base64").toString("utf8");
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const data = JSON.parse(jsonText);
+    return data && typeof data === "object" && !Array.isArray(data) ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+function runProposal({
+  payload,
+  env = process.env,
+  spawnSyncFn = spawnSync,
+  cliPath = null,
+  timeoutMs = PROPOSAL_RUN_TIMEOUT_MS,
+  now = Date.now(),
+} = {}) {
+  const data = typeof payload === "string" ? decodePayload(payload) : payload;
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    return { ok: false, invalid: true, error: "invalid payload", rolledBack: false };
+  }
+  const proposal = data.proposal && typeof data.proposal === "object" ? data.proposal : null;
+  if (!proposal || !proposal.topicLabel) {
+    return { ok: false, invalid: true, error: "invalid proposal", rolledBack: false };
+  }
+  const instruction = String(data.instruction || proposal.instruction || "");
+  const cli = cliPath || (data.cliPath ? String(data.cliPath) : path.join(__dirname, "..", "a2orca"));
+  const args = [
+    cli,
+    "send",
+    "--bot",
+    EGG_BOT,
+    "--new-chat",
+    "--from",
+    "app:a2orca",
+    "--instruction",
+    instruction,
+  ];
+  let result;
+  try {
+    const run = typeof spawnSyncFn === "function" ? spawnSyncFn : spawnSync;
+    result = run(process.execPath, args, {
+      timeout: timeoutMs,
+      stdio: "ignore",
+      env: { ...env, A2ORCA_ROUTING: "off" },
+    });
+  } catch (e) {
+    result = { status: null, error: e };
+  }
+  const ok = Boolean(result && !result.error && result.status === 0);
+  if (!ok) {
+    topics.rollbackProposalSpawn(proposal, { env, now });
+  }
+  return {
+    ok,
+    invalid: false,
+    status: result && result.status != null ? result.status : null,
+    signal: result && result.signal ? String(result.signal) : null,
+    error: result && result.error ? String(result.error.message || result.error) : ok ? null : "non-zero exit",
+    rolledBack: !ok,
+  };
+}
+
+function main(argv = [], env = process.env, opts = {}) {
+  const raw = Array.isArray(argv) ? argv[0] : "";
+  const result = runProposal({ ...opts, payload: raw, env });
+  if (result.ok) return 0;
+  if (result.invalid) return 2;
+  return 1;
+}
+
+if (require.main === module) {
+  process.exitCode = main(process.argv.slice(2), process.env);
+}
+
+module.exports = {
+  decodePayload,
+  runProposal,
+  main,
+  PROPOSAL_RUN_TIMEOUT_MS,
+  EGG_BOT,
+};
