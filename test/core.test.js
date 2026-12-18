@@ -75,7 +75,7 @@ test("core：正文与桥的正文格式完全一致（防止两套拼装漂移�
       sourceApp: "Safari",
       text: "重点句子",
       images: [
-        "/Users/jerome/Library/Application Support/a2orca/screenshots/sha-appshot 1.png",
+        "/Users/demo/Library/Application Support/a2orca/screenshots/sha-appshot 1.png",
         "/tmp/appshot-2.png",
       ],
       instruction: "讲讲这道题",

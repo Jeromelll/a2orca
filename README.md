@@ -25,7 +25,8 @@ v1 的四个入口共用同一套发送桥（`bridge/a2orca`）：Chrome 划词�
 需要 Node 22+。
 
 ```sh
-cd ~/Projects/a2orca            # 或你的 worktree
+git clone https://github.com/Jeromelll/a2orca.git
+cd a2orca
 mkdir -p ~/.local/bin
 ln -sf "$PWD/bridge/a2orca" ~/.local/bin/a2orca
 
@@ -190,3 +191,7 @@ rm -f ~/Library/Application\ Support/Google/Chrome/NativeMessagingHosts/com.onor
 ```
 
 不动 `~/orca-select`，两者互不影响。
+
+## 许可
+
+MIT，见 [LICENSE](LICENSE)。

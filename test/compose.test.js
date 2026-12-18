@@ -238,7 +238,7 @@ test("正文（2.3.0 AppShot）：只有 images 无选中文字时不输出空�
 
 test("正文：截图路径含空格时用尖括号包住 markdown 目标，仍可解析", () => {
   const shot =
-    "/Users/jerome/Library/Application Support/a2orca/screenshots/sha1-appshot 1.png";
+    "/Users/demo/Library/Application Support/a2orca/screenshots/sha1-appshot 1.png";
   const body = composeBody({
     title: "问答",
     sourceApp: "Safari",

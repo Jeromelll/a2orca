@@ -23,7 +23,8 @@ v1 的四个入口（Chrome 划词、Automator 服务、终端、管道）继续
 需要 Command Line Tools 里的 `swiftc`（`swiftc --version` 有输出就行，不需要完整 Xcode）。
 
 ```sh
-cd ~/Projects/a2orca          # 或你的 worktree
+git clone https://github.com/Jeromelll/a2orca.git
+cd a2orca
 ./app/install.sh
 ```
 

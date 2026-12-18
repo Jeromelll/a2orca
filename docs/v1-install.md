@@ -7,7 +7,8 @@
 ## 1. 命令进 PATH
 
 ```sh
-cd ~/Projects/a2orca            # 或你的 worktree 根
+git clone https://github.com/Jeromelll/a2orca.git
+cd a2orca
 chmod +x bridge/a2orca
 mkdir -p ~/.local/bin
 ln -sf "$PWD/bridge/a2orca" ~/.local/bin/a2orca
