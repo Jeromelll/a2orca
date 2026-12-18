@@ -331,7 +331,10 @@ function cmdRetry(argv, env) {
   let still = 0;
   for (const entry of retryable) {
     const result = resendEntry(entry, { env });
-    if (result.ok) process.stdout.write(`已重发：${entry.subject}\n`);
+    if (result.ok && result.skipped) {
+      const why = result.busy ? "条目正在处理中" : "条目已处理";
+      process.stdout.write(`${why}，跳过：${entry.subject}\n`);
+    } else if (result.ok) process.stdout.write(`已重发：${entry.subject}\n`);
     else {
       still += 1;
       process.stderr.write(`还失败：${entry.subject}：${result.error}\n`);

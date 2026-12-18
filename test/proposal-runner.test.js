@@ -69,6 +69,7 @@ test("proposal-runner：spawnSync 调 bridge/a2orca 发 Eggbot 提案，timeout 
   assert.equal(argValue(captured.args, "--instruction"), "【建 Bot 提议】测试文本");
   assert.equal(captured.opts.timeout, 45000);
   assert.equal(captured.opts.env.A2ORCA_ROUTING, "off");
+  assert.equal(captured.opts.env.A2ORCA_ASYNC, "off", "runner 自己已 detached，子发送同步等真实结果才能失败回滚");
   assert.equal(captured.opts.env.A2ORCA_HOME, env.A2ORCA_HOME, "runner 继承父进程 topics 环境");
 
   const after = topics.loadTopics({ env });

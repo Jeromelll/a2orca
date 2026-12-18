@@ -117,4 +117,4 @@ a2orca target
 | 扩展报 `Access to the specified native messaging host is forbidden` | 扩展 ID 变了 | 恢复 `manifest.json` 的 `key`，重新加载 |
 | 服务菜单里没有条目 | 没注册或没勾 | `workflows/install.sh`，注销重登，系统设置里勾 |
 | 服务运行没反应 | `~/.local/bin/a2orca` 链接丢了 | `ln -sf "$PWD/bridge/a2orca" ~/.local/bin/a2orca` |
-| 发送失败退出码 2 | orca 拒绝或超时 | `a2orca queue` 看错误，修好后 `a2orca retry` |
+| 发送后没到 / 后台失败 | 默认前台立即 accepted，后台路由或投递失败会把 outbox 标 failed 并弹通知（spawn 失败回退同步时才直接返回退出码 2） | `a2orca queue` 看错误，修好后 `a2orca retry`；诊断看 `<A2ORCA_HOME>/logs/send.log` |

@@ -36,8 +36,10 @@ function setup() {
     ORCA_CLI_COMMAND: orca,
     A2ORCA_ARGV_LOG: path.join(root, "argv.log"),
     A2ORCA_NOTIFY_LOG: path.join(root, "notify.log"),
-    // 既有 CLI 回归用旧行为（不跑自动路由）；自动路由另有专门集成用例。
+    // 既有 CLI 回归用旧行为（不跑自动路由），并显式走同步核心路径断言逐次投递/失败语义；
+    // 默认异步前台（立即 accepted + detached worker）由 test/async-send.test.js 覆盖。
     A2ORCA_ROUTING: "off",
+    A2ORCA_ASYNC: "off",
   };
   // 测试进程可能就跑在 Orca 会话里；默认场景显式清掉，两种环境由用例自己设置。
   delete env.ORCA_AGENT_SESSION_ID;

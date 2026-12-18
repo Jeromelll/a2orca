@@ -65,7 +65,8 @@ function runProposal({
     result = run(process.execPath, args, {
       timeout: timeoutMs,
       stdio: "ignore",
-      env: { ...env, A2ORCA_ROUTING: "off" },
+      // proposal-runner 自己已 detached 运行；这里等子发送真正完成，失败才能回滚冷却。
+      env: { ...env, A2ORCA_ROUTING: "off", A2ORCA_ASYNC: "off" },
     });
   } catch (e) {
     result = { status: null, error: e };

@@ -1,7 +1,10 @@
 "use strict";
 
 const crypto = require("node:crypto");
+const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
+const { spawn } = require("node:child_process");
 
 const { loadConfig, updateConfig, acquireDirLock, paths } = require("./config");
 const { resolveChat, withEntry, entryName } = require("./entry");
@@ -20,6 +23,10 @@ const ENTRY_LOCK_WAIT_MS = 150000;
 const ENTRY_LOCK_STALE_MS = 300000;
 const NEW_CHAT_TITLE_MAX = 80;
 const PROMPT_HEADER = "[来自 A2Orca]";
+const SEND_WORKER_SCRIPT = path.join(__dirname, "send-worker.js");
+// outbox 条目 claim 锁的陈旧阈值：必须大于「路由 6s + 投递 32s + 余量」的最长处理时间（32s 总预算），
+// 同时小于 pending 的 3 分钟安全阈值，保证陈旧 pending 被 retry 接管时锁也已可安全回收。
+const CLAIM_LOCK_STALE_MS = 2 * 60 * 1000;
 
 const SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
 function sleepSync(ms) {
@@ -31,6 +38,113 @@ function compactError(error) {
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 400);
+}
+
+// 后台发送日志：只记时间戳、outbox id、路由/投递结果摘要，绝不记正文、prompt、token。
+function appendSendLog(env, fields = {}) {
+  try {
+    const file = path.join(paths(env).logs, "send.log");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const record = { ts: new Date().toISOString(), pid: process.pid, ...fields };
+    fs.appendFileSync(file, `${JSON.stringify(record)}\n`, { mode: 0o600 });
+  } catch {
+    /* 日志失败不影响发送 */
+  }
+}
+
+function buildWorkerEnv(env) {
+  const p = paths(env);
+  const workerEnv = { ...env, A2ORCA_HOME: p.home };
+  const home = workerEnv.HOME || os.homedir();
+  const dirs = String(workerEnv.PATH || "")
+    .split(":")
+    .filter(Boolean);
+  const fallbacks = [
+    "/opt/homebrew/bin",
+    path.join(home, ".local", "bin"),
+    "/usr/local/bin",
+    "/usr/bin",
+    "/bin",
+    "/usr/sbin",
+    "/sbin",
+  ];
+  for (const dir of fallbacks) {
+    if (dir && !dirs.includes(dir)) dirs.push(dir);
+  }
+  workerEnv.PATH = dirs.join(":");
+  return workerEnv;
+}
+
+function resolveWorkerScript(env) {
+  const override = String(env.A2ORCA_SEND_WORKER || "").trim();
+  if (override) return path.resolve(override);
+  return SEND_WORKER_SCRIPT;
+}
+
+function spawnBackgroundWorker({ env, entryId, spawnFn = spawn, workerScript = null }) {
+  const script = workerScript || resolveWorkerScript(env);
+  try {
+    fs.accessSync(script, fs.constants.R_OK);
+  } catch (e) {
+    return { ok: false, error: `后台 worker 不可读：${(e && (e.code || e.message)) || e}` };
+  }
+  const p = paths(env);
+  const logFile = path.join(p.logs, "send.log");
+  let logFd;
+  try {
+    fs.mkdirSync(p.logs, { recursive: true });
+    logFd = fs.openSync(logFile, "a", 0o600);
+  } catch (e) {
+    return { ok: false, error: `后台日志打不开：${(e && (e.code || e.message)) || e}` };
+  }
+  let child;
+  try {
+    child = spawnFn(process.execPath, [script, entryId], {
+      detached: true,
+      stdio: ["ignore", logFd, logFd],
+      env: buildWorkerEnv(env),
+      cwd: p.home,
+    });
+  } catch (e) {
+    try {
+      fs.closeSync(logFd);
+    } catch {
+      /* ignore */
+    }
+    return { ok: false, error: compactError((e && e.message) || e) };
+  }
+  const pid = child && Number.isInteger(child.pid) && child.pid > 0 ? child.pid : null;
+  if (!child || !pid) {
+    try {
+      fs.closeSync(logFd);
+    } catch {
+      /* ignore */
+    }
+    return { ok: false, error: "spawn 未返回有效 pid" };
+  }
+  if (typeof child.on === "function") child.on("error", () => {});
+  if (typeof child.unref === "function") child.unref();
+  try {
+    fs.closeSync(logFd);
+  } catch {
+    /* ignore */
+  }
+  return { ok: true, pid, logFile };
+}
+
+function outboxClaimLockPath(env, id) {
+  return path.join(paths(env).home, "locks", `outbox-${id}.lock`);
+}
+
+function claimOutboxEntry(env, id, { waitMs = 0 } = {}) {
+  try {
+    return acquireDirLock(outboxClaimLockPath(env, id), {
+      waitMs,
+      staleMs: CLAIM_LOCK_STALE_MS,
+    });
+  } catch {
+    return null;
+  }
 }
 
 const DEFAULT_FROM = "app:a2orca";
@@ -770,18 +884,17 @@ function deliver({
   };
 }
 
-/**
- * 先落盘（pending）再发；成功就地改 sent，失败改 failed 并返回 queued=true。
- * opts: { bot, mode, subject, body, from, notify, env, bin, timeoutMs }
- */
-function performSend(opts = {}) {
-  const ctx = deliveryContext(opts);
+// 处理一条已落盘的 pending/claimed outbox 条目：自动路由 → 解析会话 → 投递 → outbox 收口。
+// 前台同步回退与 detached 后台 worker 共用这一条路径，保证语义完全一致。
+function processEntry({ entry, env, notify, opts = {} }) {
+  const ctx = deliveryContext({ ...opts, env, from: entry.from });
   const config = loadConfig({ env: ctx.env });
-  const requestedBot = String(opts.bot || config.targetBot || "主").trim() || "主";
-  const requestedMode = opts.mode === "new" ? "new" : "entry";
-  const requestedSubject = String(opts.subject || "").trim() || "未命名";
-  const requestedBody = String(opts.body == null ? "" : opts.body);
-  const notify = opts.notify !== false;
+  const id = entry.id;
+  const requestedBot = String(entry.bot || config.targetBot || "主").trim() || "主";
+  const requestedMode = entry.chatMode === "new" ? "new" : "entry";
+  const requestedSubject = String(entry.subject || "").trim() || "未命名";
+  const requestedBody = entry.body == null ? "" : String(entry.body);
+  const shouldNotify = notify === undefined ? entry.notify !== false : notify !== false;
 
   let bot = requestedBot;
   let mode = requestedMode;
@@ -791,18 +904,18 @@ function performSend(opts = {}) {
   let routeTitle = null;
   let routeChatId = null;
 
-  // 路由前先按请求原字段落一条 pending outbox：路由（最多 6s）期间崩溃也不丢单。
-  const entry = outbox.createEntry(ctx.paths.outbox, {
-    bot: requestedBot,
-    subject: requestedSubject,
-    body: requestedBody,
-    from: ctx.from,
-    chatMode: requestedMode,
-    chatId: null,
-  });
-
-  // 自动路由层：在总体 32s budget 创建之后、resolveChat/deliver 之前执行；耗时直接计入同一 budget。
-  if (ctx.env.A2ORCA_ROUTING !== "off") {
+  if (ctx.env.A2ORCA_ROUTING === "off") {
+    appendSendLog(ctx.env, {
+      event: "route",
+      outboxId: id,
+      action: "off",
+      skipped: true,
+      reason: "routing_off",
+      bot,
+      mode,
+    });
+  } else {
+    let routeOutcome = { action: "none", skipped: false, reason: "" };
     try {
       const route = router.resolveRoute({
         bot: requestedBot,
@@ -815,6 +928,17 @@ function performSend(opts = {}) {
         bin: ctx.bin,
       });
       if (route) {
+        const meta = route.routeMeta && typeof route.routeMeta === "object" ? route.routeMeta : null;
+        routeOutcome = {
+          action: (meta && meta.action) || route.action || null,
+          skipped: Boolean(route.skipped),
+          reason: (meta && meta.reason) || route.reason || "",
+          predictedBot: (meta && meta.predictedBot) || null,
+          deliveryAction: (meta && meta.deliveryAction) || null,
+          confidence: meta && meta.confidence != null ? meta.confidence : null,
+          degraded: Boolean(meta && meta.degraded),
+          totalMs: meta && meta.totalMs != null ? meta.totalMs : null,
+        };
         // skipped 只表示「不切换路由/复用目标」；显式标记 applyOverrides 时
         // （entry + @主 返回 skipped）仍应用去 token 后的 bot/subject/body/mode。
         const applyFields = !route.skipped || route.applyOverrides === true;
@@ -830,9 +954,15 @@ function performSend(opts = {}) {
           routeChatId = route.chatId || null;
         }
       }
-    } catch {
-      /* 路由失败只影响选路：静默按原通道继续 */
+    } catch (e) {
+      routeOutcome = {
+        action: "error",
+        skipped: false,
+        reason: "route_exception",
+        error: compactError((e && e.message) || e),
+      };
     }
+    appendSendLog(ctx.env, { event: "route", outboxId: id, ...routeOutcome, bot, mode });
   }
 
   // 话题复用（routeChatId）直接走 agent send --id，忽略原 entry 会话；其它情况沿用 resolveChat。
@@ -866,32 +996,262 @@ function performSend(opts = {}) {
   }
   let routedEntry = { ...entry, ...routedFields };
   try {
-    routedEntry = outbox.updateEntry(ctx.paths.outbox, entry.id, routedFields) || routedEntry;
+    routedEntry = outbox.updateEntry(ctx.paths.outbox, id, routedFields) || routedEntry;
   } catch {
     /* 保留已落盘 pending 条目，deliver 仍会继续更新同一条 */
   }
 
   try {
-    return deliver({
-      ctx,
+    let result;
+    try {
+      result = deliver({
+        ctx,
+        bot,
+        mode,
+        subject,
+        body,
+        resolved,
+        notify: shouldNotify,
+        routeMeta,
+        routeTitle,
+        entry: routedEntry,
+      });
+    } catch (e) {
+      const error = compactError((e && e.message) || e) || "没送出去";
+      appendSendLog(ctx.env, {
+        event: "delivery",
+        outboxId: id,
+        ok: false,
+        status: "failed",
+        bot,
+        mode,
+        error,
+      });
+      throw e;
+    }
+    appendSendLog(ctx.env, {
+      event: "delivery",
+      outboxId: id,
+      ok: Boolean(result && result.ok),
+      status: result && result.ok ? "sent" : "failed",
       bot,
       mode,
-      subject,
-      body,
-      resolved,
-      notify,
-      routeMeta,
-      routeTitle,
-      entry: routedEntry,
+      chatId: (result && result.chatId) || null,
+      attempts: (result && result.attempts) || 0,
+      error: result && !result.ok ? compactError(result.error) : null,
     });
+    return result;
   } finally {
     if (release) release();
   }
 }
 
-/** 重发一条 outbox 里的 failed 记录，成功与否都写回同一条。 */
-function resendEntry(entry, opts = {}) {
-  const ctx = deliveryContext(opts);
+// 前台同步路径（A2ORCA_ASYNC=off、直接调用 sync/background:false、或 detached spawn 失败回退）：
+// 自己拿 claim 锁并处理同一 pending 条目，返回实际投递结果。
+function processOwnedEntry({ entry, env, notify, opts = {} }) {
+  const p = paths(env);
+  const release = claimOutboxEntry(env, entry.id, { waitMs: 0 });
+  if (!release) {
+    const latest = outbox.readEntry(p.outbox, entry.id);
+    if (latest && latest.status === "sent") {
+      return {
+        ok: true,
+        queued: false,
+        messageId: latest.messageId || null,
+        chatId: latest.chatId || null,
+        outboxId: entry.id,
+        attempts: Number(latest.attempts || 0),
+      };
+    }
+    const error = "条目正在处理中";
+    appendSendLog(env, { event: "claim_busy", outboxId: entry.id });
+    return { ok: false, queued: true, error, outboxId: entry.id, attempts: 0 };
+  }
+  try {
+    const latest = outbox.readEntry(p.outbox, entry.id) || entry;
+    return processEntry({ entry: latest, env, notify, opts });
+  } catch (e) {
+    const error = compactError((e && e.message) || e) || "没送出去";
+    let cur = null;
+    try {
+      cur = outbox.readEntry(p.outbox, entry.id);
+    } catch {
+      /* ignore */
+    }
+    if (cur && cur.status === "pending") {
+      try {
+        outbox.updateEntry(p.outbox, entry.id, {
+          status: "failed",
+          error,
+          attempts: Number(cur.attempts || 0),
+        });
+      } catch {
+        /* 保留 pending，稍后 retry */
+      }
+      if (notify !== false) {
+        try {
+          notifyFailure(error, { env });
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    appendSendLog(env, { event: "delivery", outboxId: entry.id, ok: false, status: "failed", error });
+    return { ok: false, queued: true, error, outboxId: entry.id, attempts: 0 };
+  } finally {
+    release();
+  }
+}
+
+// 后台 worker 入口：只处理一条 pending 条目；拿不到 claim 锁或条目已是终态就跳过，
+// 确保重复 spawn / 并发 retry 都不会二次投递。
+function runWorkerEntry(entryId, opts = {}) {
+  const env = opts.env || process.env;
+  const p = paths(env);
+  const id = String(entryId == null ? "" : entryId).trim();
+  appendSendLog(env, { event: "worker_start", outboxId: id });
+  if (!id) {
+    appendSendLog(env, { event: "worker_error", outboxId: id, error: "missing outbox id" });
+    return { ok: false, error: "缺少 outbox id", outboxId: id };
+  }
+  let entry = null;
+  try {
+    entry = outbox.readEntry(p.outbox, id);
+  } catch {
+    entry = null;
+  }
+  if (!entry) {
+    appendSendLog(env, { event: "worker_error", outboxId: id, error: "outbox entry not found" });
+    return { ok: false, error: "找不到 outbox 条目", outboxId: id };
+  }
+  if (entry.status !== "pending") {
+    appendSendLog(env, {
+      event: "worker_skip",
+      outboxId: id,
+      reason: `status_${entry.status}`,
+    });
+    return { ok: true, skipped: true, status: entry.status, outboxId: id };
+  }
+  const release = claimOutboxEntry(env, id, { waitMs: 0 });
+  if (!release) {
+    appendSendLog(env, { event: "worker_skip", outboxId: id, reason: "claim_busy" });
+    return { ok: true, skipped: true, busy: true, outboxId: id };
+  }
+  try {
+    let latest = null;
+    try {
+      latest = outbox.readEntry(p.outbox, id);
+    } catch {
+      latest = null;
+    }
+    if (!latest || latest.status !== "pending") {
+      appendSendLog(env, {
+        event: "worker_skip",
+        outboxId: id,
+        reason: latest ? `status_${latest.status}` : "missing",
+      });
+      return { ok: true, skipped: true, outboxId: id };
+    }
+    const notify = latest.notify !== false;
+    const callOpts = {};
+    if (opts.bin) callOpts.bin = opts.bin;
+    return processEntry({ entry: latest, env, notify, opts: callOpts });
+  } catch (e) {
+    const error = compactError((e && e.message) || e) || "后台发送异常";
+    let cur = null;
+    try {
+      cur = outbox.readEntry(p.outbox, id);
+    } catch {
+      cur = null;
+    }
+    if (cur && cur.status === "pending") {
+      try {
+        outbox.updateEntry(p.outbox, id, {
+          status: "failed",
+          error,
+          attempts: Number(cur.attempts || 0),
+        });
+      } catch {
+        /* 条目仍是 pending，等 stale retry 接管 */
+      }
+      if (cur.notify !== false) {
+        try {
+          notifyFailure(error, { env });
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    appendSendLog(env, { event: "worker_error", outboxId: id, error });
+    return { ok: false, error, outboxId: id };
+  } finally {
+    release();
+  }
+}
+
+/**
+ * 前台立即接受：先把请求原样落成 pending outbox，再 detached 拉起后台 worker
+ * 做自动路由 + 投递 + outbox 收口。detached spawn 失败时同步回退并返回实际结果。
+ * opts: { bot, mode, subject, body, from, notify, env, bin, timeoutMs, sync, spawnFn }
+ */
+function performSend(opts = {}) {
+  const env = opts.env || process.env;
+  const p = paths(env);
+  const config = loadConfig({ env });
+  const requestedBot = String(opts.bot || config.targetBot || "主").trim() || "主";
+  const requestedMode = opts.mode === "new" ? "new" : "entry";
+  const requestedSubject = String(opts.subject || "").trim() || "未命名";
+  const requestedBody = opts.body == null ? "" : String(opts.body);
+  const notify = opts.notify !== false;
+  const from = resolveFrom({ from: opts.from, env });
+
+  // 路由/投递前先按请求原字段落一条 pending outbox：前台返回后进程退出也不丢单。
+  const entry = outbox.createEntry(p.outbox, {
+    bot: requestedBot,
+    subject: requestedSubject,
+    body: requestedBody,
+    from,
+    chatMode: requestedMode,
+    chatId: null,
+    ...(notify === false ? { notify: false } : {}),
+  });
+
+  const syncMode =
+    opts.sync === true ||
+    opts.background === false ||
+    String(env.A2ORCA_ASYNC || "").trim().toLowerCase() === "off";
+  if (syncMode) {
+    appendSendLog(env, { event: "sync_mode", outboxId: entry.id });
+    return processOwnedEntry({ entry, env, notify, opts });
+  }
+
+  const spawned = spawnBackgroundWorker({
+    env,
+    entryId: entry.id,
+    spawnFn: opts.spawnFn || spawn,
+    workerScript: opts.workerScript || null,
+  });
+  if (!spawned.ok) {
+    appendSendLog(env, { event: "spawn_failed", outboxId: entry.id, error: spawned.error });
+    appendSendLog(env, { event: "fallback_sync", outboxId: entry.id });
+    return processOwnedEntry({ entry, env, notify, opts });
+  }
+  appendSendLog(env, { event: "spawn", outboxId: entry.id, pid: spawned.pid });
+  return {
+    ok: true,
+    accepted: true,
+    queued: true,
+    background: true,
+    status: "pending",
+    outboxId: entry.id,
+    messageId: null,
+    chatId: null,
+    attempts: 0,
+  };
+}
+
+function processRetryEntry({ entry, env, opts = {} }) {
+  const ctx = deliveryContext({ ...opts, env });
   const config = loadConfig({ env: ctx.env });
   const routeMeta = entry.routeMeta && typeof entry.routeMeta === "object" ? entry.routeMeta : null;
   const bot = entry.bot || (routeMeta && routeMeta.bot) || config.targetBot || "主";
@@ -906,7 +1266,18 @@ function resendEntry(entry, opts = {}) {
           : "entry";
   const routeTitle =
     entry.routeTitle || entry.title || (routeMeta && routeMeta.title) || null;
-  if (!ctx.bin) return { ok: false, error: "找不到 orca 命令", outboxId: entry.id };
+  if (!ctx.bin) {
+    const error = "找不到 orca 命令";
+    outbox.updateEntry(ctx.paths.outbox, entry.id, { status: "failed", error });
+    appendSendLog(ctx.env, {
+      event: "retry_delivery",
+      outboxId: entry.id,
+      ok: false,
+      status: "failed",
+      error,
+    });
+    return { ok: false, error, outboxId: entry.id };
+  }
   const from = resolveFrom({ from: entry.from || DEFAULT_FROM, env: ctx.env });
 
   // entry 模式用配置里最新的 entryChats[bot]；
@@ -954,6 +1325,16 @@ function resendEntry(entry, opts = {}) {
       error,
       attempts: Number(entry.attempts || 0) + run.attempts,
     });
+    appendSendLog(ctx.env, {
+      event: "retry_delivery",
+      outboxId: entry.id,
+      ok: false,
+      status: "failed",
+      bot,
+      mode: intent,
+      attempts: Number(entry.attempts || 0) + run.attempts,
+      error,
+    });
     return { ok: false, error, outboxId: entry.id };
   }
 
@@ -992,12 +1373,91 @@ function resendEntry(entry, opts = {}) {
       /* 话题索引写失败不影响已确认的发送结果 */
     }
   }
+  appendSendLog(ctx.env, {
+    event: "retry_delivery",
+    outboxId: entry.id,
+    ok: true,
+    status: "sent",
+    bot,
+    mode: intent,
+    chatId,
+    attempts: Number(entry.attempts || 0) + run.attempts,
+    error: null,
+  });
   return { ok: true, messageId: run.messageId || null, chatId, outboxId: entry.id };
+}
+
+/** 重发一条 outbox 里的 failed/陈旧 pending 记录，成功与否都写回同一条；claim 锁防并发重复。 */
+function resendEntry(entry, opts = {}) {
+  const env = opts.env || process.env;
+  const p = paths(env);
+  const release = claimOutboxEntry(env, entry.id, { waitMs: 0 });
+  if (!release) {
+    let latest = null;
+    try {
+      latest = outbox.readEntry(p.outbox, entry.id);
+    } catch {
+      latest = null;
+    }
+    if (!latest || !outbox.isRetryable(latest, { now: Date.now() })) {
+      return { ok: true, skipped: true, outboxId: entry.id };
+    }
+    appendSendLog(env, { event: "retry_skip", outboxId: entry.id, reason: "claim_busy" });
+    return { ok: true, skipped: true, busy: true, outboxId: entry.id };
+  }
+  try {
+    let latest = null;
+    try {
+      latest = outbox.readEntry(p.outbox, entry.id);
+    } catch {
+      latest = null;
+    }
+    if (!latest || !outbox.isRetryable(latest, { now: Date.now() })) {
+      return { ok: true, skipped: true, outboxId: entry.id };
+    }
+    // 先把条目置回 pending 作为「已被接管」状态；中途崩溃后按陈旧 pending 语义可再次 retry。
+    const claimed = outbox.updateEntry(p.outbox, entry.id, { status: "pending" });
+    if (!claimed) return { ok: false, error: "找不到 outbox 条目", outboxId: entry.id };
+    appendSendLog(env, { event: "retry_start", outboxId: entry.id });
+    try {
+      return processRetryEntry({ entry: claimed, env, opts });
+    } catch (e) {
+      const error = compactError((e && e.message) || e) || "没送出去";
+      let cur = null;
+      try {
+        cur = outbox.readEntry(p.outbox, entry.id);
+      } catch {
+        cur = null;
+      }
+      if (cur && cur.status === "pending") {
+        try {
+          outbox.updateEntry(p.outbox, entry.id, { status: "failed", error });
+        } catch {
+          /* 保留 pending，稍后再 retry */
+        }
+      }
+      appendSendLog(env, {
+        event: "retry_delivery",
+        outboxId: entry.id,
+        ok: false,
+        status: "failed",
+        error,
+      });
+      return { ok: false, error, outboxId: entry.id };
+    }
+  } finally {
+    release();
+  }
 }
 
 module.exports = {
   performSend,
   resendEntry,
+  runWorkerEntry,
+  spawnBackgroundWorker,
+  processEntry,
+  appendSendLog,
+  CLAIM_LOCK_STALE_MS,
   agentLaunchArgv,
   agentSendArgv,
   buildPrompt,

@@ -19,6 +19,7 @@ function paths(env = process.env) {
     outbox: path.join(home, "outbox"),
     botsCache: path.join(home, "bots.json"),
     screenshots: path.join(home, "screenshots"),
+    logs: path.join(home, "logs"),
     topics: env.A2ORCA_TOPICS_PATH
       ? path.resolve(String(env.A2ORCA_TOPICS_PATH))
       : path.join(home, "topics.json"),
@@ -92,8 +93,21 @@ function acquireDirLock(lockPath, { waitMs = LOCK_WAIT_MS, staleMs = LOCK_STALE_
       if (!e || e.code !== "EEXIST") throw e;
       try {
         // 进程被强杀会留下锁目录；超过陈旧阈值就接管。
+        // 用 rename 原子挪走再删，避免两个接管者把对方刚建好的新锁删掉。
         if (Date.now() - fs.statSync(dir).mtimeMs > staleMs) {
-          fs.rmSync(dir, { recursive: true, force: true });
+          const trash = `${dir}.stale-${process.pid}-${Date.now()}-${Math.random()
+            .toString(36)
+            .slice(2, 8)}`;
+          try {
+            fs.renameSync(dir, trash);
+            try {
+              fs.rmSync(trash, { recursive: true, force: true });
+            } catch {
+              /* 清理失败留给下次 */
+            }
+          } catch {
+            /* 别的进程已挪走或锁刚被释放 */
+          }
           continue;
         }
       } catch {

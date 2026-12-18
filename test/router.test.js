@@ -1851,6 +1851,8 @@ process.stdout.write(JSON.stringify({ choices: [{ message: { content } }] }));
   delete env.ORCA_AGENT_SESSION_ID;
   delete env.ORCA_TERMINAL_HANDLE;
   delete env.A2ORCA_ROUTING;
+  // 既有 CLI 集成回归走同步核心路径；默认异步前台由 test/async-send.test.js 覆盖。
+  env.A2ORCA_ASYNC = "off";
   const outboxDir = path.join(home, "outbox");
   function run(args, extraEnv = {}, input) {
     return spawnSync(CLI, args, {

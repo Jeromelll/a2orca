@@ -200,6 +200,17 @@ function outboxEntries() {
   if (!fs.existsSync(dir)) return [];
   return fs.readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")));
 }
+// 默认发送是前台立即 accepted + 后台 worker 收口；探针需要等后台把 outbox 落到终态。
+function waitFor(fn, ms = 10000) {
+  const buf = new Int32Array(new SharedArrayBuffer(4));
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const value = fn();
+    if (value) return value;
+    if (Date.now() > deadline) return null;
+    Atomics.wait(buf, 0, 0, 20);
+  }
+}
 
 const dry = run("send", "--dry-run", "--text", "verify 选中", "--title", "verify 标题");
 check("dry-run 退出码 0", () => assert.equal(dry.status, 0, dry.stderr));
@@ -254,7 +265,17 @@ check("dry-run Orca 会话里仍用新通道且不带 --from", () => {
 const real = run("send", "--text", "verify 选中", "--title", "verify 标题");
 check("真实 send 退出码 0", () => assert.equal(real.status, 0, real.stderr));
 check("真实 send 成功时静默", () => assert.equal(real.stdout, ""));
-const entries = outboxEntries();
+check("真实 send 返回时已落 pending outbox", () => {
+  const early = outboxEntries();
+  assert.equal(early.length, 1);
+  assert.ok(["pending", "sent"].includes(early[0].status), `意外状态：${early[0].status}`);
+});
+const entriesReady = waitFor(() => {
+  const es = outboxEntries();
+  return es.length === 1 && es[0].status === "sent" ? es : null;
+});
+check("后台 worker 在 10 秒内把 outbox 收口为 sent", () => assert.ok(entriesReady, "后台未在 10 秒内完成"));
+const entries = entriesReady || outboxEntries();
 check("outbox 里一条记录", () => assert.equal(entries.length, 1));
 check("outbox 状态是 sent", () => assert.equal(entries[0] && entries[0].status, "sent"));
 check("outbox 记下固定会话 id", () => assert.equal(entries[0] && entries[0].chatId, "chat-fixed-verify"));
@@ -272,8 +293,14 @@ check("第二次 dry-run 用 agent send 的固定 id", () => {
 
 const real2 = run("send", "--text", "verify 第二条");
 check("第二次真实 send 退出码 0", () => assert.equal(real2.status, 0, real2.stderr));
-const entries2 = outboxEntries();
-check("两次发送都标 sent", () => assert.deepEqual(entries2.map((e) => e.status), ["sent", "sent"]));
+const entries2Ready = waitFor(() => {
+  const es = outboxEntries();
+  return es.length === 2 && es.every((e) => e.status === "sent") ? es : null;
+});
+check("两次发送后台都标 sent", () => {
+  assert.ok(entries2Ready, "第二条后台发送未在 10 秒内完成");
+  assert.deepEqual((entries2Ready || outboxEntries()).map((e) => e.status), ["sent", "sent"]);
+});
 
 const calls = fs.readFileSync(path.join(home, "argv.log"), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
 const legacyCalls = calls.filter((c) => c[0] === "orchestration");
@@ -360,6 +387,20 @@ function readCalls(file) {
     return [];
   }
 }
+const hostOutbox = path.join(hostHome, "outbox");
+function readHostEntries() {
+  return fs.existsSync(hostOutbox)
+    ? fs
+        .readdirSync(hostOutbox)
+        .filter((f) => f.endsWith(".json"))
+        .map((f) => JSON.parse(fs.readFileSync(path.join(hostOutbox, f), "utf8")))
+    : [];
+}
+// native host 立即回复后退出，后台 worker 继续投递；先等 outbox 收口再核对正文与 orca 调用日志。
+const hostEntriesReady = waitFor(() => {
+  const es = readHostEntries();
+  return es.length === 1 && es[0].status === "sent" ? es : null;
+});
 const hostCalls = readCalls(path.join(hostHome, "argv.log"));
 const hostLaunch = hostCalls.find((c) => c[0] === "agent" && c[1] === "launch");
 check("旧扩展请求走新通道 launch", () => {
@@ -379,13 +420,8 @@ check("旧扩展首次投递记住入口并改名 [入口] 主", () => {
   assert.ok(hostRename, "宿主没有改名");
   assert.equal(argValue(hostRename, "--name"), "[入口] 主");
 });
-const hostOutbox = path.join(hostHome, "outbox");
-const hostEntries = fs.existsSync(hostOutbox)
-  ? fs
-      .readdirSync(hostOutbox)
-      .filter((f) => f.endsWith(".json"))
-      .map((f) => JSON.parse(fs.readFileSync(path.join(hostOutbox, f), "utf8")))
-  : [];
+check("旧扩展请求后台 worker 在 10 秒内收口为 sent", () => assert.ok(hostEntriesReady, "host 后台未完成"));
+const hostEntries = hostEntriesReady || readHostEntries();
 check("旧扩展正文原样转发（不套新模板）", () => {
   assert.equal(hostEntries.length, 1);
   assert.equal(hostEntries[0].subject, "[划词] 兼容测试");
