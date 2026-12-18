@@ -79,3 +79,49 @@ test("setTarget：只改 targetBot，不动 entryChats", () => {
   assert.equal(next.entryChats["主"], "keep-me");
   assert.equal(JSON.parse(fs.readFileSync(p.config, "utf8")).targetBot, "投研｜周会");
 });
+
+test("acquireDirLock：带 owner token，release 不会删掉已被接管的新锁", () => {
+  const { acquireDirLock, readDirLockOwner } = require("../bridge/lib/config");
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "a2orca-lock-"));
+  const lockPath = path.join(home, "x.lock");
+  const release1 = acquireDirLock(lockPath, { waitMs: 0, staleMs: 60000 });
+  const owner1 = readDirLockOwner(lockPath);
+  assert.ok(owner1 && owner1.token && owner1.pid === process.pid);
+  // 模拟旧锁被陈旧接管：原锁目录被挪走，新进程建了同路径新锁。
+  const trash = `${lockPath}.trash`;
+  fs.renameSync(lockPath, trash);
+  const release2 = acquireDirLock(lockPath, { waitMs: 0, staleMs: 60000 });
+  const owner2 = readDirLockOwner(lockPath);
+  assert.ok(owner2 && owner2.token !== owner1.token);
+  release1();
+  assert.equal(fs.existsSync(lockPath), true, "旧持有者的 release 不得删除新锁");
+  assert.equal(readDirLockOwner(lockPath).token, owner2.token);
+  release2();
+  assert.equal(fs.existsSync(lockPath), false);
+  fs.rmSync(trash, { recursive: true, force: true });
+});
+
+test("acquireDirLock：陈旧锁 rename 失败时按 waitMs 等待，不忙等绕过阈值", () => {
+  const { acquireDirLock } = require("../bridge/lib/config");
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "a2orca-lockwait-"));
+  const parent = path.join(home, "parent");
+  fs.mkdirSync(parent, { recursive: true });
+  const lockPath = path.join(parent, "x.lock");
+  fs.mkdirSync(lockPath);
+  const old = new Date(Date.now() - 60000);
+  fs.utimesSync(lockPath, old, old);
+  fs.chmodSync(parent, 0o555);
+  const started = Date.now();
+  let threw = false;
+  try {
+    acquireDirLock(lockPath, { waitMs: 120, staleMs: 1000 });
+  } catch (e) {
+    threw = true;
+    assert.match(e.message, /等锁超时/);
+  } finally {
+    fs.chmodSync(parent, 0o755);
+  }
+  const elapsed = Date.now() - started;
+  assert.equal(threw, true);
+  assert.ok(elapsed >= 100, `应等待接近 waitMs，实际 ${elapsed}ms`);
+});

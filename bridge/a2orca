@@ -17,6 +17,7 @@ const { listEntries, retryableEntries, isRetryable, STALE_PENDING_MS } = require
 const {
   performSend,
   resendEntry,
+  sweepStalePending,
   agentLaunchArgv,
   agentSendArgv,
   buildPrompt,
@@ -288,6 +289,11 @@ function cmdTarget(argv, env) {
 }
 
 function cmdQueue(env) {
+  try {
+    sweepStalePending(env);
+  } catch {
+    /* 清扫失败仍展示当前队列 */
+  }
   const entries = listEntries(paths(env).outbox);
   if (!entries.length) {
     process.stdout.write("队列为空\n");
@@ -305,6 +311,11 @@ function cmdQueue(env) {
 
 function cmdRetry(argv, env) {
   const targetId = String((argv && argv[0]) || "").trim();
+  try {
+    sweepStalePending(env);
+  } catch {
+    /* 清扫失败仍尝试重试当前可重试条目 */
+  }
   const now = Date.now();
   const entries = listEntries(paths(env).outbox);
   let retryable;
@@ -329,18 +340,23 @@ function cmdRetry(argv, env) {
     return targetId ? 1 : 0;
   }
   let still = 0;
+  let pendingBusy = 0;
   for (const entry of retryable) {
     const result = resendEntry(entry, { env });
     if (result.ok && result.skipped) {
       const why = result.busy ? "条目正在处理中" : "条目已处理";
       process.stdout.write(`${why}，跳过：${entry.subject}\n`);
+      if (result.busy && result.unprocessed) pendingBusy += 1;
     } else if (result.ok) process.stdout.write(`已重发：${entry.subject}\n`);
     else {
       still += 1;
       process.stderr.write(`还失败：${entry.subject}：${result.error}\n`);
     }
   }
-  return still ? 2 : 0;
+  if (still) return 2;
+  // 陈旧/未处理 pending 被别的进程占着锁时不能谎报成功（0），否则调用方以为已重发。
+  if (pendingBusy) return 1;
+  return 0;
 }
 
 function cmdPing(env) {

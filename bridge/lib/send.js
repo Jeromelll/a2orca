@@ -13,6 +13,13 @@ const { truncate } = require("./compose");
 const outbox = require("./outbox");
 const { findOrca, runOrca, runOrcaJson } = require("./orca");
 const { notifyFailure } = require("./notify");
+const { appendSendLog } = require("./send-log");
+const {
+  CLAIM_LOCK_STALE_MS,
+  outboxClaimLockPath,
+  claimOutboxEntry,
+  sweepStalePending,
+} = require("./send-recovery");
 const router = require("./router");
 
 const RETRY_DELAY_MS = 1500;
@@ -24,10 +31,9 @@ const ENTRY_LOCK_STALE_MS = 300000;
 const NEW_CHAT_TITLE_MAX = 80;
 const PROMPT_HEADER = "[来自 A2Orca]";
 const SEND_WORKER_SCRIPT = path.join(__dirname, "send-worker.js");
-const SEND_LOG_MAX_BYTES = 5 * 1024 * 1024;
-// outbox 条目 claim 锁的陈旧阈值：必须大于「路由 6s + 投递 32s + 余量」的最长处理时间（32s 总预算），
-// 同时小于 pending 的 3 分钟安全阈值，保证陈旧 pending 被 retry 接管时锁也已可安全回收。
-const CLAIM_LOCK_STALE_MS = 2 * 60 * 1000;
+const SEND_WATCHDOG_SCRIPT = path.join(__dirname, "send-watchdog.js");
+const WORKER_WATCHDOG_TIMEOUT_MS = 60 * 1000;
+const RETRY_CLAIM_WAIT_MS = 250;
 
 const SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
 function sleepSync(ms) {
@@ -41,33 +47,54 @@ function compactError(error) {
     .slice(0, 400);
 }
 
-// 简单的按大小轮转：超过 5MB 就把 send.log 挪到 send.log.1 再继续追加。
-function rotateSendLogIfNeeded(file) {
-  try {
-    if (fs.statSync(file).size > SEND_LOG_MAX_BYTES) {
-      fs.renameSync(file, `${file}.1`);
-    }
-  } catch {
-    /* 文件不存在或轮转失败都不阻塞发送 */
+// 路由 reason 可能是 LLM 自由文本或错误详情：日志只记固定安全码，正文/理由原文不进 send.log。
+function safeRouteReason(raw, meta = null) {
+  const text = String(raw == null ? "" : raw).trim();
+  if (!text) return "";
+  if (text === "routing_off" || text === "entry_main_override_skip" || text === "entry_mode_skip") {
+    return text;
   }
+  if (/^LLM_ERR:/i.test(text)) return "llm_error";
+  if (meta && meta.llmOk) return "llm_prediction";
+  return "other";
 }
 
-// 后台发送日志：只记时间戳、outbox id、路由/投递结果摘要，绝不记正文、prompt、token。
-function appendSendLog(env, fields = {}) {
-  try {
-    const file = path.join(paths(env).logs, "send.log");
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    rotateSendLogIfNeeded(file);
-    const record = { ts: new Date().toISOString(), pid: process.pid, ...fields };
-    fs.appendFileSync(file, `${JSON.stringify(record)}\n`, { mode: 0o600 });
-  } catch {
-    /* 日志失败不影响发送 */
+// worker 的 cwd 会切到 A2ORCA_HOME；相对路径的已知 env 必须在父进程 cwd 下先解析成绝对路径。
+function resolveRelativePathEnv(value, { commandLike = false } = {}) {
+  if (value == null) return value;
+  const raw = String(value);
+  if (!raw || path.isAbsolute(raw)) return raw;
+  if (
+    commandLike &&
+    !raw.includes("/") &&
+    !raw.includes(path.sep) &&
+    !fs.existsSync(path.resolve(process.cwd(), raw))
+  ) {
+    return raw;
   }
+  return path.resolve(process.cwd(), raw);
 }
 
 function buildWorkerEnv(env) {
   const p = paths(env);
   const workerEnv = { ...env, A2ORCA_HOME: p.home };
+  for (const key of [
+    "ORCA_CLI_COMMAND",
+    "A2ORCA_TOPICS_PATH",
+    "A2ORCA_SEND_WORKER",
+    "A2ORCA_BIN",
+    "A2ORCA_BOTS_DIR",
+    "A2ORCA_CONFIG_PATH",
+  ]) {
+    if (workerEnv[key] != null && workerEnv[key] !== "") {
+      workerEnv[key] = resolveRelativePathEnv(workerEnv[key]);
+    }
+  }
+  for (const key of ["A2ORCA_CURL", "A2ORCA_PYTHON"]) {
+    if (workerEnv[key] != null && workerEnv[key] !== "") {
+      workerEnv[key] = resolveRelativePathEnv(workerEnv[key], { commandLike: true });
+    }
+  }
   const home = workerEnv.HOME || os.homedir();
   const dirs = String(workerEnv.PATH || "")
     .split(":")
@@ -95,71 +122,60 @@ function resolveWorkerScript(env) {
 }
 
 function spawnBackgroundWorker({ env, entryId, spawnFn = spawn, workerScript = null }) {
-  const script = workerScript || resolveWorkerScript(env);
+  const script = workerScript ? path.resolve(workerScript) : resolveWorkerScript(env);
   try {
     fs.accessSync(script, fs.constants.R_OK);
   } catch (e) {
     return { ok: false, error: `后台 worker 不可读：${(e && (e.code || e.message)) || e}` };
   }
+  try {
+    fs.accessSync(SEND_WATCHDOG_SCRIPT, fs.constants.R_OK);
+  } catch (e) {
+    return { ok: false, error: `后台 watchdog 不可读：${(e && (e.code || e.message)) || e}` };
+  }
   const p = paths(env);
   const logFile = path.join(p.logs, "send.log");
-  let logFd;
   try {
     fs.mkdirSync(p.logs, { recursive: true });
-    rotateSendLogIfNeeded(logFile);
-    logFd = fs.openSync(logFile, "a", 0o600);
+    const fd = fs.openSync(logFile, "a", 0o600);
+    fs.closeSync(fd);
   } catch (e) {
     return { ok: false, error: `后台日志打不开：${(e && (e.code || e.message)) || e}` };
   }
-  let child;
+  // 拉起 worker 前顺手清扫别的陈旧 pending；当前条目是新落的 pending，排除在外。
   try {
-    child = spawnFn(process.execPath, [script, entryId], {
-      detached: true,
-      stdio: ["ignore", logFd, logFd],
-      env: buildWorkerEnv(env),
-      cwd: p.home,
-    });
+    const rawTimeout = Number(env && env.A2ORCA_WATCHDOG_TIMEOUT_MS);
+    const timeoutMs =
+      Number.isFinite(rawTimeout) && rawTimeout > 0
+        ? Math.floor(rawTimeout)
+        : WORKER_WATCHDOG_TIMEOUT_MS;
+    sweepStalePending(env, { excludeId: entryId });
+    let child;
+    try {
+      child = spawnFn(
+        process.execPath,
+        [SEND_WATCHDOG_SCRIPT, entryId, script, String(timeoutMs)],
+        {
+          detached: true,
+          stdio: ["ignore", "ignore", "ignore"],
+          env: buildWorkerEnv(env),
+          cwd: p.home,
+        }
+      );
+    } catch (e) {
+      return { ok: false, error: compactError((e && e.message) || e) };
+    }
+    // Node 的 spawn 在 ENOENT/EACCES/EAGAIN 时不会同步抛错，而是返回 pid===undefined 并在
+    // nextTick 触发 'error'；必须在 !pid 提前返回之前挂上监听，否则同步回退成功后仍会崩溃。
+    if (child && typeof child.on === "function") child.on("error", () => {});
+    const pid = child && Number.isInteger(child.pid) && child.pid > 0 ? child.pid : null;
+    if (!child || !pid) {
+      return { ok: false, error: "spawn 未返回有效 pid" };
+    }
+    if (typeof child.unref === "function") child.unref();
+    return { ok: true, pid, logFile };
   } catch (e) {
-    try {
-      fs.closeSync(logFd);
-    } catch {
-      /* ignore */
-    }
     return { ok: false, error: compactError((e && e.message) || e) };
-  }
-  // Node 的 spawn 在 ENOENT/EACCES/EAGAIN 时不会同步抛错，而是返回 pid===undefined 并在
-  // nextTick 触发 'error'；必须在 !pid 提前返回之前挂上监听，否则同步回退成功后仍会崩溃。
-  if (child && typeof child.on === "function") child.on("error", () => {});
-  const pid = child && Number.isInteger(child.pid) && child.pid > 0 ? child.pid : null;
-  if (!child || !pid) {
-    try {
-      fs.closeSync(logFd);
-    } catch {
-      /* ignore */
-    }
-    return { ok: false, error: "spawn 未返回有效 pid" };
-  }
-  if (typeof child.unref === "function") child.unref();
-  try {
-    fs.closeSync(logFd);
-  } catch {
-    /* ignore */
-  }
-  return { ok: true, pid, logFile };
-}
-
-function outboxClaimLockPath(env, id) {
-  return path.join(paths(env).home, "locks", `outbox-${id}.lock`);
-}
-
-function claimOutboxEntry(env, id, { waitMs = 0 } = {}) {
-  try {
-    return acquireDirLock(outboxClaimLockPath(env, id), {
-      waitMs,
-      staleMs: CLAIM_LOCK_STALE_MS,
-    });
-  } catch {
-    return null;
   }
 }
 
@@ -912,6 +928,32 @@ function processEntry({ entry, env, notify, opts = {} }) {
   const requestedBody = entry.body == null ? "" : String(entry.body);
   const shouldNotify = notify === undefined ? entry.notify !== false : notify !== false;
 
+  // 找不到 orca 时直接失败，不再先花最长 6 秒跑自动路由（OCR/检索/LLM 都不做）。
+  if (!ctx.bin) {
+    const error =
+      "找不到 orca 命令：先在终端确认 `orca status` 能用，或用 ORCA_CLI_COMMAND 指定路径";
+    outbox.updateEntry(ctx.paths.outbox, id, { status: "failed", error, attempts: 0, interrupted: true });
+    if (shouldNotify) {
+      try {
+        notifyFailure(error, { env: ctx.env });
+      } catch {
+        /* ignore */
+      }
+    }
+    appendSendLog(ctx.env, {
+      event: "delivery",
+      outboxId: id,
+      ok: false,
+      status: "failed",
+      bot: requestedBot,
+      mode: requestedMode,
+      attempts: 0,
+      error,
+      errorCode: "orca_missing",
+    });
+    return { ok: false, queued: true, error, outboxId: id, attempts: 0 };
+  }
+
   let bot = requestedBot;
   let mode = requestedMode;
   let subject = requestedSubject;
@@ -948,12 +990,12 @@ function processEntry({ entry, env, notify, opts = {} }) {
         routeOutcome = {
           action: (meta && meta.action) || route.action || null,
           skipped: Boolean(route.skipped),
-          reason: (meta && meta.reason) || route.reason || "",
-          predictedBot: (meta && meta.predictedBot) || null,
+          reason: safeRouteReason((meta && meta.reason) || route.reason || "", meta),
           deliveryAction: (meta && meta.deliveryAction) || null,
           confidence: meta && meta.confidence != null ? meta.confidence : null,
           degraded: Boolean(meta && meta.degraded),
           totalMs: meta && meta.totalMs != null ? meta.totalMs : null,
+          llmOk: meta && typeof meta.llmOk === "boolean" ? meta.llmOk : null,
         };
         // skipped 只表示「不切换路由/复用目标」；显式标记 applyOverrides 时
         // （entry + @主 返回 skipped）仍应用去 token 后的 bot/subject/body/mode。
@@ -976,6 +1018,7 @@ function processEntry({ entry, env, notify, opts = {} }) {
         skipped: false,
         reason: "route_exception",
         error: compactError((e && e.message) || e),
+        errorCode: "route_exception",
       };
     }
     appendSendLog(ctx.env, { event: "route", outboxId: id, ...routeOutcome, bot, mode });
@@ -1100,6 +1143,7 @@ function processOwnedEntry({ entry, env, notify, opts = {} }) {
           status: "failed",
           error,
           attempts: Number(cur.attempts || 0),
+          interrupted: true,
         });
       } catch {
         /* 保留 pending，稍后 retry */
@@ -1129,6 +1173,12 @@ function runWorkerEntry(entryId, opts = {}) {
   if (!id) {
     appendSendLog(env, { event: "worker_error", outboxId: id, error: "missing outbox id" });
     return { ok: false, error: "缺少 outbox id", outboxId: id };
+  }
+  // worker 启动时顺手清扫其它陈旧 pending（例如机器重启遗留）；当前条目排除在外。
+  try {
+    sweepStalePending(env, { excludeId: id });
+  } catch {
+    /* 清扫失败不阻塞当前条目 */
   }
   let entry = null;
   try {
@@ -1186,6 +1236,7 @@ function runWorkerEntry(entryId, opts = {}) {
           status: "failed",
           error,
           attempts: Number(cur.attempts || 0),
+          interrupted: true,
         });
       } catch {
         /* 条目仍是 pending，等 stale retry 接管 */
@@ -1218,6 +1269,13 @@ function performSend(opts = {}) {
   const requestedBody = opts.body == null ? "" : String(opts.body);
   const notify = opts.notify !== false;
   const from = resolveFrom({ from: opts.from, env });
+
+  // 每次新发送都顺手把超过安全阈值的陈旧 pending 标 failed + 通知，保证重启后遗留条目可见可重试。
+  try {
+    sweepStalePending(env);
+  } catch {
+    /* 清扫失败不阻塞当前发送 */
+  }
 
   // 路由/投递前先按请求原字段落一条 pending outbox：前台返回后进程退出也不丢单。
   // notify:false 只用于「同步失败直接返回给调用方」时避免与调用方提示重复；
@@ -1406,7 +1464,8 @@ function processRetryEntry({ entry, env, opts = {} }) {
 function resendEntry(entry, opts = {}) {
   const env = opts.env || process.env;
   const p = paths(env);
-  const release = claimOutboxEntry(env, entry.id, { waitMs: 0 });
+  // 刚标记 failed 的后台 worker 可能还在释放 claim 锁：短暂等锁，避免紧接着的 retry 被误跳过。
+  const release = claimOutboxEntry(env, entry.id, { waitMs: RETRY_CLAIM_WAIT_MS });
   if (!release) {
     let latest = null;
     try {
@@ -1418,7 +1477,13 @@ function resendEntry(entry, opts = {}) {
       return { ok: true, skipped: true, outboxId: entry.id };
     }
     appendSendLog(env, { event: "retry_skip", outboxId: entry.id, reason: "claim_busy" });
-    return { ok: true, skipped: true, busy: true, outboxId: entry.id };
+    return {
+      ok: true,
+      skipped: true,
+      busy: true,
+      unprocessed: latest.status === "pending",
+      outboxId: entry.id,
+    };
   }
   try {
     let latest = null;
@@ -1434,12 +1499,12 @@ function resendEntry(entry, opts = {}) {
     const claimed = outbox.updateEntry(p.outbox, entry.id, { status: "pending" });
     if (!claimed) return { ok: false, error: "找不到 outbox 条目", outboxId: entry.id };
     appendSendLog(env, { event: "retry_start", outboxId: entry.id });
-    // 陈旧 pending 若还没走到路由（无 routeMeta 且 attempts=0，例如 worker 在路由前被杀），
-    // 按新请求走 processEntry 补跑路由与 @ 覆盖；已路由的 failed 条目保持 processRetryEntry，不重路由。
+    // 陈旧/被恢复层标 failed 的 pending 若还没走到路由（无 routeMeta 且 attempts=0，
+    // 例如 worker 在路由前被杀），按新请求走 processEntry 补跑路由与 @ 覆盖；
+    // 已路由的 failed 条目保持 processRetryEntry，不重路由。
+    const wasInterruptedPending = latest.status === "pending" || latest.interrupted === true;
     const needsRoute =
-      latest.status === "pending" &&
-      !latest.routeMeta &&
-      Number(latest.attempts || 0) === 0;
+      wasInterruptedPending && !latest.routeMeta && Number(latest.attempts || 0) === 0;
     try {
       if (needsRoute) return processEntry({ entry: claimed, env, opts });
       return processRetryEntry({ entry: claimed, env, opts });
@@ -1479,6 +1544,7 @@ module.exports = {
   spawnBackgroundWorker,
   processEntry,
   appendSendLog,
+  sweepStalePending,
   CLAIM_LOCK_STALE_MS,
   agentLaunchArgv,
   agentSendArgv,

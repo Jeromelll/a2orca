@@ -161,3 +161,33 @@ test("host：没有 appshot 字段时旧请求正文不含窗口文字块（兼�
   assert.equal(body.includes("窗口文字（AX）"), false);
   assert.equal(body.includes("\nApp："), false);
 });
+
+test("host：后台 accepted 结果归一化保留 accepted/background/status/outboxId（旧扩展仍兼容）", () => {
+  const d = deps({
+    result: {
+      ok: true,
+      accepted: true,
+      queued: true,
+      background: true,
+      status: "pending",
+      outboxId: "o-9",
+      messageId: null,
+    },
+  });
+  const r = handleRequest({ type: "ask", text: "x" }, d);
+  assert.equal(r.ok, true);
+  assert.equal(r.queued, true);
+  assert.equal(r.accepted, true);
+  assert.equal(r.background, true);
+  assert.equal(r.status, "pending");
+  assert.equal(r.outboxId, "o-9");
+  assert.equal(r.messageId, null);
+
+  const sync = handleRequest({ type: "ask", text: "x" }, deps());
+  assert.equal(sync.ok, true);
+  assert.equal(sync.queued, false);
+  assert.equal(sync.accepted, false);
+  assert.equal(sync.background, false);
+  assert.equal(sync.status, "sent");
+  assert.equal(sync.outboxId, null);
+});

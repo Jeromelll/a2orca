@@ -132,7 +132,16 @@ function handleRequest(request, deps) {
     });
 
     if (!result || !result.ok) return result || { ok: false, error: "没送出去" };
-    return { ok: true, queued: false, messageId: result.messageId || null };
+    // 兼容旧扩展（只看 ok/queued/messageId），同时把后台 accepted 的归一化字段原样带回去。
+    return {
+      ok: true,
+      queued: Boolean(result.queued),
+      messageId: result.messageId || null,
+      accepted: Boolean(result.accepted),
+      background: Boolean(result.background),
+      status: result.status || (result.queued ? "pending" : "sent"),
+      outboxId: result.outboxId == null ? null : result.outboxId,
+    };
   }
 
   return { ok: false, error: `未知请求类型：${req.type}` };

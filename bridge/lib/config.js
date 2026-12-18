@@ -1,5 +1,6 @@
 "use strict";
 
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -81,52 +82,102 @@ function sleepSync(ms) {
   Atomics.wait(SLEEP_BUFFER, 0, 0, ms);
 }
 
+const LOCK_OWNER_FILE = "owner";
+
+function readDirLockOwner(lockPath) {
+  try {
+    const raw = fs.readFileSync(path.join(String(lockPath), LOCK_OWNER_FILE), "utf8");
+    const parsed = JSON.parse(raw);
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      typeof parsed.token === "string" &&
+      parsed.token &&
+      Number.isInteger(parsed.pid)
+    ) {
+      return { token: parsed.token, pid: parsed.pid };
+    }
+  } catch {
+    /* 锁不存在或旧格式没有 owner 文件 */
+  }
+  return null;
+}
+
 function acquireDirLock(lockPath, { waitMs = LOCK_WAIT_MS, staleMs = LOCK_STALE_MS } = {}) {
   const dir = String(lockPath);
   fs.mkdirSync(path.dirname(dir), { recursive: true });
   const start = Date.now();
+  const deadline = start + Math.max(0, Number(waitMs) || 0);
   for (;;) {
+    let acquired = false;
     try {
       fs.mkdirSync(dir);
-      break;
+      acquired = true;
     } catch (e) {
       if (!e || e.code !== "EEXIST") throw e;
+    }
+    if (acquired) {
+      const token = `${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString("hex")}`;
       try {
-        // 进程被强杀会留下锁目录；超过陈旧阈值就接管。
-        // 用 rename 原子挪走再删，避免两个接管者把对方刚建好的新锁删掉。
-        if (Date.now() - fs.statSync(dir).mtimeMs > staleMs) {
-          const trash = `${dir}.stale-${process.pid}-${Date.now()}-${Math.random()
-            .toString(36)
-            .slice(2, 8)}`;
-          try {
-            fs.renameSync(dir, trash);
-            try {
-              fs.rmSync(trash, { recursive: true, force: true });
-            } catch {
-              /* 清理失败留给下次 */
-            }
-          } catch {
-            /* 别的进程已挪走或锁刚被释放 */
-          }
-          continue;
+        fs.writeFileSync(
+          path.join(dir, LOCK_OWNER_FILE),
+          JSON.stringify({ token, pid: process.pid }),
+          { mode: 0o600 }
+        );
+      } catch (e) {
+        try {
+          fs.rmSync(dir, { recursive: true, force: true });
+        } catch {
+          /* ignore */
         }
-      } catch {
-        /* 锁刚被释放，重试 */
+        throw e;
       }
-      if (Date.now() - start > waitMs) throw new Error(`等锁超时：${dir}`);
-      sleepSync(15);
+      let released = false;
+      return function release() {
+        if (released) return;
+        released = true;
+        // 只释放自己仍持有的锁；被陈旧接管后原进程的 release 不能删掉新持有者的锁。
+        const owner = readDirLockOwner(dir);
+        if (!owner || owner.token !== token) return;
+        try {
+          fs.rmSync(dir, { recursive: true, force: true });
+        } catch {
+          /* 锁目录已被清理 */
+        }
+      };
     }
-  }
-  let released = false;
-  return function release() {
-    if (released) return;
-    released = true;
+
+    // EEXIST：只有成功挪走陈旧锁（或确认锁刚被释放）才立即重试；
+    // rename/rm 失败不能绕过 waitMs 变成忙等。
+    let retryNow = false;
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
-    } catch {
-      /* 锁目录已被清理 */
+      // 进程被强杀会留下锁目录；超过陈旧阈值就接管。
+      // 用 rename 原子挪走再删，避免两个接管者把对方刚建好的新锁删掉。
+      if (Date.now() - fs.statSync(dir).mtimeMs > staleMs) {
+        const trash = `${dir}.stale-${process.pid}-${Date.now()}-${Math.random()
+          .toString(36)
+          .slice(2, 8)}`;
+        try {
+          fs.renameSync(dir, trash);
+          try {
+            fs.rmSync(trash, { recursive: true, force: true });
+          } catch {
+            /* 清理失败留给下次 */
+          }
+          retryNow = true;
+        } catch (err) {
+          // 别的进程已挪走或锁刚被释放：可以立刻重试一次抢锁。
+          if (err && err.code === "ENOENT") retryNow = true;
+        }
+      }
+    } catch (err) {
+      if (err && err.code === "ENOENT") retryNow = true;
     }
-  };
+    if (retryNow) continue;
+    const now = Date.now();
+    if (now >= deadline) throw new Error(`等锁超时：${dir}`);
+    sleepSync(Math.max(1, Math.min(15, deadline - now)));
+  }
 }
 
 function withDirLock(lockPath, fn, opts) {
@@ -198,6 +249,7 @@ module.exports = {
   setTarget,
   withDirLock,
   acquireDirLock,
+  readDirLockOwner,
   configLockPath,
   fillDefaults,
   writeFileAtomic,

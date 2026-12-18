@@ -91,7 +91,7 @@ Subject: <subject>
 
 旧 outbox 条目（包括 orchestration 时代留下的）`a2orca retry` 时也统一走这套新通道。
 
-默认发送是异步的：`a2orca send` / Chrome native host / App 面板确认发送后，先同步落一条 `pending` outbox 就立即返回 accepted 并收起面板；自动路由（OCR/检索/LLM）、`orca agent launch/send` 与改名/outbox 收口都由 detached 的后台 worker（`bridge/lib/send-worker.js`）完成，不占用前台。worker 通过原子 claim 锁保证同一条目只投递一次；并发 `a2orca retry` 或重复 worker 会跳过已接管/已完成的条目，worker 崩溃留下的陈旧 pending/锁在安全阈值后可由 `a2orca retry` 接管。后台失败会把同一条 outbox 标为 `failed` 并走原有失败通知；`a2orca retry [<id>]` 可重发。`A2ORCA_ASYNC=off` 强制同步执行（detached spawn 失败时也会自动同步回退并返回实际结果）；后台与回退日志在 `<A2ORCA_HOME>/logs/send.log`，只记时间戳、outbox id、路由/投递结果摘要，不记正文与凭据。
+默认发送是异步的：`a2orca send` / Chrome native host / App 面板确认发送后，先同步落一条 `pending` outbox 就立即返回 accepted 并收起面板；自动路由（OCR/检索/LLM）、`orca agent launch/send` 与改名/outbox 收口都由 detached 的看门狗（`bridge/lib/send-watchdog.js`）拉起的后台 worker（`bridge/lib/send-worker.js`）完成，不占用前台。看门狗等待 worker 退出（默认 60s，`A2ORCA_WATCHDOG_TIMEOUT_MS` 可调）：worker 正常退出 0（含重复 spawn / claim_busy skip）不动作；非 0 / 信号终止 / 超时且 outbox 仍是 pending 时，把同一条目标 `failed` + 失败通知 + 脱敏日志；worker 已自己标 failed/通知过的不会二次通知。worker 通过原子 claim 锁保证同一条目只投递一次；并发 `a2orca retry` 或重复 worker 会跳过已接管/已完成的条目。`a2orca send` / `queue` / `retry` 与 worker 启动时都会把超过 3 分钟安全阈值的陈旧 pending 标 `failed` + 通知，随后可由 `a2orca retry` 接管。后台失败会把同一条 outbox 标为 `failed` 并走原有失败通知；`a2orca retry [<id>]` 可重发；陈旧/未处理条目被别的进程占锁时 `retry` 返回非 0 而不谎报成功。`A2ORCA_ASYNC=off` 强制同步执行（detached spawn 失败时也会自动同步回退并返回实际结果）。后台与回退日志在 `<A2ORCA_HOME>/logs/send.log`，每行只按严格字段白名单记录（时间戳、outbox id、event、action、bot、mode、ok、status、chatId、attempts、confidence、degraded、totalMs、pid 等）；LLM 自由 reason 只记安全枚举码，错误只记安全 code 与前缀哈希，不记正文、OCR/选中文字、prompt、token 或 worker 原始 stderr。
 
 ⌘/Ctrl+Enter 是唯一的例外：显式新开会话，不改变入口。
 
@@ -160,7 +160,7 @@ AppShot 的窗口文字通过临时 JSON sidecar 传入（不在 argv 里塞 AX 
 
 `entryChats` 删掉某个 bot 的条目 = 下次重新建入口会话。
 
-`screenshots/` 存 `--image` 复制来的窗口截图，供 Bot 会话里的 markdown 图片回看；不自动清理。`outbox/` 每条一个 JSON：`pending` → `sent` / `failed`。发送前先落盘（临时文件 + rename 原子写），成功静默、`failed` 带错误摘要，`a2orca retry` 就地重发；后台执行时 `pending` 期间由 claim 锁占位，失败落 `failed` 并走失败通知，找不到 `orca` 命令时也会先落一条 `failed`，内容不会凭空消失。`logs/send.log` 记后台发送诊断日志。测试或临时运行可用 `A2ORCA_HOME` 指到别的目录。
+`screenshots/` 存 `--image` 复制来的窗口截图，供 Bot 会话里的 markdown 图片回看；不自动清理。`outbox/` 每条一个 JSON：`pending` → `sent` / `failed`。发送前先落盘（临时文件 + rename 原子写），成功静默、`failed` 带错误摘要，`a2orca retry` 就地重发；后台执行时 `pending` 期间由 claim 锁占位，失败落 `failed` 并走失败通知，找不到 `orca` 命令时也会先落一条 `failed`，内容不会凭空消失。`logs/send.log` 记后台发送诊断日志（字段白名单脱敏，不记正文与原始错误文本），超过 5MB 轮转到 `send.log.1`。测试或临时运行可用 `A2ORCA_HOME` 指到别的目录。
 
 ## 排障
 

@@ -145,3 +145,58 @@ test("resolveFrom：默认/空/旧别名统一归一化为 app:a2orca，显式�
   assert.equal(resolveFrom({ from: "bot:Custom" }), "bot:Custom");
   assert.equal(resolveFrom({ from: "bot:A2ORCA" }), "bot:A2ORCA");
 });
+
+test("appendSendLog：严格字段白名单，自由文本 reason / error / 正文只留安全码与哈希", () => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const path = require("node:path");
+  const { appendSendLog, sanitizeFields } = require("../bridge/lib/send-log");
+  const secret = "SECRET_BODY_LEAK_777";
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "a2orca-sendlog-"));
+  const env = { A2ORCA_HOME: home };
+  appendSendLog(env, {
+    event: "route",
+    outboxId: "20261218T000000000Z-abcdef",
+    reason: `因为用户说 ${secret}`,
+    error: `raw stderr ${secret}`,
+    body: secret,
+    prompt: secret,
+    subject: secret,
+    bot: "主",
+    mode: "entry",
+    action: "new",
+    ok: true,
+    status: "sent",
+    chatId: "chat-1",
+    attempts: 2,
+    confidence: 0.9,
+    degraded: false,
+    totalMs: 12,
+    pid: 123,
+  });
+  const raw = fs.readFileSync(path.join(home, "logs", "send.log"), "utf8");
+  assert.equal(raw.includes(secret), false);
+  assert.equal(raw.includes("因为用户说"), false);
+  const line = JSON.parse(raw.trim());
+  assert.equal(line.event, "route");
+  assert.equal(line.outboxId, "20261218T000000000Z-abcdef");
+  assert.equal(line.reason, "other");
+  assert.equal(line.error, "error");
+  assert.match(line.errorHash, /^[0-9a-f]{16}$/);
+  assert.equal(line.bot, "主");
+  assert.equal(line.mode, "entry");
+  assert.equal(line.action, "new");
+  assert.equal(line.ok, true);
+  assert.equal(line.status, "sent");
+  assert.equal(line.chatId, "chat-1");
+  assert.equal(line.attempts, 2);
+  assert.equal(line.confidence, 0.9);
+  assert.equal(line.degraded, false);
+  assert.equal(line.totalMs, 12);
+  assert.equal(line.pid, 123);
+  assert.equal(Object.prototype.hasOwnProperty.call(line, "body"), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(line, "prompt"), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(line, "subject"), false);
+  const sanitized = sanitizeFields({ safe: "x", reason: "SECRET_BODY_LEAK_777", error: "SECRET_BODY_LEAK_777" });
+  assert.equal(JSON.stringify(sanitized).includes(secret), false);
+});
