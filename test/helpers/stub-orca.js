@@ -118,6 +118,14 @@ if (args[0] === "agent" && args[1] === "launch") {
   out({ ok: true, result: { applied: true } });
 } else if (args[0] === "orchestration" && args[1] === "send") {
   out({ ok: false, error: "legacy orchestration send 不应再被调用" });
+} else if (args[0] === "search") {
+  let payload = { ok: true, result: { hits: [] } };
+  try {
+    if (process.env.A2ORCA_STUB_SEARCH) payload = JSON.parse(process.env.A2ORCA_STUB_SEARCH);
+  } catch (e) {
+    payload = { ok: true, result: { hits: [] } };
+  }
+  out(payload);
 } else if (args[0] === "bot" && args[1] === "list") {
   out({ ok: true, result: { bots: [{ name: "主" }, { name: "Eggbot" }, { name: "投研｜周会" }] } });
 } else if (args[0] === "status") {

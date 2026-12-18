@@ -10,6 +10,7 @@ const { truncate } = require("./compose");
 const outbox = require("./outbox");
 const { findOrca, runOrca, runOrcaJson } = require("./orca");
 const { notifyFailure } = require("./notify");
+const router = require("./router");
 
 const RETRY_DELAY_MS = 1500;
 const AGENT_CALL_TIMEOUT_MS = 30000;
@@ -635,13 +636,21 @@ function lockEntrySession({ ctx, bot, mode }) {
   }
 }
 
-function finalizeDelivery({ ctx, bot, mode, subject, run, resolved }) {
+function finalizeDelivery({ ctx, bot, mode, subject, run, resolved, routeTitle = null }) {
   let chatId = run.chatUsed || run.sessionId || resolved.chat || null;
   if (run.launched && run.sessionId) {
     // 改名/存配置失败不能把已发出去的消息抹成失败：outbox 仍记 sent。
     try {
       if (mode === "entry") {
         rememberEntry({ bin: ctx.bin, bot, sessionId: run.sessionId, env: ctx.env, budget: ctx.budget });
+      } else if (routeTitle) {
+        renameChat({
+          bin: ctx.bin,
+          sessionId: run.sessionId,
+          name: routeTitle,
+          env: ctx.env,
+          budget: ctx.budget,
+        });
       } else {
         renameNewChat({
           bin: ctx.bin,
@@ -660,7 +669,13 @@ function finalizeDelivery({ ctx, bot, mode, subject, run, resolved }) {
   return chatId;
 }
 
-function deliver({ ctx, bot, mode, subject, body, resolved, notify }) {
+function deliver({ ctx, bot, mode, subject, body, resolved, notify, routeMeta = null, routeTitle = null }) {
+  const routeFields = {};
+  if (routeMeta) routeFields.routeMeta = routeMeta;
+  if (routeTitle) {
+    routeFields.routeTitle = routeTitle;
+    routeFields.title = routeTitle;
+  }
   const entry = outbox.createEntry(ctx.paths.outbox, {
     bot,
     subject,
@@ -668,6 +683,7 @@ function deliver({ ctx, bot, mode, subject, body, resolved, notify }) {
     from: ctx.from,
     chatMode: mode,
     chatId: resolved.chat || null,
+    ...routeFields,
   });
 
   if (!ctx.bin) {
@@ -704,7 +720,7 @@ function deliver({ ctx, bot, mode, subject, body, resolved, notify }) {
   }
 
   // chatId 记实际投递用的会话：复用的会话优先，其次才是新 launch 的 sessionId。
-  const chatId = finalizeDelivery({ ctx, bot, mode, subject, run, resolved });
+  const chatId = finalizeDelivery({ ctx, bot, mode, subject, run, resolved, routeTitle });
 
   outbox.updateEntry(ctx.paths.outbox, entry.id, {
     status: "sent",
@@ -712,6 +728,23 @@ function deliver({ ctx, bot, mode, subject, body, resolved, notify }) {
     chatId,
     attempts: run.attempts,
   });
+
+  if (routeMeta) {
+    try {
+      router.commitRouteSuccess({
+        routeMeta,
+        bot,
+        chatId,
+        launched: Boolean(run.launched),
+        mode,
+        subject,
+        title: routeTitle || null,
+        env: ctx.env,
+      });
+    } catch {
+      /* 话题索引写失败不影响已确认的发送结果 */
+    }
+  }
 
   return {
     ok: true,
@@ -730,25 +763,65 @@ function deliver({ ctx, bot, mode, subject, body, resolved, notify }) {
 function performSend(opts = {}) {
   const ctx = deliveryContext(opts);
   const config = loadConfig({ env: ctx.env });
-  const bot = String(opts.bot || config.targetBot || "主").trim() || "主";
-  const mode = opts.mode === "new" ? "new" : "entry";
-  const subject = String(opts.subject || "").trim() || "未命名";
-  const body = String(opts.body == null ? "" : opts.body);
+  const requestedBot = String(opts.bot || config.targetBot || "主").trim() || "主";
+  const requestedMode = opts.mode === "new" ? "new" : "entry";
+  const requestedSubject = String(opts.subject || "").trim() || "未命名";
+  const requestedBody = String(opts.body == null ? "" : opts.body);
   const notify = opts.notify !== false;
 
-  let resolved = resolveChat({ config, bot, mode });
+  let bot = requestedBot;
+  let mode = requestedMode;
+  let subject = requestedSubject;
+  let body = requestedBody;
+  let routeMeta = null;
+  let routeTitle = null;
+  let routeChatId = null;
+
+  // 自动路由层：在总体 32s budget 创建之后、resolveChat/deliver 之前执行；耗时直接计入同一 budget。
+  if (ctx.env.A2ORCA_ROUTING !== "off") {
+    try {
+      const route = router.resolveRoute({
+        bot: requestedBot,
+        mode: requestedMode,
+        subject: requestedSubject,
+        body: requestedBody,
+        from: ctx.from,
+        env: ctx.env,
+        budget: ctx.budget,
+        bin: ctx.bin,
+      });
+      if (route && !route.skipped) {
+        if (route.bot) bot = String(route.bot).trim() || bot;
+        if (route.mode === "new" || route.mode === "entry") mode = route.mode;
+        if (route.subject != null && String(route.subject).trim()) subject = String(route.subject).trim();
+        if (route.body != null) body = String(route.body);
+        routeMeta = route.routeMeta || null;
+        routeTitle = route.title || null;
+        routeChatId = route.chatId || null;
+      }
+    } catch {
+      /* 路由失败只影响选路：静默按原通道继续 */
+    }
+  }
+
+  // 话题复用（routeChatId）直接走 agent send --id，忽略原 entry 会话；其它情况沿用 resolveChat。
+  let resolved = routeChatId
+    ? { chat: routeChatId, mode: "new", reused: true }
+    : resolveChat({ config, bot, mode });
   const release = resolved.chat ? null : lockEntrySession({ ctx, bot, mode });
   if (release) {
     // 等锁期间别的进程可能已把入口会话写进配置：先读最新，再决定建不建。
     try {
-      resolved = resolveChat({ config: loadConfig({ env: ctx.env }), bot, mode });
+      resolved = routeChatId
+        ? { chat: routeChatId, mode: "new", reused: true }
+        : resolveChat({ config: loadConfig({ env: ctx.env }), bot, mode });
     } catch {
       /* 读不到就按当前判断走 */
     }
   }
 
   try {
-    return deliver({ ctx, bot, mode, subject, body, resolved, notify });
+    return deliver({ ctx, bot, mode, subject, body, resolved, notify, routeMeta, routeTitle });
   } finally {
     if (release) release();
   }
@@ -758,14 +831,28 @@ function performSend(opts = {}) {
 function resendEntry(entry, opts = {}) {
   const ctx = deliveryContext(opts);
   const config = loadConfig({ env: ctx.env });
-  const bot = entry.bot || config.targetBot || "主";
-  const intent = entry.chatMode === "new" ? "new" : "entry";
+  const routeMeta = entry.routeMeta && typeof entry.routeMeta === "object" ? entry.routeMeta : null;
+  const bot = entry.bot || (routeMeta && routeMeta.bot) || config.targetBot || "主";
+  const routedAction = routeMeta && ["reuse", "new", "egg_bot", "suggest_bot"].includes(routeMeta.action);
+  const intent =
+    entry.chatMode === "new"
+      ? "new"
+      : entry.chatMode === "entry"
+        ? "entry"
+        : routedAction && routeMeta.deliveryAction !== "fallback_main"
+          ? "new"
+          : "entry";
+  const routeTitle =
+    entry.routeTitle || entry.title || (routeMeta && routeMeta.title) || null;
   if (!ctx.bin) return { ok: false, error: "找不到 orca 命令", outboxId: entry.id };
   const from = resolveFrom({ from: entry.from || DEFAULT_FROM, env: ctx.env });
 
   // entry 模式用配置里最新的 entryChats[bot]；
   // new 模式若 outbox 已有非空 chatId 则优先复用它，避免重发时重复建出多余的空会话。
-  const existingNewChat = intent === "new" ? String(entry.chatId || "").trim() : "";
+  const existingNewChat =
+    intent === "new"
+      ? String(entry.chatId || (routeMeta && routeMeta.reuseChatId) || "").trim()
+      : "";
   let resolved = existingNewChat
     ? { chat: existingNewChat, mode: "new" }
     : resolveChat({ config, bot, mode: intent });
@@ -810,7 +897,15 @@ function resendEntry(entry, opts = {}) {
 
   const deliveryCtx = { ...ctx, from };
   const chatId =
-    finalizeDelivery({ ctx: deliveryCtx, bot, mode: intent, subject: entry.subject, run, resolved }) ||
+    finalizeDelivery({
+      ctx: deliveryCtx,
+      bot,
+      mode: intent,
+      subject: entry.subject,
+      run,
+      resolved,
+      routeTitle,
+    }) ||
     entry.chatId ||
     null;
   outbox.updateEntry(ctx.paths.outbox, entry.id, {
@@ -819,6 +914,22 @@ function resendEntry(entry, opts = {}) {
     chatId,
     attempts: Number(entry.attempts || 0) + run.attempts,
   });
+  if (routeMeta) {
+    try {
+      router.commitRouteSuccess({
+        routeMeta,
+        bot,
+        chatId,
+        launched: Boolean(run.launched),
+        mode: intent,
+        subject: entry.subject,
+        title: routeTitle,
+        env: ctx.env,
+      });
+    } catch {
+      /* 话题索引写失败不影响已确认的发送结果 */
+    }
+  }
   return { ok: true, messageId: run.messageId || null, chatId, outboxId: entry.id };
 }
 

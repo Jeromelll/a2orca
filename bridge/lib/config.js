@@ -19,6 +19,9 @@ function paths(env = process.env) {
     outbox: path.join(home, "outbox"),
     botsCache: path.join(home, "bots.json"),
     screenshots: path.join(home, "screenshots"),
+    topics: env.A2ORCA_TOPICS_PATH
+      ? path.resolve(String(env.A2ORCA_TOPICS_PATH))
+      : path.join(home, "topics.json"),
   };
 }
 

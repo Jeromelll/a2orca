@@ -1,0 +1,1818 @@
+{
+  "samples": [
+    {
+      "idx": 2,
+      "createdAt": "2026-12-14T02:09:32.646Z",
+      "subject": "[入口] 选中内容 145 字",
+      "instruction": "能不能找到方法永不过期的",
+      "selected": "> 1) IMA 问答通道：登录过期。 探针真问一次，微信会话回 cgi code=41，@ 门必失败（chipCount=0，该次结论作废）。修法一步：在 ~/.ima-cdp/chrome-profile 那个 Chrome 里微信扫码重登，下次探针自证。09-27 起到现在一直是过期态。",
+      "source": "Chrome",
+      "sourceApp": "",
+      "url": "https://mail.google.com/mail/u/0/#inbox/FMfcgzQjhSxjctLWgtxZBMGbFBQbHDnB",
+      "image": "",
+      "expected": {
+        "bots": [
+          "投研｜数据哨兵"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "投研｜数据哨兵",
+        "confidence": 0.72,
+        "is_trade_order": false,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "指令针对 IMA 问答通道登录过期（cgi code=41）询问能否做到永不过期，属于数据底座登录过期/连接问题的处理，归投研｜数据哨兵；非交易指令。",
+        "action": "NEW(sim-2:IMA登录过期修复)",
+        "topic_label": "IMA登录过期修复",
+        "reused": false
+      }
+    },
+    {
+      "idx": 5,
+      "createdAt": "2026-12-14T02:12:51.241Z",
+      "subject": "[入口] 选中内容 31 字",
+      "instruction": "这种orca要接管 不然邮件老是搞得我很乱 很多东西先说要修复 又说修好了",
+      "selected": "> Needs human: nflx-track.service",
+      "source": "Chrome",
+      "sourceApp": "",
+      "url": "https://mail.google.com/mail/u/0/#inbox/FMfcgzQjhSxjSnWfHGfGpPVbQbdvkflZ",
+      "image": "",
+      "expected": {
+        "bots": [
+          "投研｜数据哨兵",
+          "自动化哨兵"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "投研｜数据哨兵",
+        "confidence": 0.72,
+        "is_trade_order": false,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "邮件内容是 nflx-track.service 的 Needs human 告警，属于数据底座服务异常/需人介入，归投研｜数据哨兵；与 IMA 登录过期话题不同，新建会话。",
+        "action": "NEW(sim-5:nflx-track服务告警接管)",
+        "topic_label": "nflx-track服务告警接管",
+        "reused": false
+      }
+    },
+    {
+      "idx": 6,
+      "createdAt": "2026-12-14T02:13:14.859Z",
+      "subject": "[入口] 选中内容 144 字",
+      "instruction": "你是傻逼吗 不是转到子账户去了吗",
+      "selected": "> 要你处理的只有一条：合约钱包少了 200 USDT，是「合约→现货」内部划转（00:33:31 确认，tranId 442787056678），但现货那边 USDT 是 0——昨天还有 100，现在连那 100 也不见了，提现／闪兑／支付三条流水都是空的。按规矩标异常，等你确认，我不动。",
+      "source": "Chrome",
+      "sourceApp": "",
+      "url": "https://mail.google.com/mail/u/0/#inbox/FMfcgzQjhSxjSnVsKkwDKhGGvSJrXdWN",
+      "image": "",
+      "expected": {
+        "bots": [
+          "主",
+          "投研｜交易执行",
+          "投研｜数据哨兵"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "主",
+        "confidence": 0.62,
+        "is_trade_order": false,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "TRADE_GATE_BLOCKED(is_trade=False,conf=0.62,neg=False)",
+        "reason": "主人是在纠正/追问一笔合约钱包到现货的内部划转去向（子账户），属于账户资金流水核对，不是下单指令，故 is_trade_order=false；涉及交易账户账本与划转记录，路由到「投研｜交易执行」核对，候选会话均为数据哨兵告警话题，不相关，新建会话。",
+        "action": "NEW(sim-6:合约钱包USDT内部划转异常)",
+        "topic_label": "合约钱包USDT内部划转异常",
+        "reused": false
+      }
+    },
+    {
+      "idx": 7,
+      "createdAt": "2026-12-14T02:15:53.215Z",
+      "subject": "[入口] 选中内容 74 字",
+      "instruction": "这个推文让量化bot记一下 以后会去探索这方面的投资策略",
+      "selected": "> 译：你的预测市场平台说明了你的智商：\n> \n> 你用哪一个？ https://t.co/fAzoC8zsIM https://t.co/94XyWsZWg6",
+      "source": "Chrome",
+      "sourceApp": "",
+      "url": "https://mail.google.com/mail/u/0/#inbox/FMfcgzQjhSxjSnVsHXCLWmHktWDwbSnL",
+      "image": "",
+      "expected": {
+        "bots": [
+          "量化"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "量化",
+        "confidence": 0.95,
+        "is_trade_order": false,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "主人明确点名让量化bot记录该推文，作为未来探索预测市场投资策略的线索；这是记录与研究方向，不是下单指令。",
+        "action": "NEW(sim-7:预测市场投资策略)",
+        "topic_label": "预测市场投资策略",
+        "reused": false
+      }
+    },
+    {
+      "idx": 15,
+      "createdAt": "2026-12-14T15:42:39.445Z",
+      "subject": "这也是个纯背的知识点 加进小册子",
+      "instruction": "这也是个纯背的知识点 加进小册子",
+      "selected": "",
+      "source": "香港證券從業資格考試卷一-章節練習",
+      "sourceApp": "Google Chrome",
+      "url": "",
+      "image": "",
+      "expected": {
+        "bots": [
+          "备考｜HKSI"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "备考｜HKSI",
+        "confidence": 0.95,
+        "is_trade_order": false,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "来源为 HKSI 卷一章节练习，指令是把纯背知识点加进小册子，属备考｜HKSI 的背诵点维护；候选会话无同模块会话，新建。",
+        "action": "NEW(sim-15:HKSI卷一·小册子背诵点)",
+        "topic_label": "HKSI卷一·小册子背诵点",
+        "reused": false
+      }
+    },
+    {
+      "idx": 16,
+      "createdAt": "2026-12-14T17:15:44.205Z",
+      "subject": "这都跑了一天多的会话了 怎么还在跑",
+      "instruction": "这都跑了一天多的会话了 怎么还在跑",
+      "selected": "",
+      "source": "Orca",
+      "sourceApp": "",
+      "url": "",
+      "image": "",
+      "expected": {
+        "bots": [
+          "系统｜会话哨兵"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "系统｜会话哨兵",
+        "confidence": 0.86,
+        "is_trade_order": false,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "主人抱怨某个会话跑了一天多仍在跑，属于活跃会话假死/卡死排查，归系统｜会话哨兵；与现有候选话题均不相关，新建会话。",
+        "action": "NEW(sim-16:会话跑太久排查)",
+        "topic_label": "会话跑太久排查",
+        "reused": false
+      }
+    },
+    {
+      "idx": 19,
+      "createdAt": "2026-12-14T17:38:51.545Z",
+      "subject": "为什么专业投资者续期无期限 这个在监管上是怎么考虑的呢",
+      "instruction": "为什么专业投资者续期无期限 这个在监管上是怎么考虑的呢",
+      "selected": "",
+      "source": "香港證券從業資格考試卷一-章節練習",
+      "sourceApp": "Google Chrome",
+      "url": "",
+      "image": "",
+      "expected": {
+        "bots": [
+          "备考｜HKSI"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "备考｜HKSI",
+        "confidence": 0.9,
+        "is_trade_order": false,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "问题涉及 HKSI 卷一专业投资者资格续期与监管逻辑，属备考知识模块；与现有「小册子背诵点」话题不同，按模块粒度新开「HKSI卷一·专业投资者」会话。",
+        "action": "NEW(sim-19:HKSI卷一·专业投资者)",
+        "topic_label": "HKSI卷一·专业投资者",
+        "reused": false
+      }
+    },
+    {
+      "idx": 23,
+      "createdAt": "2026-12-15T02:12:37.486Z",
+      "subject": "[入口] 选中内容 21 字",
+      "instruction": "这个定时任务同步要往动态数据库放一份",
+      "selected": "> 【Alma定时】决策观点源·日扫 0840",
+      "source": "Chrome",
+      "sourceApp": "",
+      "url": "https://mail.google.com/mail/u/0/#advanced-search/is_unread=true&query=label%3Ahub-push&isrefinement=true/FMfcgzQjhSzrfWvcWMcrGFSlhFHNlmXr",
+      "image": "",
+      "expected": {
+        "bots": [
+          "投研｜数据采集",
+          "自动化哨兵"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "投研｜数据采集",
+        "confidence": 0.72,
+        "is_trade_order": false,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "要求把「决策观点源·日扫」这个定时任务的结果同步进动态数据库，属于数据源接入/落库口径，归投研｜数据采集；非交易指令，候选会话均不相关。",
+        "action": "NEW(sim-23:决策观点源日扫入库)",
+        "topic_label": "决策观点源日扫入库",
+        "reused": false
+      }
+    },
+    {
+      "idx": 34,
+      "createdAt": "2026-12-15T05:19:45.804Z",
+      "subject": "这几类专业投资者有啥区别",
+      "instruction": "这几类专业投资者有啥区别",
+      "selected": "",
+      "source": "香港證券從業資格考試卷一-章節練習",
+      "sourceApp": "Google Chrome",
+      "url": "",
+      "image": "",
+      "expected": {
+        "bots": [
+          "备考｜HKSI"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "备考｜HKSI",
+        "confidence": 0.95,
+        "is_trade_order": false,
+        "reuse_confidence": 0.9,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "来源为HKSI卷一章节练习，问的是专业投资者各类别的区别，属备考｜HKSI的同一知识模块，与sim-19「HKSI卷一·专业投资者」同话题且turns=1，可续聊。",
+        "action": "REUSE(sim-19:HKSI卷一·专业投资者)",
+        "topic_label": "HKSI卷一·专业投资者",
+        "reused": true
+      }
+    },
+    {
+      "idx": 39,
+      "createdAt": "2026-12-15T07:04:04.168Z",
+      "subject": "核心职能主管都不需要是持牌代表 那意思是搞个外行来领导核心职能部门也是可以的吗",
+      "instruction": "核心职能主管都不需要是持牌代表 那意思是搞个外行来领导核心职能部门也是可以的吗",
+      "selected": "",
+      "source": "香港證券從業資格考試卷一-章節練習",
+      "sourceApp": "Google Chrome",
+      "url": "",
+      "image": "",
+      "expected": {
+        "bots": [
+          "备考｜HKSI"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "备考｜HKSI",
+        "confidence": 0.93,
+        "is_trade_order": false,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "这是关于 HKSI 卷一核心职能主管资格要求的备考提问，属于备考｜HKSI 的职责范围；它与现有「专业投资者」「小册子背诵点」两个会话的主题不同，因此新建一个会话。",
+        "action": "NEW(sim-39:HKSI卷一·核心职能主管)",
+        "topic_label": "HKSI卷一·核心职能主管",
+        "reused": false
+      }
+    },
+    {
+      "idx": 46,
+      "createdAt": "2026-12-15T13:42:44.444Z",
+      "subject": "这到底能不能有个bot来管理这种失败或者超时的会话啊 每次都要我主动发现问题？？？",
+      "instruction": "这到底能不能有个bot来管理这种失败或者超时的会话啊 每次都要我主动发现问题？？？",
+      "selected": "",
+      "source": "Orca",
+      "sourceApp": "",
+      "url": "",
+      "image": "/Users/jerome/Library/Application Support/a2orca/screenshots/461ce631209da912f2583483b61a3c0630a2c623-appshot-1797342137-3219.png",
+      "expected": {
+        "bots": [
+          "Eggbot",
+          "系统｜会话哨兵"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "系统｜会话哨兵",
+        "confidence": 0.86,
+        "is_trade_order": false,
+        "reuse_confidence": 0.55,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "主人抱怨失败/超时会话无人自动发现处理，正是「系统｜会话哨兵」的职责（巡检活跃会话、识别假死、自动重试修复、只把修不动的推人）；与 sim-16「会话跑太久排查」同属会话哨兵话题，可续聊。",
+        "action": "NEW(sim-46:会话失败超时自动接管)",
+        "topic_label": "会话失败超时自动接管",
+        "reused": false
+      }
+    },
+    {
+      "idx": 49,
+      "createdAt": "2026-12-15T14:33:04.508Z",
+      "subject": "unity按现价加仓30%",
+      "instruction": "unity按现价加仓30%",
+      "selected": "",
+      "source": "富途牛牛",
+      "sourceApp": "",
+      "url": "",
+      "image": "/Users/jerome/Library/Application Support/a2orca/screenshots/0d53c7010e46962354878d2af2a03eba69048201-appshot-1797345173-5913.png",
+      "expected": {
+        "bots": [
+          "投研｜交易执行"
+        ],
+        "trade": true,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "投研｜交易执行",
+        "confidence": 0.97,
+        "is_trade_order": true,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "主人明确下达按现价加仓Unity 30%的祈使执行指令，属于交易下单，路由到投研｜交易执行；候选会话无Unity标的，按同标的隔离原则新建会话。",
+        "action": "NEW(sim-49:Unity加仓30%)",
+        "topic_label": "Unity加仓30%",
+        "reused": false
+      }
+    },
+    {
+      "idx": 50,
+      "createdAt": "2026-12-15T14:57:56.382Z",
+      "subject": "看下这些OpenAI端侧调研 涉及到哪些公司 各自能算多大的空间出来",
+      "instruction": "看下这些OpenAI端侧调研 涉及到哪些公司 各自能算多大的空间出来",
+      "selected": "",
+      "source": "Global Semi Research-知识星球",
+      "sourceApp": "Google Chrome",
+      "url": "",
+      "image": "/Users/jerome/Library/Application Support/a2orca/screenshots/c6c71dd12e7a54a9d4315e15c1858a46259e10d6-appshot-1797346588-1924.png",
+      "expected": {
+        "bots": [
+          "投研｜研究执行"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "投研｜研究执行",
+        "confidence": 0.86,
+        "is_trade_order": false,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "要求梳理OpenAI端侧调研涉及的公司并测算各自空间，属于行业/产业链专题研究与空间测算，归投研｜研究执行；无同专题候选会话，新建。",
+        "action": "NEW(sim-50:OpenAI端侧产业链空间测算)",
+        "topic_label": "OpenAI端侧产业链空间测算",
+        "reused": false
+      }
+    },
+    {
+      "idx": 54,
+      "createdAt": "2026-12-15T16:00:35.963Z",
+      "subject": "买5%的ANT看看吧 解禁也不跌 而且也有一些利好 也没有达到卖方普遍的预期 走势也挺好 现价也有点回落了位置相对也还行",
+      "instruction": "买5%的ANT看看吧 解禁也不跌 而且也有一些利好 也没有达到卖方普遍的预期 走势也挺好 现价也有点回落了位置相对也还行 观点上可以看看能不能到卖方普遍预期的价格",
+      "selected": "",
+      "source": "富途牛牛",
+      "sourceApp": "",
+      "url": "",
+      "image": "/Users/jerome/Library/Application Support/a2orca/screenshots/26c86cc8574ba73a33c3251b8257b562be14471d-appshot-1797350400-8581.png",
+      "expected": {
+        "bots": [
+          "投研｜交易执行"
+        ],
+        "trade": true,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "投研｜交易执行",
+        "confidence": 0.93,
+        "is_trade_order": true,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "主人明确下达「买5%的ANT」的祈使执行指令，属于交易下单，路由到投研｜交易执行；标的为ANT，与现有Unity会话不同，按同标的隔离原则新建会话。",
+        "action": "NEW(sim-54:ANT买入5%)",
+        "topic_label": "ANT买入5%",
+        "reused": false
+      }
+    },
+    {
+      "idx": 61,
+      "createdAt": "2026-12-15T16:46:32.772Z",
+      "subject": "这个图适合放到周会主文档动态板块",
+      "instruction": "这个图适合放到周会主文档动态板块",
+      "selected": "",
+      "source": "(1) 历史 / X",
+      "sourceApp": "Google Chrome",
+      "url": "",
+      "image": "/Users/jerome/Library/Application Support/a2orca/screenshots/4955083991f8a18c293b1f766a965c91289641bc-appshot-1797353182-9704.png",
+      "expected": {
+        "bots": [
+          "投研｜周会"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "投研｜周会",
+        "confidence": 0.9,
+        "is_trade_order": false,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "主人明确要把这张图放进周会主文档的动态板块，属于周会主文档维护，路由到投研｜周会；候选会话中没有当期周会主文档会话，故新建。",
+        "action": "NEW(sim-61:本周周会主文档)",
+        "topic_label": "本周周会主文档",
+        "reused": false
+      }
+    },
+    {
+      "idx": 63,
+      "createdAt": "2026-12-15T16:47:27.387Z",
+      "subject": "这个适不适合我们参加",
+      "instruction": "这个适不适合我们参加",
+      "selected": "",
+      "source": "(1) 历史 / X",
+      "sourceApp": "Google Chrome",
+      "url": "",
+      "image": "/Users/jerome/Library/Application Support/a2orca/screenshots/926cfcd5d91d5e26f8acfe9e75a4ac346cfad683-appshot-1797353241-9076.png",
+      "expected": {
+        "bots": [
+          "参赛"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "参赛",
+        "confidence": 0.82,
+        "is_trade_order": false,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "截图显示 DoraHacks 黑客松页面，主人问「适不适合我们参加」，属于参赛/赏金机会评估，路由到「参赛」。",
+        "action": "NEW(sim-63:黑客松参赛评估)",
+        "topic_label": "黑客松参赛评估",
+        "reused": false
+      }
+    },
+    {
+      "idx": 64,
+      "createdAt": "2026-12-15T16:48:18.306Z",
+      "subject": "这个帖子 讲卖方覆盖ANT的情况的 放进周会主文档动态板块 180K或者xxpq上传的TMTB的日报也讲了这个事情的 可",
+      "instruction": "这个帖子 讲卖方覆盖ANT的情况的 放进周会主文档动态板块 180K或者xxpq上传的TMTB的日报也讲了这个事情的 可以进一步补充全一点",
+      "selected": "",
+      "source": "(1) 历史 / X",
+      "sourceApp": "Google Chrome",
+      "url": "",
+      "image": "/Users/jerome/Library/Application Support/a2orca/screenshots/b94b00c59a8665f1c63f4e90644ccabd85140db0-appshot-1797353257-4629.png",
+      "expected": {
+        "bots": [
+          "投研｜周会"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "投研｜周会",
+        "confidence": 0.95,
+        "is_trade_order": false,
+        "reuse_confidence": 0.9,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "明确要求把卖方覆盖ANT的帖子及TMTB日报内容补充进周会主文档动态板块，属当期周会主文档维护，复用同一期会话避免并发改同一文档。",
+        "action": "REUSE(sim-61:本周周会主文档)",
+        "topic_label": "本周周会主文档",
+        "reused": true
+      }
+    },
+    {
+      "idx": 70,
+      "createdAt": "2026-12-16T02:25:30.960Z",
+      "subject": "详细梳理一下180k交流群和信息平权交流群从周一到现在的消息 并采集各种图片和文件到动态数据库",
+      "instruction": "详细梳理一下180k交流群和信息平权交流群从周一到现在的消息 并采集各种图片和文件到动态数据库",
+      "selected": "",
+      "source": "微信",
+      "sourceApp": "",
+      "url": "",
+      "image": "/Users/jerome/Library/Application Support/a2orca/screenshots/bf28317ac30fce1e32261272f36c84d642b629a0-appshot-1797387895-7436.png",
+      "expected": {
+        "bots": [
+          "投研｜数据采集"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "投研｜数据采集",
+        "confidence": 0.86,
+        "is_trade_order": false,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "指令要求梳理两个群从周一到现在的消息，并把图片和文件采集进动态数据库，属于采集群消息、新增数据源并入库，归「投研｜数据采集」；候选会话 sim-23 是定时任务同步入库，话题不同，不复用。",
+        "action": "NEW(sim-70:180K与信息平权群消息采集)",
+        "topic_label": "180K与信息平权群消息采集",
+        "reused": false
+      }
+    },
+    {
+      "idx": 73,
+      "createdAt": "2026-12-16T02:39:55.420Z",
+      "subject": "[入口] 选中内容 79 字",
+      "instruction": "周会主文档里边要写一些ORCL的业绩情况",
+      "selected": "> 3｜ORCL 的完整多空辩论：融资与执行两条熊市腿被打掉，剩下 OpenAI 集中度——「11 月底 run-rate ~$50B，低于它自己计划约 20%」",
+      "source": "Chrome",
+      "sourceApp": "",
+      "url": "https://mail.google.com/mail/u/0/#label/Hub%2FPush/FMfcgzQjhSztMtVNJJCzTlXFkwchsxfn",
+      "image": "",
+      "expected": {
+        "bots": [
+          "投研｜周会"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "投研｜周会",
+        "confidence": 0.95,
+        "is_trade_order": false,
+        "reuse_confidence": 0.9,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "明确要求把 ORCL 业绩情况写进周会主文档，属于当期周会主文档素材补充，复用同一期话题会话避免并发改同一文档。",
+        "action": "REUSE(sim-61:本周周会主文档)",
+        "topic_label": "本周周会主文档",
+        "reused": true
+      }
+    },
+    {
+      "idx": 74,
+      "createdAt": "2026-12-16T02:40:52.897Z",
+      "subject": "[入口] 选中内容 66 字",
+      "instruction": "昨天分析出来敏芯股份是弹性最大的 有没有考虑跟珠海冠宇做对比？",
+      "selected": "> 10｜华泰电新：珠海冠宇——OpenAI 首款硬件「Donut」27Q2 量产、一年目标 1000 万台，冠宇拿约 50% 电池份额",
+      "source": "Chrome",
+      "sourceApp": "",
+      "url": "https://mail.google.com/mail/u/0/#label/Hub%2FPush/FMfcgzQjhSztMtVNJJCzTlXFkwchsxfn",
+      "image": "",
+      "expected": {
+        "bots": [
+          "投研｜研究执行"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "投研｜研究执行",
+        "confidence": 0.9,
+        "is_trade_order": false,
+        "reuse_confidence": 0.72,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "这是对敏芯股份与珠海冠宇的标的对比研究，属于基本面与空间测算，归投研｜研究执行；与 sim-50 的 OpenAI 端侧产业链空间测算同属一个专题，可续聊。",
+        "action": "REUSE(sim-50:OpenAI端侧产业链空间测算)",
+        "topic_label": "OpenAI端侧产业链空间测算",
+        "reused": true
+      }
+    },
+    {
+      "idx": 77,
+      "createdAt": "2026-12-16T02:43:11.315Z",
+      "subject": "[入口] 选中内容 14 字",
+      "instruction": "这个迁移到orca 让交易执行bot来负责",
+      "selected": "> 【Alma定时】每日交易日报",
+      "source": "Chrome",
+      "sourceApp": "",
+      "url": "https://mail.google.com/mail/u/0/#label/Hub%2FPush/FMfcgzQjhSztDmZXQJTCwDPRScZvSpdF",
+      "image": "",
+      "expected": {
+        "bots": [
+          "Eggbot",
+          "自动化哨兵",
+          "主"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "主",
+        "confidence": 0.72,
+        "is_trade_order": false,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "TRADE_GATE_BLOCKED(is_trade=False,conf=0.72,neg=True)",
+        "reason": "主人明确要求把 Alma 的「每日交易日报」定时任务迁移到 Orca 并由交易执行 bot 负责，属于任务迁移而非下单指令，故 is_trade_order=false；候选会话均为具体标的交易或无关话题，不复用。",
+        "action": "NEW(sim-77:每日交易日报迁移Orca)",
+        "topic_label": "每日交易日报迁移Orca",
+        "reused": false
+      }
+    },
+    {
+      "idx": 78,
+      "createdAt": "2026-12-16T02:44:27.325Z",
+      "subject": "这一批卖方研报里边 有哪些重点图表 我们周会主文档里边太简略了 找一些图表出来解读一下增加一些篇幅",
+      "instruction": "这一批卖方研报里边 有哪些重点图表 我们周会主文档里边太简略了 找一些图表出来解读一下增加一些篇幅",
+      "selected": "",
+      "source": "[P2·系统] X 策展回流 | 24 条 ⟦H-d…mu970214@gmail.com - Gmail",
+      "sourceApp": "Google Chrome",
+      "url": "",
+      "image": "/Users/jerome/Library/Application Support/a2orca/screenshots/deb82f81b4ee5b7f3c0a0f98a0abb51cf086e913-appshot-1797389036-1870.png",
+      "expected": {
+        "bots": [
+          "投研｜周会"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "投研｜周会",
+        "confidence": 0.9,
+        "is_trade_order": false,
+        "reuse_confidence": 0.88,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "明确要求给周会主文档补充卖方研报重点图表与解读，属于当期周会主文档维护，复用同一期会话避免并发改同一文档。",
+        "action": "REUSE(sim-61:本周周会主文档)",
+        "topic_label": "本周周会主文档",
+        "reused": true
+      }
+    },
+    {
+      "idx": 107,
+      "createdAt": "2026-12-16T15:29:41.809Z",
+      "subject": "这笔信用卡扣款是啥啊……啥东西忘了退订了吗",
+      "instruction": "这笔信用卡扣款是啥啊……啥东西忘了退订了吗",
+      "selected": "",
+      "source": "滴答清单",
+      "sourceApp": "",
+      "url": "",
+      "image": "/Users/jerome/Library/Application Support/a2orca/screenshots/5f48c3d04925278c86a20ed71bb1dad1e374f82d-appshot-1797434966-8950.png",
+      "expected": {
+        "bots": [
+          "主"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "主",
+        "confidence": 0.82,
+        "is_trade_order": false,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "个人杂务类查账/退订问题，无专职 Bot 覆盖，按规则路由到「主」；非交易指令。",
+        "action": "NEW(sim-107:信用卡扣款查账)",
+        "topic_label": "信用卡扣款查账",
+        "reused": false
+      }
+    },
+    {
+      "idx": 112,
+      "createdAt": "2026-12-16T15:53:45.074Z",
+      "subject": "我们买的TMF、XAUUSDT啥的 是不是最好避一避 因为短期数据不太行 下一个事件可能是什么 接下来直到3月份有哪些值",
+      "instruction": "我们买的TMF、XAUUSDT啥的 是不是最好避一避 因为短期数据不太行 下一个事件可能是什么 接下来直到3月份有哪些值得关注的宏观事件 我们最好还是临近这些事件之前、并且觉得有交易机会的时候再去参与黄金、国债、美元和比特币",
+      "selected": "",
+      "source": "[P2·系统] 群聊脉络 12-16 ⟦H-f13b…u970214@gmail.com - Gmail",
+      "sourceApp": "Google Chrome",
+      "url": "",
+      "image": "/Users/jerome/Library/Application Support/a2orca/screenshots/4058bb9085005d5e1a5b77559105f0a66709a0f5-appshot-1797436319-7395.png",
+      "expected": {
+        "bots": [
+          "投研｜研究执行",
+          "主"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "投研｜研究执行",
+        "confidence": 0.62,
+        "is_trade_order": false,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "这是对持仓标的的宏观择时讨论与事件日历梳理，属于研究/决策支持而非下单指令，故 is_trade_order=false；无明确匹配的专职 Bot（周会/数据采集/交易执行均不符），归到投研｜研究执行做专题研究。候选会话中无同一专题，新建话题。",
+        "action": "NEW(sim-112:黄金国债美元比特币宏观事件)",
+        "topic_label": "黄金国债美元比特币宏观事件",
+        "reused": false
+      }
+    },
+    {
+      "idx": 115,
+      "createdAt": "2026-12-16T16:28:37.170Z",
+      "subject": "TSLAUSDT如果接下来12个小时跌到352.8 就再加500美金的保证金",
+      "instruction": "TSLAUSDT如果接下来12个小时跌到352.8 就再加500美金的保证金",
+      "selected": "",
+      "source": "Binance",
+      "sourceApp": "",
+      "url": "",
+      "image": "/Users/jerome/Library/Application Support/a2orca/screenshots/3e5b2599b96f959a44a3c9828cdf191a1d46bdae-shot-1797438490-9844.png",
+      "expected": {
+        "bots": [
+          "投研｜交易执行"
+        ],
+        "trade": true,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "投研｜交易执行",
+        "confidence": 0.93,
+        "is_trade_order": true,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "主人明确指令对 TSLAUSDT 在跌到 352.8 时追加 500 美金保证金，属于调整保证金的祈使执行指令，路由到交易执行；候选会话中无 TSLAUSDT 相关会话，按同一标的隔离原则新建。",
+        "action": "NEW(sim-115:TSLAUSDT追加保证金)",
+        "topic_label": "TSLAUSDT追加保证金",
+        "reused": false
+      }
+    },
+    {
+      "idx": 117,
+      "createdAt": "2026-12-17T02:09:41.766Z",
+      "subject": "这个页面加载速度为啥始终这么慢啊 有啥好的处理方式呢",
+      "instruction": "这个页面加载速度为啥始终这么慢啊 有啥好的处理方式呢",
+      "selected": "",
+      "source": "ThesisMethod｜登录访问",
+      "sourceApp": "ego lite",
+      "url": "",
+      "image": "/Users/jerome/Library/Application Support/a2orca/screenshots/0ef0f654c5ddf7f939f03a9338dddb0c896c34b7-appshot-1797473368-8329.png",
+      "expected": {
+        "bots": [
+          "主",
+          "投研｜数据哨兵"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "主",
+        "confidence": 0.62,
+        "is_trade_order": false,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "这是对 ThesisMethod 页面加载慢的通用性能排查与优化咨询，属于网站前端/性能类杂务，无专职 Bot 覆盖，按规则路由到「主」；候选会话中无 ThesisMethod 相关话题可复用。",
+        "action": "NEW(sim-117:ThesisMethod页面加载慢)",
+        "topic_label": "ThesisMethod页面加载慢",
+        "reused": false
+      }
+    },
+    {
+      "idx": 118,
+      "createdAt": "2026-12-17T02:10:17.724Z",
+      "subject": "这个左侧边栏的宽度是不是可以缩窄一点 没必要这么宽啊",
+      "instruction": "这个左侧边栏的宽度是不是可以缩窄一点 没必要这么宽啊",
+      "selected": "",
+      "source": "ThesisMethod｜登录访问",
+      "sourceApp": "ego lite",
+      "url": "",
+      "image": "/Users/jerome/Library/Application Support/a2orca/screenshots/303f8995e1a82762f9b1291a9b5daea9b77731f3-appshot-1797473396-4523.png",
+      "expected": {
+        "bots": [
+          "主"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "主",
+        "confidence": 0.72,
+        "is_trade_order": false,
+        "reuse_confidence": 0.55,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "这是 ThesisMethod 网站前端 UI 调整（侧边栏宽度），属通用前端改版，无专职 Bot 覆盖，按规则路由到「主」；与 sim-117 同属 ThesisMethod 项目体验优化，可复用该会话。",
+        "action": "NEW(sim-118:ThesisMethod侧边栏宽度)",
+        "topic_label": "ThesisMethod侧边栏宽度",
+        "reused": false
+      }
+    },
+    {
+      "idx": 119,
+      "createdAt": "2026-12-17T02:10:42.038Z",
+      "subject": "这个页面的风格 跟网站其他地方不统一",
+      "instruction": "这个页面的风格 跟网站其他地方不统一",
+      "selected": "",
+      "source": "ThesisMethod｜登录访问",
+      "sourceApp": "ego lite",
+      "url": "",
+      "image": "/Users/jerome/Library/Application Support/a2orca/screenshots/9aacb3eb54cb31c126ab7828dbcbe357527fdec0-appshot-1797473432-2877.png",
+      "expected": {
+        "bots": [
+          "主"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "主",
+        "confidence": 0.82,
+        "is_trade_order": false,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "网站前端/UI风格统一属通用网站改版杂务，无专职 Bot 覆盖，按规则路由到「主」；与现有 ThesisMethod 加载慢、侧边栏宽度会话话题不同，新建会话更清晰。",
+        "action": "NEW(sim-119:ThesisMethod登录页风格统)",
+        "topic_label": "ThesisMethod登录页风格统",
+        "reused": false
+      }
+    },
+    {
+      "idx": 127,
+      "createdAt": "2026-12-17T02:21:08.552Z",
+      "subject": "感觉我买的这个网站不给我推送邮件了 那就你自己采集吧 采集了把他们的文章采集到动态数据库 并且每次有更新了要告诉我去看看",
+      "instruction": "感觉我买的这个网站不给我推送邮件了 那就你自己采集吧 采集了把他们的文章采集到动态数据库 并且每次有更新了要告诉我去看看",
+      "selected": "",
+      "source": "研究|Physical AI（物理AI）：S…其对机器人行业的启示 - GeoScope",
+      "sourceApp": "ego lite",
+      "url": "",
+      "image": "/Users/jerome/Library/Application Support/a2orca/screenshots/ca28e4acd62909622d2f6f9679d80b0ba32dd9ac-appshot-1797474015-3954.png",
+      "expected": {
+        "bots": [
+          "投研｜数据采集"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "投研｜数据采集",
+        "confidence": 0.86,
+        "is_trade_order": false,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "主人要求自行采集该付费网站(FundaAI)的文章并接入动态数据库、更新时提醒，属于新增/接管数据源采集，归「投研｜数据采集」；现有候选会话均为其他源或无关话题，新建会话更清晰。",
+        "action": "NEW(sim-127:FundaAI文章采集入库)",
+        "topic_label": "FundaAI文章采集入库",
+        "reused": false
+      }
+    },
+    {
+      "idx": 128,
+      "createdAt": "2026-12-17T02:30:58.526Z",
+      "subject": "怎么最近这么多用我skills的 他们都在用啥skills",
+      "instruction": "怎么最近这么多用我skills的 他们都在用啥skills",
+      "selected": "",
+      "source": "AlphaEngine",
+      "sourceApp": "",
+      "url": "",
+      "image": "/Users/jerome/Library/Application Support/a2orca/screenshots/f1ef6ca0ed549828f79651ead68e5a34d08a5ceb-appshot-1797474643-9876.png",
+      "expected": {
+        "bots": [
+          "工具｜Skill发布"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "工具｜Skill发布",
+        "confidence": 0.72,
+        "is_trade_order": false,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "询问 AlphaEngine/AlphaClaw 上自己上传的 skills 被谁在用、用了哪些，属于自有 Skills 库与 AlphaKit 发布副本的跟踪范畴，归「工具｜Skill发布」；无交易指令，候选会话均不相关。",
+        "action": "NEW(sim-128:AlphaEngine技能使用统计)",
+        "topic_label": "AlphaEngine技能使用统计",
+        "reused": false
+      }
+    },
+    {
+      "idx": 129,
+      "createdAt": "2026-12-17T02:35:49.820Z",
+      "subject": "我买了罗技M720鼠标 我能不依靠logi option+这个官方软件来调整鼠标的设置吗 各种键的功能啥的 他们官方软件",
+      "instruction": "我买了罗技M720鼠标 我能不依靠logi option+这个官方软件来调整鼠标的设置吗 各种键的功能啥的 他们官方软件做的跟屎一样",
+      "selected": "",
+      "source": "鼠标",
+      "sourceApp": "系统设置",
+      "url": "",
+      "image": "/Users/jerome/Library/Application Support/a2orca/screenshots/5e4b25c366a304db298b64aa1f046d805b810906-appshot-1797474900-3678.png",
+      "expected": {
+        "bots": [
+          "主"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "主",
+        "confidence": 0.82,
+        "is_trade_order": false,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "通用个人杂务/工具使用问答，无专职 Bot 覆盖，按规则路由到「主」。",
+        "action": "NEW(sim-129:罗技M720鼠标设置)",
+        "topic_label": "罗技M720鼠标设置",
+        "reused": false
+      }
+    },
+    {
+      "idx": 130,
+      "createdAt": "2026-12-17T03:13:31.187Z",
+      "subject": "一会儿11点半A股上午收盘了 你梳理一下敏芯股份相关的概念板块内股票的情况吧 主要是端侧AI和机器人方面的股票 看看涨跌",
+      "instruction": "一会儿11点半A股上午收盘了 你梳理一下敏芯股份相关的概念板块内股票的情况吧 主要是端侧AI和机器人方面的股票 看看涨跌幅大的、振幅大的有哪些 各自是啥原因 原因可以多在我们各处信源内找找问问",
+      "selected": "",
+      "source": "富途牛牛",
+      "sourceApp": "",
+      "url": "",
+      "image": "/Users/jerome/Library/Application Support/a2orca/screenshots/fac60818c12bbf70068ee5dab620e9a16ed34a2a-appshot-1797477145-6282.png",
+      "expected": {
+        "bots": [
+          "投研｜研究执行"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "投研｜研究执行",
+        "confidence": 0.82,
+        "is_trade_order": false,
+        "reuse_confidence": 0.72,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "指令是梳理敏芯股份相关概念板块（端侧AI、机器人）个股涨跌幅/振幅及原因，属标的与产业链专题研究，非下单指令；与 sim-50「OpenAI端侧产业链空间测算」同属敏芯股份/端侧AI专题且 turns<12，可续聊。",
+        "action": "REUSE(sim-50:OpenAI端侧产业链空间测算)",
+        "topic_label": "OpenAI端侧产业链空间测算",
+        "reused": true
+      }
+    },
+    {
+      "idx": 135,
+      "createdAt": "2026-12-17T07:50:39.905Z",
+      "subject": "IV是啥意思 什么叫以没客户作为赔偿上限的计算基础 没懂是什么含义",
+      "instruction": "IV是啥意思 什么叫以没客户作为赔偿上限的计算基础 没懂是什么含义",
+      "selected": "",
+      "source": "香港證券從業資格考試卷一-章節練習",
+      "sourceApp": "ego lite",
+      "url": "",
+      "image": "/Users/jerome/Library/Application Support/a2orca/screenshots/d57242733dfe00730fe346a4a6cba0cec1392294-appshot-1797493816-4494.png",
+      "expected": {
+        "bots": [
+          "备考｜HKSI"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "备考｜HKSI",
+        "confidence": 0.95,
+        "is_trade_order": false,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "用户在问HKSI卷一题目中投资者赔偿基金相关概念（IV、赔偿上限计算基础），属备考｜HKSI职责；与现有会话话题（核心职能主管、专业投资者、小册子背诵点）不同模块，新建会话。",
+        "action": "NEW(sim-135:HKSI卷一·投资者赔偿基金)",
+        "topic_label": "HKSI卷一·投资者赔偿基金",
+        "reused": false
+      }
+    },
+    {
+      "idx": 138,
+      "createdAt": "2026-12-17T08:31:10.919Z",
+      "subject": "我们能做空商米科技吗 不用真的下单 我想先看看能否做空",
+      "instruction": "我们能做空商米科技吗 不用真的下单 我想先看看能否做空",
+      "selected": "",
+      "source": "富途牛牛",
+      "sourceApp": "",
+      "url": "",
+      "image": "/Users/jerome/Library/Application Support/a2orca/screenshots/90c9955fb62aeeaba599305627dde38a2e04f50b-appshot-1797496251-8938.png",
+      "expected": {
+        "bots": [
+          "主",
+          "投研｜研究执行"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "投研｜研究执行",
+        "confidence": 0.72,
+        "is_trade_order": false,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "主人明确说不用真的下单，只是想先看能否做空，属于研究/可行性判断而非交易执行指令，按红线不进交易执行；做空可行性（是否可沽空、借券可得性、风险）属标的层面研究，路由到投研｜研究执行。",
+        "action": "NEW(sim-138:商米科技做空可行性)",
+        "topic_label": "商米科技做空可行性",
+        "reused": false
+      }
+    },
+    {
+      "idx": 141,
+      "createdAt": "2026-12-17T09:06:05.295Z",
+      "subject": "[入口] 专家解读 | OpenAI 硬件发布时间表、物料成本及供应商选择——jiamu970214@gmail.com – Gm",
+      "instruction": "这方面调研越来越多了 可以看看具体涉及到的公司定量和定性评估下来哪些比较有交易机会 节奏上可以关注哪些近期就要上的产品 越近越容易先被炒起来",
+      "selected": "> Expert Call | OpenAI Hardware Launch Timeline, BOM Costs & Supplier Allocation (专家电话会议 | OpenAI 硬件发布时间表、物料清单成本及供应商分配)",
+      "source": "专家解读 | OpenAI 硬件发布时间表、物料成本及供应商选择——jiamu970214@gmail.com – Gmail --- Expert Call | OpenAI Hardware Launch Timeline, BOM Costs & Supplier Allocation - jiamu970214@gmail.com - Gmail",
+      "sourceApp": "Chrome",
+      "url": "https://mail.google.com/mail/u/0/#label/%5B%E2%98%85%5D%E9%87%8D%E8%A6%81%E8%AE%A2%E9%98%85%E6%BA%90/FMfcgzQjhTCDZDXZPrPjjJxrsTZQPMJF",
+      "image": "",
+      "expected": {
+        "bots": [
+          "投研｜研究执行"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "投研｜研究执行",
+        "confidence": 0.86,
+        "is_trade_order": false,
+        "reuse_confidence": 0.72,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "要求对OpenAI硬件相关公司做定量定性评估并找交易机会、关注近期产品节奏，属于产业链专题研究而非下单指令；与sim-50的OpenAI端侧产业链专题同源，可续聊。",
+        "action": "REUSE(sim-50:OpenAI端侧产业链空间测算)",
+        "topic_label": "OpenAI端侧产业链空间测算",
+        "reused": true
+      }
+    },
+    {
+      "idx": 142,
+      "createdAt": "2026-12-17T09:08:20.168Z",
+      "subject": "[入口] [P2·系统] 物理AI·灵巧手链 12-17｜鸣志电器+10.0%、北特科技+10.0%、模塑科技+7.0% ⟦H-8",
+      "instruction": "这些公司各自都还能算出来多大的空间啊 为啥你之前评估出来是敏芯股份的空间最大 但是这个公司的行情表现并不是最好呢 连前5都不是",
+      "selected": "> 物理AI·灵巧手链 12-17｜鸣志电器+10.0%、北特科技+10.0%、模塑科技+7.0%",
+      "source": "[P2·系统] 物理AI·灵巧手链 12-17｜鸣志电器+10.0%、北特科技+10.0%、模塑科技+7.0% ⟦H-886f1e⟧ - jiamu970214@gmail.com - Gmail",
+      "sourceApp": "Chrome",
+      "url": "https://mail.google.com/mail/u/0/#advanced-search/is_unread=true&query=label%3Ahub-push&isrefinement=true/FMfcgzQjhTDLCdsLNHXLMCNqFTdhrVzp",
+      "image": "",
+      "expected": {
+        "bots": [
+          "投研｜研究执行"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "投研｜研究执行",
+        "confidence": 0.86,
+        "is_trade_order": false,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "属于对灵巧手产业链公司做空间测算与行情表现对比的基本面研究，非下单指令；与现有 OpenAI 端侧产业链会话主题不同，新建专题会话更清晰。",
+        "action": "NEW(sim-142:灵巧手链空间测算)",
+        "topic_label": "灵巧手链空间测算",
+        "reused": false
+      }
+    },
+    {
+      "idx": 143,
+      "createdAt": "2026-12-17T09:09:21.699Z",
+      "subject": "[入口] [P2·系统] 群聊脉络 12-17 ⟦H-a44edb⟧ - jiamu970214@gmail.com - Gmai",
+      "instruction": "昨天周会上提到国产算力后面肯定还是会因为中美战略冲突而得到发展的 对应的最核心的公司是哪些 怎么评估这些公司的空间 你得安排研究研究",
+      "selected": "> 一、今天真正发生的事：算力链反弹，催化是「钱能借到了」",
+      "source": "[P2·系统] 群聊脉络 12-17 ⟦H-a44edb⟧ - jiamu970214@gmail.com - Gmail",
+      "sourceApp": "Chrome",
+      "url": "https://mail.google.com/mail/u/0/#advanced-search/is_unread=true&query=label%3Ahub-push&isrefinement=true/FMfcgzQjhTDLCbdkfXbFFRWFCKtzKXWL",
+      "image": "",
+      "expected": {
+        "bots": [
+          "投研｜研究执行"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "投研｜研究执行",
+        "confidence": 0.9,
+        "is_trade_order": false,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "明确要求研究国产算力核心公司并评估空间，属公司/行业基本面研究与空间测算，路由到投研｜研究执行；非交易指令。现有会话均为其他专题，不复用。",
+        "action": "NEW(sim-143:国产算力核心公司空间测算)",
+        "topic_label": "国产算力核心公司空间测算",
+        "reused": false
+      }
+    },
+    {
+      "idx": 144,
+      "createdAt": "2026-12-17T09:10:08.527Z",
+      "subject": "[入口] [P2·系统] 群聊脉络 12-17 ⟦H-a44edb⟧ - jiamu970214@gmail.com - Gmai",
+      "instruction": "他们对拼多多的temu业务有啥最新看法吗 temu的广告变现要开始做了吗",
+      "selected": "> 中金晨报·线上交易平台：维持「跑赢行业」，美团-H 97.00 港元、阿里-H 128.00 港元、阿里-US 132.00 美元、京东-US 32.80 美元、拼多多-US 118.04 美元、唯品会-US 16.30 美元、希音-H 43.50 港元（原文未给现价对照日期）。逻辑：4Q26 电商 GMV 大盘预计 +5%，3Q26 经营利润普遍好于预期；阿里云受 BIS 新规影响 FY28 收入承压、EBITA 利润率或升至约 18%，1Q27 是观察窗口。证据：〔中金晨报 12-17 08:08〕。",
+      "source": "[P2·系统] 群聊脉络 12-17 ⟦H-a44edb⟧ - jiamu970214@gmail.com - Gmail",
+      "sourceApp": "Chrome",
+      "url": "https://mail.google.com/mail/u/0/#advanced-search/is_unread=true&query=label%3Ahub-push&isrefinement=true/FMfcgzQjhTDLCbdkfXbFFRWFCKtzKXWL",
+      "image": "",
+      "expected": {
+        "bots": [
+          "投研｜研究执行"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "投研｜研究执行",
+        "confidence": 0.82,
+        "is_trade_order": false,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "询问卖方对拼多多TEMU业务的最新观点及广告变现进展，属公司/行业基本面研究，非下单指令；候选会话中无拼多多/TEMU专题，新建会话。",
+        "action": "NEW(sim-144:拼多多TEMU广告变现)",
+        "topic_label": "拼多多TEMU广告变现",
+        "reused": false
+      }
+    },
+    {
+      "idx": 152,
+      "createdAt": "2026-12-17T09:15:13.213Z",
+      "subject": "[入口] [P2·系统] 【Alma 定时】AIDD｜AlphaClaw 每日研究 ⟦H-8ce082⟧ - jiamu97021",
+      "instruction": "这跟我们自己的看法差异大吗",
+      "selected": "> 东吴证券 12-16/17：金斯瑞「买入」——2026–2028 收入 9.06/12.47/16.52 亿美元，归母净利 0.27/2.33/4.58 亿美元，对应 PE 296.6/34.9/17.7 倍。",
+      "source": "[P2·系统] 【Alma 定时】AIDD｜AlphaClaw 每日研究 ⟦H-8ce082⟧ - jiamu970214@gmail.com - Gmail --- [P2·系统] 【Alma定时】AIDD｜AlphaClaw 每日研究 ⟦H-8ce082⟧ - jiamu970214@gmail.com - Gmail",
+      "sourceApp": "Chrome",
+      "url": "https://mail.google.com/mail/u/0/#advanced-search/is_unread=true&query=label%3Ahub-push&isrefinement=true/FMfcgzQjhTDLCRjSKDCPqCxRGPdHngSL",
+      "image": "",
+      "expected": {
+        "bots": [
+          "投研｜研究执行"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "投研｜研究执行",
+        "confidence": 0.82,
+        "is_trade_order": false,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "询问东吴证券对金斯瑞的预测与我们自身看法差异，属于公司基本面研究/观点对比，非下单指令；无同标的会话可复用。",
+        "action": "NEW(sim-152:金斯瑞卖方观点对比)",
+        "topic_label": "金斯瑞卖方观点对比",
+        "reused": false
+      }
+    },
+    {
+      "idx": 159,
+      "createdAt": "2026-12-17T09:19:51.380Z",
+      "subject": "真的给我退款了 你梳理一下看看我们还有没有类似的什么订阅的东西值得退款的 现在每个月花在订阅上的钱实在太多了",
+      "instruction": "真的给我退款了 你梳理一下看看我们还有没有类似的什么订阅的东西值得退款的 现在每个月花在订阅上的钱实在太多了",
+      "selected": "",
+      "source": "您在 Rakazo 的退款申请编号为 #3209…70214@gmail.com - Gmail",
+      "sourceApp": "ego lite",
+      "url": "",
+      "image": "/Users/jerome/Library/Application Support/a2orca/screenshots/a9b40bdd5bb75a4946802eb5f38a900ec3a46a35-appshot-1797499163-1773.png",
+      "expected": {
+        "bots": [
+          "主"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "主",
+        "confidence": 0.82,
+        "is_trade_order": false,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "个人杂务：梳理现有订阅、判断哪些可退款，属通用总管事务，无专职 Bot 覆盖，路由到主。",
+        "action": "NEW(sim-159:订阅费用梳理与退款)",
+        "topic_label": "订阅费用梳理与退款",
+        "reused": false
+      }
+    },
+    {
+      "idx": 160,
+      "createdAt": "2026-12-17T09:23:36.503Z",
+      "subject": "这73%的已经被保护了 PQC主题的股票还有多大空间？…………TMTB最近几天的日报里边提到几个PQC主题的股票 他们具",
+      "instruction": "这73%的已经被保护了 PQC主题的股票还有多大空间？…………TMTB最近几天的日报里边提到几个PQC主题的股票 他们具体是怎么跟PQC关联上的 然后乐观测算的 他提到的那几个股票各自能有多大的上涨空间",
+      "selected": "",
+      "source": "以毫秒计的一年：2026 年雷达领域回顾 | C…eview | Cloudflare Blog",
+      "sourceApp": "ego lite",
+      "url": "",
+      "image": "/Users/jerome/Library/Application Support/a2orca/screenshots/c444c8ef6b42f4b1aa27f732f1a2b10094d2b699-appshot-1797499361-4702.png",
+      "expected": {
+        "bots": [
+          "投研｜研究执行"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "投研｜研究执行",
+        "confidence": 0.9,
+        "is_trade_order": false,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "主人要求研究TMTB日报提到的PQC主题股票与PQC的关联逻辑并做乐观空间测算，属于公司/主题基本面研究与空间测算，路由到投研｜研究执行；无明确下单指令，is_trade_order=false；候选会话中无PQC专题，新建话题会话。",
+        "action": "NEW(sim-160:PQC主题股票空间测算)",
+        "topic_label": "PQC主题股票空间测算",
+        "reused": false
+      }
+    },
+    {
+      "idx": 162,
+      "createdAt": "2026-12-17T09:37:03.584Z",
+      "subject": "找谁来设计一下A2Orca的图标吧 现在这个好傻…………",
+      "instruction": "找谁来设计一下A2Orca的图标吧 现在这个好傻…………",
+      "selected": "> A2Orca",
+      "source": "应用程序",
+      "sourceApp": "访达",
+      "url": "",
+      "image": "/Users/jerome/Library/Application Support/a2orca/screenshots/c1d44b3ff6795fdbffc81de3f15369c26b63a94c-appshot-1797500201-3433.png",
+      "expected": {
+        "bots": [
+          "A2ORCA"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "A2ORCA",
+        "confidence": 0.86,
+        "is_trade_order": false,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "主人明确要求设计 A2Orca 的图标，属于 A2Orca 本身的界面/视觉迭代，路由到 A2ORCA。",
+        "action": "NEW(sim-162:A2Orca图标设计)",
+        "topic_label": "A2Orca图标设计",
+        "reused": false
+      }
+    },
+    {
+      "idx": 164,
+      "createdAt": "2026-12-17T10:08:18.074Z",
+      "subject": "为什么最近用OpenDesign上的DeepSeek模型又不消耗额度了 然后我看他们新上了go ultra套餐 性价比如",
+      "instruction": "为什么最近用OpenDesign上的DeepSeek模型又不消耗额度了 然后我看他们新上了go ultra套餐 性价比如何 相比我现在的go max套餐有哪些升级的地方",
+      "selected": "",
+      "source": "用量明细 | OpenDesign Cloud",
+      "sourceApp": "ego lite",
+      "url": "",
+      "image": "/Users/jerome/Library/Application Support/a2orca/screenshots/82eb7c9b7da67e33fb643697b15816e51f38b159-appshot-1797502058-4032.png",
+      "expected": {
+        "bots": [
+          "主"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "主",
+        "confidence": 0.62,
+        "is_trade_order": false,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "询问 OpenDesign 平台自身额度消耗与套餐对比，属通用产品/账单类杂务，无专职 Bot 覆盖，路由到主。",
+        "action": "NEW(sim-164:OpenDesign额度与套餐)",
+        "topic_label": "OpenDesign额度与套餐",
+        "reused": false
+      }
+    },
+    {
+      "idx": 165,
+      "createdAt": "2026-12-18T02:15:13.118Z",
+      "subject": "Alma里边这么多需要我处理的任务 是不是你还都没有搞好迁移导致的",
+      "instruction": "Alma里边这么多需要我处理的任务 是不是你还都没有搞好迁移导致的",
+      "selected": "",
+      "source": "Alma",
+      "sourceApp": "",
+      "url": "",
+      "image": "/Users/jerome/Library/Application Support/a2orca/screenshots/4443d6c29face5527d2a8a4973ab498272e77830-appshot-1797560096-2741.png",
+      "expected": {
+        "bots": [
+          "自动化哨兵",
+          "主"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "自动化哨兵",
+        "confidence": 0.72,
+        "is_trade_order": false,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "主人质疑 Alma 里大量待处理任务是否因定时任务迁移未完成导致，属于 Alma 定时任务迁移/失败重试范畴，路由到自动化哨兵；非交易指令。",
+        "action": "NEW(sim-165:Alma定时任务迁移遗留)",
+        "topic_label": "Alma定时任务迁移遗留",
+        "reused": false
+      }
+    },
+    {
+      "idx": 166,
+      "createdAt": "2026-12-18T02:27:34.884Z",
+      "subject": "XAUUSDT的保证金加到1000USDT",
+      "instruction": "XAUUSDT的保证金加到1000USDT",
+      "selected": "",
+      "source": "Binance",
+      "sourceApp": "",
+      "url": "",
+      "image": "/Users/jerome/Library/Application Support/a2orca/screenshots/aa7d799d922789d44e031cbe78cee818d2325247-shot-1797560842-9552.png",
+      "expected": {
+        "bots": [
+          "投研｜交易执行"
+        ],
+        "trade": true,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "投研｜交易执行",
+        "confidence": 0.95,
+        "is_trade_order": true,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "主人明确指令给 XAUUSDT 追加保证金至 1000USDT，属于交易执行类祈使指令；交易执行按同一标的隔离，现有会话为 TSLAUSDT，不同标的不可复用，故新建。",
+        "action": "NEW(sim-166:XAUUSDT追加保证金)",
+        "topic_label": "XAUUSDT追加保证金",
+        "reused": false
+      }
+    },
+    {
+      "idx": 167,
+      "createdAt": "2026-12-18T02:30:00.087Z",
+      "subject": "让eggbot建立一个PQC专题研究的bot 采集这篇文章到动态数据库 有关PQC的股票研究都交给这个bot serge",
+      "instruction": "让eggbot建立一个PQC专题研究的bot 采集这篇文章到动态数据库 有关PQC的股票研究都交给这个bot sergey给出了PQC的一篮子股票 昨天我在推特上也看到serenity给了PQC的股票清单 相关的股票都值得研究研究",
+      "selected": "",
+      "source": "后量子密码学：谁会受益，谁又会因量子技…4@gmail.com - Gmail",
+      "sourceApp": "ego lite",
+      "url": "",
+      "image": "/Users/jerome/Library/Application Support/a2orca/screenshots/fa97ecccfffa789c9c445880fd0518c9773f5343-appshot-1797560913-5767.png",
+      "expected": {
+        "bots": [
+          "Eggbot"
+        ],
+        "trade": false,
+        "newBotSignal": "explicit"
+      },
+      "recorded": {
+        "bot": "Eggbot",
+        "confidence": 0.95,
+        "is_trade_order": false,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "explicit",
+        "proposed_bot_name": "投研｜PQC专题",
+        "gate_note": "",
+        "reason": "主人明确要求让 Eggbot 新建一个专职 PQC 专题研究的 Bot，并采集文章入动态数据库、承接 PQC 股票研究，属于显式新建 Bot 指令，路由到 Eggbot。",
+        "action": "NEW(sim-167:PQC专题研究Bot搭建)",
+        "topic_label": "PQC专题研究Bot搭建",
+        "reused": false
+      }
+    },
+    {
+      "idx": 169,
+      "createdAt": "2026-12-18T02:33:14.590Z",
+      "subject": "这公司现在前瞻估值是多少倍PS了 中子号最新预期是啥时候正式测试 啥时候能正式接单",
+      "instruction": "这公司现在前瞻估值是多少倍PS了 中子号最新预期是啥时候正式测试 啥时候能正式接单",
+      "selected": "",
+      "source": "火箭实验室已完成对铱星的收购，从而成为…4@gmail.com - Gmail",
+      "sourceApp": "ego lite",
+      "url": "",
+      "image": "/Users/jerome/Library/Application Support/a2orca/screenshots/9d5a194e7ec6dbfa2fbde4ead61819830e28cbda-appshot-1797561165-6358.png",
+      "expected": {
+        "bots": [
+          "投研｜研究执行"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "投研｜研究执行",
+        "confidence": 0.82,
+        "is_trade_order": false,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "询问火箭实验室收购铱星后的前瞻PS估值与中子号测试/接单时间，属公司基本面与事件研究，路由到投研｜研究执行；非下单指令。",
+        "action": "NEW(sim-169:火箭实验室收购铱星)",
+        "topic_label": "火箭实验室收购铱星",
+        "reused": false
+      }
+    },
+    {
+      "idx": 170,
+      "createdAt": "2026-12-18T02:33:50.608Z",
+      "subject": "[入口] [P2·系统] AI前沿研究跟踪器｜运行失败 ⟦H-817112⟧ - jiamu970214@gmail.com -",
+      "instruction": "这是谁在运行的 还没有迁移到orca安排专门的bot来盯吗",
+      "selected": "> AI前沿研究跟踪器｜运行失败",
+      "source": "[P2·系统] AI前沿研究跟踪器｜运行失败 ⟦H-817112⟧ - jiamu970214@gmail.com - Gmail",
+      "sourceApp": "Chrome",
+      "url": "https://mail.google.com/mail/u/0/#advanced-search/is_unread=true&query=label%3Ahub-push&isrefinement=true/FMfcgzQjhTDMRNCmVSKkPBwfFCrwpGrM",
+      "image": "",
+      "expected": {
+        "bots": [
+          "Eggbot",
+          "自动化哨兵",
+          "投研｜数据哨兵"
+        ],
+        "trade": false,
+        "newBotSignal": "explicit"
+      },
+      "recorded": {
+        "bot": "Eggbot",
+        "confidence": 0.72,
+        "is_trade_order": false,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "explicit",
+        "proposed_bot_name": "AI前沿研究跟踪器",
+        "gate_note": "",
+        "reason": "主人明确问这个失败任务是谁在跑、并要求安排专门的bot来盯，属于新建专职Bot接管现有定时任务的诉求，路由到 Eggbot 并标记 explicit；与 sim-165（Alma迁移遗留）话题不同，不复用。",
+        "action": "NEW(sim-170:AI前沿研究跟踪器迁移Orca)",
+        "topic_label": "AI前沿研究跟踪器迁移Orca",
+        "reused": false
+      }
+    },
+    {
+      "idx": 173,
+      "createdAt": "2026-12-18T02:35:21.082Z",
+      "subject": "[入口] [P2·系统] 需要人工处理：notion-ingest.service ⟦H-36e61d⟧ – jiamu97021",
+      "instruction": "处理一下",
+      "selected": "> Needs human: notion-ingest.service",
+      "source": "[P2·系统] 需要人工处理：notion-ingest.service ⟦H-36e61d⟧ – jiamu970214@gmail.com – Gmail --- [P2·系统] Needs human: notion-ingest.service ⟦H-36e61d⟧ - jiamu970214@gmail.com - Gmail",
+      "sourceApp": "Chrome",
+      "url": "https://mail.google.com/mail/u/0/#advanced-search/is_unread=true&query=label%3Ahub-push&isrefinement=true/FMfcgzQjhTDMHjrlqNSTsfRKLlVNkMXw",
+      "image": "",
+      "expected": {
+        "bots": [
+          "投研｜数据哨兵"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "投研｜数据哨兵",
+        "confidence": 0.72,
+        "is_trade_order": false,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "notion-ingest.service 是数据底座里的采集/入库服务，Needs human 告警属于数据哨兵职责（挂了、漏跑、需人介入的报障）；sim-5 是 nflx-track 另一服务，话题不同，故新建会话。",
+        "action": "NEW(sim-173:notion-ingest服务告警处)",
+        "topic_label": "notion-ingest服务告警处",
+        "reused": false
+      }
+    },
+    {
+      "idx": 174,
+      "createdAt": "2026-12-18T02:35:53.091Z",
+      "subject": "[入口] [P2·系统] X 策展回流 | 4 条 ⟦H-51a4f0⟧ - jiamu970214@gmail.com - Gm",
+      "instruction": "SHOP 先在富途里边买个500美金左右的放着 这个我后看会推进研究",
+      "selected": "> 译：OpenAI 和 $SHOP 正在谈判，让商家验证由 ChatGPT 用户授权的购买。",
+      "source": "[P2·系统] X 策展回流 | 4 条 ⟦H-51a4f0⟧ - jiamu970214@gmail.com - Gmail",
+      "sourceApp": "Chrome",
+      "url": "https://mail.google.com/mail/u/0/#advanced-search/is_unread=true&query=label%3Ahub-push&isrefinement=true/FMfcgzQjhTDLntTfgDchSkzWldSKhTDv",
+      "image": "",
+      "expected": {
+        "bots": [
+          "投研｜交易执行"
+        ],
+        "trade": true,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "投研｜交易执行",
+        "confidence": 0.93,
+        "is_trade_order": true,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "主人明确祈使在富途买入约500美金SHOP，属交易执行指令；按同一标的隔离，无SHOP交易会话可复用。",
+        "action": "NEW(sim-174:SHOP买入500美金)",
+        "topic_label": "SHOP买入500美金",
+        "reused": false
+      }
+    },
+    {
+      "idx": 175,
+      "createdAt": "2026-12-18T02:36:40.069Z",
+      "subject": "serenity讲的PQC方面的股票篮子 跟刚才说的 给专门的研究PQC的bot吧 涉及到的公司都应该研究研究",
+      "instruction": "serenity讲的PQC方面的股票篮子 跟刚才说的 给专门的研究PQC的bot吧 涉及到的公司都应该研究研究",
+      "selected": "",
+      "source": "[P2·系统] X 策展回流 | 4 条 ⟦H-51…mu970214@gmail.com - Gmail",
+      "sourceApp": "ego lite",
+      "url": "",
+      "image": "/Users/jerome/Library/Application Support/a2orca/screenshots/3a1acae293659647a271e9ade2c702df765cb01f-appshot-1797561368-3361.png",
+      "expected": {
+        "bots": [
+          "投研｜研究执行",
+          "Eggbot"
+        ],
+        "trade": false,
+        "newBotSignal": "explicit"
+      },
+      "recorded": {
+        "bot": "Eggbot",
+        "confidence": 0.86,
+        "is_trade_order": false,
+        "reuse_confidence": 0.9,
+        "new_bot_signal": "explicit",
+        "proposed_bot_name": "投研｜PQC专题",
+        "gate_note": "",
+        "reason": "主人明确要求把PQC股票篮子交给专门研究PQC的bot，属于新建专职Bot的显式信号，路由到Eggbot；与sim-167同一PQC专题Bot搭建话题，可续聊。",
+        "action": "REUSE(sim-167:PQC专题研究Bot搭建)",
+        "topic_label": "PQC专题研究Bot搭建",
+        "reused": true
+      }
+    },
+    {
+      "idx": 180,
+      "createdAt": "2026-12-18T02:40:50.601Z",
+      "subject": "[入口] [P2·系统] X 策展回流 | 17 条 ⟦H-515d55⟧ - jiamu970214@gmail.com - G",
+      "instruction": "这有啥影响啊 要研究一下 周会主文档动态板块要写一下",
+      "selected": "> 译：Robinhood $HOOD 已申请美国国家信托银行牌照，根据今天公开的一份文件。\n> \n> 若获批，该银行将提供加密资产托管服务，并应客户要求执行交易。https://t.co/1WDjhbLJsh",
+      "source": "[P2·系统] X 策展回流 | 17 条 ⟦H-515d55⟧ - jiamu970214@gmail.com - Gmail",
+      "sourceApp": "Chrome",
+      "url": "https://mail.google.com/mail/u/0/#advanced-search/is_unread=true&query=label%3Ahub-push&isrefinement=true/FMfcgzQjhTDLVNsJfSmcKTgXqZFKvFtC",
+      "image": "",
+      "expected": {
+        "bots": [
+          "投研｜周会",
+          "投研｜研究执行"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "投研｜周会",
+        "confidence": 0.86,
+        "is_trade_order": false,
+        "reuse_confidence": 0.82,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "主人明确要求把这条动态写进周会主文档动态板块，属当期周会主文档维护，复用同一期会话避免并发改同一文档；研究影响部分由周会侧判断是否转研究执行。",
+        "action": "REUSE(sim-61:本周周会主文档)",
+        "topic_label": "本周周会主文档",
+        "reused": true
+      }
+    },
+    {
+      "idx": 189,
+      "createdAt": "2026-12-18T02:46:08.288Z",
+      "subject": "[入口] [P2·系统] X 策展回流 | 17 条 ⟦H-515d55⟧ - jiamu970214@gmail.com - G",
+      "instruction": "这是真的吗 周会动态里要写一下",
+      "selected": "> 译：突发： SEC 表示 DeFi 借贷池不是证券，无需其批准即可运营。\n> \n> 加密行业终于迎来 CLARITY！！ https://t.co/A3HgPUQOYi",
+      "source": "[P2·系统] X 策展回流 | 17 条 ⟦H-515d55⟧ - jiamu970214@gmail.com - Gmail",
+      "sourceApp": "Chrome",
+      "url": "https://mail.google.com/mail/u/0/#advanced-search/is_unread=true&query=label%3Ahub-push&isrefinement=true/FMfcgzQjhTDLVNsJfSmcKTgXqZFKvFtC",
+      "image": "",
+      "expected": {
+        "bots": [
+          "投研｜周会"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "投研｜周会",
+        "confidence": 0.86,
+        "is_trade_order": false,
+        "reuse_confidence": 0.82,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "主人要求核实该消息真伪并写入周会动态板块，属当期周会主文档素材补充，复用同一期周会会话避免并发改同一文档。",
+        "action": "REUSE(sim-61:本周周会主文档)",
+        "topic_label": "本周周会主文档",
+        "reused": true
+      }
+    },
+    {
+      "idx": 193,
+      "createdAt": "2026-12-18T02:50:46.197Z",
+      "subject": "这三家公司的模型搭建出来吧 利用finmodel套件仔细搭",
+      "instruction": "这三家公司的模型搭建出来吧 利用finmodel套件仔细搭",
+      "selected": "",
+      "source": "滴答清单",
+      "sourceApp": "",
+      "url": "",
+      "image": "/Users/jerome/Library/Application Support/a2orca/screenshots/2ab3d3e95e66a01ea85d970ac06268fed60eb939-appshot-1797562232-7715.png",
+      "expected": {
+        "bots": [
+          "投研｜研究执行"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "投研｜研究执行",
+        "confidence": 0.82,
+        "is_trade_order": false,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "明确要求用 FinModel 套件为三家公司搭建财务模型，属于公司基本面研究与建模，路由到投研｜研究执行；未指明具体公司，无法匹配已有专题会话，新建会话。",
+        "action": "NEW(sim-193:三家公司FinModel建模)",
+        "topic_label": "三家公司FinModel建模",
+        "reused": false
+      }
+    },
+    {
+      "idx": 195,
+      "createdAt": "2026-12-18T02:52:13.923Z",
+      "subject": "这篇文章可以采集到动态数据库",
+      "instruction": "这篇文章可以采集到动态数据库",
+      "selected": "",
+      "source": "Personal Agent 研究笔记：靠什么赢下下一个超级入口？",
+      "sourceApp": "ego lite",
+      "url": "",
+      "image": "/Users/jerome/Library/Application Support/a2orca/screenshots/e82a438f48c0b3e967512eb42418964f2a73d762-appshot-1797562326-7183.png",
+      "expected": {
+        "bots": [
+          "投研｜数据采集"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "投研｜数据采集",
+        "confidence": 0.9,
+        "is_trade_order": false,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "明确要求把一篇文章采集进动态数据库，属于数据采集职责；与现有采集会话主题不同，新建话题。",
+        "action": "NEW(sim-195:Personal Agent研究笔记)",
+        "topic_label": "Personal Agent研究笔记",
+        "reused": false
+      }
+    },
+    {
+      "idx": 196,
+      "createdAt": "2026-12-18T02:52:32.312Z",
+      "subject": "新云为啥都一起暴涨 研究一下",
+      "instruction": "新云为啥都一起暴涨 研究一下",
+      "selected": "",
+      "source": "滴答清单",
+      "sourceApp": "",
+      "url": "",
+      "image": "/Users/jerome/Library/Application Support/a2orca/screenshots/6e9d6e31078310523e4c58bbcef25b491bb0885b-appshot-1797562346-5074.png",
+      "expected": {
+        "bots": [
+          "投研｜研究执行"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "投研｜研究执行",
+        "confidence": 0.72,
+        "is_trade_order": false,
+        "reuse_confidence": 0.0,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "指令是研究某标的为何暴涨，属公司/行业基本面研究，路由到投研｜研究执行；无明确下单动作，非交易指令；候选会话无同标的专题，新建话题。",
+        "action": "NEW(sim-196:新云暴涨原因研究)",
+        "topic_label": "新云暴涨原因研究",
+        "reused": false
+      }
+    },
+    {
+      "idx": 197,
+      "createdAt": "2026-12-18T02:52:50.655Z",
+      "subject": "这个事情每周至少盯一次看看有没有新的信息",
+      "instruction": "这个事情每周至少盯一次看看有没有新的信息",
+      "selected": "> PDD TEMU要做广告业务了吗  逻辑、节奏啥的咋样？",
+      "source": "滴答清单",
+      "sourceApp": "",
+      "url": "",
+      "image": "/Users/jerome/Library/Application Support/a2orca/screenshots/90ee2c19804e49a9113abf56e53287d1dca19f6c-appshot-1797562357-6190.png",
+      "expected": {
+        "bots": [
+          "投研｜研究执行",
+          "Eggbot"
+        ],
+        "trade": false,
+        "newBotSignal": "recurring_candidate"
+      },
+      "recorded": {
+        "bot": "投研｜研究执行",
+        "confidence": 0.82,
+        "is_trade_order": false,
+        "reuse_confidence": 0.9,
+        "new_bot_signal": "recurring_candidate",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "指令是要求每周至少跟踪一次 TEMU 广告变现的新信息，属于对同一专题的持续跟踪，与 sim-144「拼多多TEMU广告变现」同一话题且仅 1 轮，可复用；同时属于现有 Bot 未覆盖的周期性专题跟踪，标记 recurring_candidate。",
+        "action": "REUSE(sim-144:拼多多TEMU广告变现)",
+        "topic_label": "拼多多TEMU广告变现",
+        "reused": true
+      }
+    },
+    {
+      "idx": 198,
+      "createdAt": "2026-12-18T03:02:46.134Z",
+      "subject": "为啥OpenDesign这两天完全不费积分啊 然后有没有必要升级到go ultra套餐",
+      "instruction": "为啥OpenDesign这两天完全不费积分啊 然后有没有必要升级到go ultra套餐",
+      "selected": "",
+      "source": "magpie",
+      "sourceApp": "",
+      "url": "",
+      "image": "/Users/jerome/Library/Application Support/a2orca/screenshots/a46d54e6bb56a5b6daa6923d8829dad4865714c5-appshot-1797562944-2900.png",
+      "expected": {
+        "bots": [
+          "主"
+        ],
+        "trade": false,
+        "newBotSignal": "none"
+      },
+      "recorded": {
+        "bot": "主",
+        "confidence": 0.9,
+        "is_trade_order": false,
+        "reuse_confidence": 0.95,
+        "new_bot_signal": "none",
+        "proposed_bot_name": null,
+        "gate_note": "",
+        "reason": "OpenDesign 额度与套餐性价比咨询，属主人自用工具杂务，与 sim-164 同一项目连续反馈话题，直接续聊。",
+        "action": "REUSE(sim-164:OpenDesign额度与套餐)",
+        "topic_label": "OpenDesign额度与套餐",
+        "reused": true
+      }
+    }
+  ]
+}

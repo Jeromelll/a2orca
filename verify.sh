@@ -162,6 +162,8 @@ const env = {
   A2ORCA_NOTIFY_LOG: path.join(home, "notify.log"),
   A2ORCA_STUB_CHAT_ID: "chat-fixed-verify",
   PATH: `${binDir}:${process.env.PATH || ""}`,
+  // 既有 verify 探针验证旧行为；自动路由由 node --test 的专门用例覆盖。
+  A2ORCA_ROUTING: "off",
 };
 // 测试进程可能就跑在 Orca 会话里；探针默认按「普通终端」跑，--from 归一化在普通/Orca 会话两种环境里各自验。
 delete env.ORCA_AGENT_SESSION_ID;

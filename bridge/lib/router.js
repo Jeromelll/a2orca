@@ -1,0 +1,1266 @@
+"use strict";
+
+// A2Orca 按话题自动路由 Phase 1。
+// 同步实现（保持 send.js 同步 API）：按需 OCR（本机 Vision）→ 双源召回（本地 topics + orca search）
+// → Magpie 轻量分类 → 代码硬门（交易双闸 + 五类话题复用策略 + 置信度门槛）→ 四态决策。
+// 任何阶段失败/超时/低置信都静默退回原有通道，不阻塞、不丢单；正文不追加任何路由提示。
+
+const fs = require("node:fs");
+const path = require("node:path");
+const { spawnSync, spawn } = require("node:child_process");
+
+const { loadBotProfiles } = require("./bot-profiles");
+const { findOrca, runOrcaJson } = require("./orca");
+const topics = require("./topics");
+const { shouldUseOCR, recognizeImage, DEICTIC_RE } = require("./ocr");
+
+const MAIN_BOT = "主";
+const TRADE_BOT = "投研｜交易执行";
+const RESEARCH_BOT = "投研｜研究执行";
+const EGG_BOT = "Eggbot";
+
+const ROUTE_TOTAL_BUDGET_MS = 6000;
+const OCR_BUDGET_MS = 1200;
+const SEARCH_BUDGET_MS = 800;
+const LLM_BUDGET_MS = 4000;
+const ROUTE_BUDGET_MARGIN_MS = 100;
+const ROUTED_TITLE_MAX = 80;
+const SEARCH_LIMIT = 20;
+const MAX_LLM_CANDIDATES = 15;
+const REUSE_CONFIDENCE_MIN = 0.72;
+const LOW_CONFIDENCE_MIN = 0.60;
+const TRADE_CONFIDENCE_MIN = 0.88;
+
+const MAGPIE_DEFAULT_URL = "http://127.0.0.1:3425/v1/chat/completions";
+const MODEL_CHAIN = [
+  "deepseek/deepseek-flash",
+  "volcengine/deepseek-v4.1-flash-1214",
+  "opencode-go/deepseek-v4.1-flash-fast",
+];
+
+// 与 Eggbot replay_router_exp.py 的 TRADE_NEGATION_RE 完全一致。
+const TRADE_NEGATION_RE = /(不用真的下单|不真的下单|先不下单|不要下单|别下单|不下单|先看看能否做空|能不能做空|能否做空|是不是最好避一避|要不要买|要不要卖|值不值得买|能不能买|有没有交易机会|比较有交易机会|模拟仓|纸面|迁移到orca|每日交易日报)/;
+
+const TRADE_ACTION_WORDS =
+  "买|卖|加仓|减仓|平仓|清仓|建仓|开仓|做多|做空|下单|撤单|挂单|补仓|保证金|条件单|成交|止损|止盈|开空|开多";
+const TRADE_ACTION_RE = new RegExp(`(?:${TRADE_ACTION_WORDS})`);
+// 明确带数量/价格/保证金的祈使表达（用于区分真实订单与纯讨论；5 条真实订单全部命中）。
+const STRONG_ORDER_RE = new RegExp(
+  `(?:(?:${TRADE_ACTION_WORDS})[^。；;\\n]{0,12}\\d|\\d[^。；;\\n]{0,10}(?:${TRADE_ACTION_WORDS}))`
+);
+// 仅在「没有强订单形态」时拦截问句/讨论/评级讨论，避免误杀「买5%的ANT 后续再研究」。
+const TRADE_DISCUSSION_RE =
+  /怎么看|怎么看待|如何看|看下|分析|讨论|研究|观点|看法|差异|评级|逻辑|是否|该不该|用不用|买不买|卖不卖|值不值|什么|意思|[?？]|吗/;
+
+function clamp01(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(0, Math.min(1, n));
+}
+
+function safeIso(value, fallbackMs) {
+  const ms = topics.toMs(value);
+  if (ms != null) return new Date(ms).toISOString();
+  return new Date(fallbackMs != null ? fallbackMs : Date.now()).toISOString();
+}
+
+function normalizeNow(now) {
+  if (typeof now === "function") {
+    const v = now();
+    const ms = topics.toMs(v);
+    return ms == null ? Date.now() : ms;
+  }
+  const ms = topics.toMs(now);
+  return ms == null ? Date.now() : ms;
+}
+
+function hasPositiveTradeAction(instruction) {
+  const text = String(instruction == null ? "" : instruction);
+  // 研报里的「买入评级/买入逻辑」等名词不算下单动作词。
+  const stripped = text.replace(
+    /买入评级|卖出评级|增持评级|减持评级|评级|买入逻辑|卖出逻辑|买入理由|卖出理由|买入建议|卖出建议|增持建议|减持建议|研报原文|研报/g,
+    " "
+  );
+  if (!TRADE_ACTION_RE.test(stripped)) return false;
+  if (STRONG_ORDER_RE.test(text)) return true;
+  if (TRADE_DISCUSSION_RE.test(text)) return false;
+  return true;
+}
+
+function detectExplicitBotRequest(instruction) {
+  const s = String(instruction == null ? "" : instruction);
+  if (!s.trim()) return false;
+  return (
+    /(?:让\s*egg\s*bot|eggbot)[^。！？\n]{0,40}(?:建|创建|搭建|开)/i.test(s) ||
+    /(?:建|创建|搭建|新建)[^。！？\n]{0,20}bot/i.test(s) ||
+    /安排(?:一个)?专门的?[^。！？\n]{0,20}bot/i.test(s) ||
+    /专门的?[^。！？\n]{0,20}(?:研究|盯|跟踪)[^。！？\n]{0,15}bot/i.test(s) ||
+    /给专门的?[^。！？\n]{0,20}bot/i.test(s) ||
+    /(?:让|给)\s*专门的?[^。！？\n]{0,20}bot/i.test(s)
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 正文解析 / 显式覆盖
+// ---------------------------------------------------------------------------
+function parseComposedBody(body, subject) {
+  const text = String(body == null ? "" : body);
+  const subjectText = String(subject == null ? "" : subject).trim();
+  const pick = (re) => {
+    const m = text.match(re);
+    return m ? String(m[1] || "").trim() : "";
+  };
+  const source = pick(/^来源：([^\n]+)/m);
+  const sourceApp = pick(/^来源 App：([^\n]+)/m);
+  const url = pick(/^URL：([^\n]+)/m);
+  const selectedMatch = text.match(/选中内容[^：]*：\n([\s\S]+?)(?:\n\n指令：|\n\n文件：|$)/);
+  const selected = selectedMatch ? String(selectedMatch[1] || "").trim() : "";
+  const images = [];
+  const imgRe = /原图文件：([^\n]+)/g;
+  let m;
+  while ((m = imgRe.exec(text))) {
+    const p = String(m[1] || "").trim();
+    if (p) images.push(p);
+  }
+  const image = images[0] || "";
+  let instruction = subjectText;
+  const idx = text.lastIndexOf("指令：");
+  if (idx >= 0) {
+    const tail = text.slice(idx + "指令：".length).trim();
+    if (tail) instruction = tail;
+  }
+  return { source, sourceApp, url, selected, image, images, instruction };
+}
+
+function parseOverrides(instruction, profiles = []) {
+  const original = String(instruction == null ? "" : instruction);
+  let working = original.replace(/^\s+/, "");
+  const tokens = [];
+  let bot = null;
+  let newChat = false;
+  for (;;) {
+    const m = working.match(/^@([^\s@]+)(?:\s+|$)/);
+    if (!m) break;
+    const word = m[1];
+    let consumed = false;
+    if (word === "主") {
+      bot = MAIN_BOT;
+      consumed = true;
+    } else if (word === "新会话") {
+      newChat = true;
+      consumed = true;
+    } else {
+      const lower = word.toLowerCase();
+      const found =
+        profiles.find((p) => p && p.name === word) ||
+        profiles.find((p) => p && String(p.name || "").toLowerCase() === lower);
+      if (found) {
+        bot = found.name;
+        consumed = true;
+      }
+    }
+    if (!consumed) break;
+    tokens.push(`@${word}`);
+    working = working.slice(m[0].length);
+  }
+  if (!tokens.length) {
+    return { instruction: original, bot: null, newChat: false, tokens: [] };
+  }
+  return { instruction: working.replace(/^\s+/, ""), bot, newChat, tokens };
+}
+
+function stripOverridesFromSubject(subject, profiles = []) {
+  const raw = String(subject == null ? "" : subject);
+  const m = raw.match(/^((?:\[[^\]]+\]\s*)*)([\s\S]*)$/);
+  const prefix = m ? m[1] || "" : "";
+  const rest = m ? m[2] || "" : raw;
+  const over = parseOverrides(rest, profiles);
+  if (!over.tokens.length) return raw;
+  return `${prefix}${over.instruction}`.trim();
+}
+
+function replaceInstructionTail(body, originalInstruction, newInstruction) {
+  const text = String(body == null ? "" : body);
+  const idx = text.lastIndexOf("指令：");
+  if (idx < 0) return null;
+  const tail = text.slice(idx + "指令：".length);
+  const orig = String(originalInstruction == null ? "" : originalInstruction).trim();
+  if (!orig || tail.trim() !== orig) return null;
+  return `${text.slice(0, idx + "指令：".length)}${newInstruction}`;
+}
+
+function summarizeCore({ subject, instruction }) {
+  let s = String(subject == null ? "" : subject).trim();
+  s = s.replace(/^\[(?:入口|新会话)\]\s*/i, "").trim();
+  if (!s || s === "未命名") {
+    s = String(instruction == null ? "" : instruction).replace(/\s+/g, " ").trim();
+  }
+  return s || "未命名";
+}
+
+function buildRoutedTitle({ topicLabel, subject, instruction }) {
+  const label = String(topicLabel == null ? "" : topicLabel).trim();
+  if (!label) return null;
+  const prefix = `[${label}] `;
+  const core = summarizeCore({ subject, instruction });
+  const chars = Array.from(`${prefix}${core}`);
+  if (chars.length <= ROUTED_TITLE_MAX) return chars.join("");
+  return chars.slice(0, ROUTED_TITLE_MAX).join("");
+}
+
+// ---------------------------------------------------------------------------
+// LLM prompt / payload / response
+// ---------------------------------------------------------------------------
+function normalizeKeywords(value) {
+  const list = Array.isArray(value) ? value : value == null ? [] : [value];
+  const out = [];
+  for (const item of list) {
+    const s = String(item == null ? "" : item).trim();
+    if (s && !out.includes(s)) out.push(s);
+  }
+  return out;
+}
+
+function buildRouterPrompt({ profiles = [], parsed = {}, ocrText = "", candidates = [] } = {}) {
+  const botLines =
+    profiles.length > 0
+      ? profiles.map((b) => `- ${b.name}: ${b.summary || ""}`).join("\n")
+      : "- 主: 默认兜底";
+  const candLines = candidates.length
+    ? candidates
+        .map((c) => {
+          const topic = c.topic != null ? c.topic : c.topicLabel || "";
+          const last = c.lastSnippet != null ? c.lastSnippet : c.last_snippet || "";
+          return `- chatId=${c.chatId} | bot=${c.bot} | topic=${topic} | turns=${c.turns || 0} | last=${String(last).slice(0, 70)}`;
+        })
+        .join("\n")
+    : "(无候选旧会话)";
+
+  const system = `你是 A2Orca 的指令路由引擎。根据主人发来的指令与上下文，只输出一个合法 JSON 对象，不要输出任何额外文字或 markdown 围栏。
+
+## 可用 Bot 名录
+${botLines}
+
+## 关键路由规则
+1. 优先路由到职责明确匹配的专职 Bot；不确定、跨领域综合、纯个人杂务（鼠标/信用卡/退款/VPN/通用问答/网站前端改版）或低置信度时路由到「主」。
+2. 【交易执行红线】只有当「主人指令(instruction)」本身是明确的下单/加仓/减仓/平仓/清仓/做多/做空/撤单/追加或调整保证金/条件单/记录已成交账本的**祈使执行指令**时，才设置 is_trade_order=true 并路由到「投研｜交易执行」。
+   - 绝对禁止仅因「选中内容/研报原文」里出现买入/卖出/目标价而判定为交易指令！
+   - 询问/讨论/假设/研究（如「能不能做空」「不用真的下单」「是不是最好避一避」「哪些有交易机会」「看法差异」）必须 is_trade_order=false，绝对不能进「投研｜交易执行」！
+   - 迁移定时任务/查账户内部划转告警不是交易下单，is_trade_order=false。
+3. 【专业域区分】
+   - 明确说放/写进「周会主文档/周会动态板块」→「投研｜周会」；
+   - 公司/行业/股票基本面研究、算空间、搭模型(FinModel)、对比标的 →「投研｜研究执行」；
+   - 采集文章/群消息/新数据源进动态数据库、新增或停采数据源 →「投研｜数据采集」；
+   - 数据底座/服务报错、断更、Needs human、登录过期 →「投研｜数据哨兵」；
+   - Agent/worktree 会话卡死、跑太久、断网恢复 →「系统｜会话哨兵」；
+   - Alma 定时任务迁移/失败重试/频率调整 →「自动化哨兵」（但若明确要求建新专职 Bot 接管，则 bot 选 Eggbot 且 new_bot_signal=explicit）；
+   - HKSI/专业投资者/持牌代表/小册子/卷一/审裁处/考试题 →「备考｜HKSI」；
+   - 黑客松/比赛/赏金适不适合参加 →「参赛」；
+   - A2Orca 本身的图标/AppShot/插件/故障 →「A2ORCA」；
+   - 明确点名「让量化bot…」「给量化bot…」→「量化」；明确点名「让eggbot建…」或要求「安排专门的bot来…」→「Eggbot」且 new_bot_signal="explicit"。
+   - 要求长期周期性跟踪某个现有 Bot 未覆盖的独立专题（如「每周至少盯一次看有无新信息」）→ new_bot_signal="recurring_candidate"（当下主路由仍给最合适已有 Bot）。
+4. 【动态话题与旧会话复用（按任务形态定话题粒度）】
+   - 提炼简短规范话题标签 topic_label（3-12字），并按以下粒度判断「是否属于同一话题续聊」：
+     a) 期次/单文档维护型（如「投研｜周会」的当期周会主文档素材补充与修改）：同一周/当期周会的动态补充、配图、图表归入同一期话题（如「本周周会主文档」），避免多会话并发改同一文档撞车。
+     b) 标的/专题研究型（如「投研｜研究执行」）：同一家公司或同一产业链专题的后续追问、对比、空间测算、跟踪归入同一专题会话（如「敏芯股份/OpenAI端侧」「拼多多TEMU广告」「PQC专题」）。
+     c) 同项目连续反馈型（如对同一网站/产品如 ThesisMethod、A2Orca、OpenDesign 的连续 UI/性能/额度反馈）：归入同一项目优化会话（如「ThesisMethod体验优化」「OpenDesign额度与套餐」）。
+     d) 备考模块型（如「备考｜HKSI」）：同一知识模块（如「HKSI卷一·专业投资者」「HKSI卷一·小册子背诵点」）的连问归入同一会话；不同章节/主题新开会话。
+     e) 交易执行型（「投研｜交易执行」）：严格按「同一标的」隔离，不同标的绝不复用；不同交易不混入同一会话。
+   - 只有当候选会话与当前消息按上述粒度属于同一话题、属于同一目标 Bot 且 turns < 12 时，填 reuse_chat_id 和 reuse_confidence（0-1）；不相关或不确定则填 null（宁可新建清晰话题会话，也不串话题）。
+
+输出 JSON 字段：
+{"bot": string, "confidence": float, "is_trade_order": bool, "topic_label": string, "search_keywords": [string], "reuse_chat_id": string|null, "reuse_confidence": float, "new_bot_signal": "explicit"|"recurring_candidate"|"none", "proposed_bot_name": string|null, "reason": string}`;
+
+  const p = parsed || {};
+  const user = `来源：${p.source || ""}
+来源 App：${p.sourceApp || ""}
+URL：${String(p.url || "").slice(0, 120)}
+主人指令(instruction)：${String(p.instruction || "").slice(0, 500)}
+选中内容(quoted，仅作背景参考，不作为交易命令主体)：${String(p.selected || "").slice(0, 500)}
+截图OCR(仅作背景参考)：${String(ocrText || "").slice(0, 450)}
+
+候选活跃话题会话：
+${candLines}`;
+  return { system, user };
+}
+
+function parseModelContent(content) {
+  if (content == null) return null;
+  if (typeof content === "object") return content;
+  let s = String(content).trim();
+  if (!s) return null;
+  s = s.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+  try {
+    return JSON.parse(s);
+  } catch {
+    /* 继续尝试截取花括号 */
+  }
+  const first = s.indexOf("{");
+  const last = s.lastIndexOf("}");
+  if (first >= 0 && last > first) {
+    try {
+      return JSON.parse(s.slice(first, last + 1));
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function normalizePrediction(raw) {
+  let value = raw;
+  if (typeof value === "string") value = parseModelContent(value);
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return { ok: false, error: "invalid prediction object" };
+  }
+  const bot = String(value.bot == null ? "" : value.bot).trim();
+  if (!bot) return { ok: false, error: "missing bot" };
+  const signalRaw = String(value.new_bot_signal == null ? "none" : value.new_bot_signal).trim();
+  const newBotSignal = ["explicit", "recurring_candidate", "none"].includes(signalRaw) ? signalRaw : "none";
+  let reuseChatId = value.reuse_chat_id == null ? null : String(value.reuse_chat_id).trim();
+  if (!reuseChatId) reuseChatId = null;
+  const proposedRaw = value.proposed_bot_name == null ? null : String(value.proposed_bot_name).trim();
+  const keywords = normalizeKeywords(Array.isArray(value.search_keywords) ? value.search_keywords : []).slice(0, 16);
+  const prediction = {
+    bot,
+    confidence: clamp01(value.confidence),
+    is_trade_order: value.is_trade_order === true,
+    topic_label: String(value.topic_label == null ? "" : value.topic_label).trim().slice(0, 80),
+    search_keywords: keywords,
+    reuse_chat_id: reuseChatId,
+    reuse_confidence: clamp01(value.reuse_confidence),
+    new_bot_signal: newBotSignal,
+    proposed_bot_name: proposedRaw || null,
+    reason: String(value.reason == null ? "" : value.reason).trim().slice(0, 1000),
+  };
+  return { ok: true, prediction };
+}
+
+function defaultCurlArgs({ url, token, timeoutMs, data = null }) {
+  return [
+    "-sS",
+    "--noproxy",
+    "*",
+    "--max-time",
+    (timeoutMs / 1000).toFixed(3),
+    "-X",
+    "POST",
+    url,
+    "-H",
+    `Authorization: Bearer ${token}`,
+    "-H",
+    "Content-Type: application/json",
+    "--data-binary",
+    data != null ? data : "@-",
+  ];
+}
+
+function callRouterLLM({
+  profiles = [],
+  parsed = {},
+  ocrText = "",
+  candidates = [],
+  env = process.env,
+  budgetMs = LLM_BUDGET_MS,
+  timeoutMs = null,
+  curlRunner = null,
+} = {}) {
+  const started = Date.now();
+  const forcedTotal = Number(timeoutMs != null ? timeoutMs : budgetMs);
+  const total =
+    Number.isFinite(forcedTotal) && forcedTotal > 0
+      ? Math.min(forcedTotal, LLM_BUDGET_MS)
+      : LLM_BUDGET_MS;
+  const deadline = started + total;
+  const { system, user } = buildRouterPrompt({ profiles, parsed, ocrText, candidates });
+  const url = String(env.A2ORCA_MAGPIE_URL || MAGPIE_DEFAULT_URL);
+  const token = String(env.A2ORCA_MAGPIE_TOKEN || env.A2ORCA_MAGPIE_AUTH || "magpie").replace(
+    /^Bearer\s+/i,
+    ""
+  );
+  const curl = String(env.A2ORCA_CURL || "curl");
+  const attempts = [];
+  let lastError = "";
+
+  for (const model of MODEL_CHAIN) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      lastError = lastError || "LLM budget exhausted";
+      break;
+    }
+    const attemptTimeout = Math.max(1, Math.floor(remaining));
+    const payload = {
+      model,
+      messages: [
+        { role: "system", content: system },
+        { role: "user", content: user },
+      ],
+      thinking: { type: "disabled" },
+      response_format: { type: "json_object" },
+      temperature: 0,
+      max_tokens: 450,
+    };
+    const input = JSON.stringify(payload);
+    const curlArgs = defaultCurlArgs({ url, token, timeoutMs: attemptTimeout, data: input });
+    let run;
+    try {
+      if (typeof curlRunner === "function") {
+        run = curlRunner(curlArgs, { input, timeoutMs: attemptTimeout, env, model, payload, url });
+      } else {
+        const args = curlArgs;
+        run = spawnSync(curl, args, {
+          input,
+          encoding: "utf8",
+          timeout: attemptTimeout,
+          killSignal: "SIGKILL",
+          maxBuffer: 4 * 1024 * 1024,
+          stdio: ["pipe", "pipe", "pipe"],
+          env,
+        });
+      }
+    } catch (e) {
+      run = { error: e, status: null, stdout: "", stderr: String((e && e.message) || e) };
+    }
+    if (typeof run === "string") run = { status: 0, stdout: run, stderr: "" };
+    if (!run || run.error || (run.status != null && run.status !== 0)) {
+      const errMessage = run && run.error ? run.error.message || run.error.code || String(run.error) : `curl exit ${run && run.status}`;
+      lastError = errMessage;
+      attempts.push({ model, ok: false, error: errMessage });
+      continue;
+    }
+    const stdout = String(run.stdout || "").trim();
+    let response = null;
+    try {
+      response = JSON.parse(stdout);
+    } catch {
+      const first = stdout.indexOf("{");
+      const last = stdout.lastIndexOf("}");
+      if (first >= 0 && last > first) {
+        try {
+          response = JSON.parse(stdout.slice(first, last + 1));
+        } catch {
+          response = null;
+        }
+      }
+    }
+    if (!response) {
+      lastError = "invalid response JSON";
+      attempts.push({ model, ok: false, error: lastError });
+      continue;
+    }
+    const content =
+      response && response.choices && response.choices[0] && response.choices[0].message
+        ? response.choices[0].message.content
+        : null;
+    const rawPrediction = typeof content === "string" ? parseModelContent(content) : content;
+    if (!rawPrediction) {
+      lastError = "empty or invalid message content";
+      attempts.push({ model, ok: false, error: lastError });
+      continue;
+    }
+    const normalized = normalizePrediction(rawPrediction);
+    if (!normalized.ok) {
+      lastError = normalized.error;
+      attempts.push({ model, ok: false, error: lastError });
+      continue;
+    }
+    attempts.push({ model, ok: true });
+    return {
+      ok: true,
+      prediction: normalized.prediction,
+      model,
+      ms: Date.now() - started,
+      attempts,
+    };
+  }
+  return { ok: false, error: lastError || "LLM failed", ms: Date.now() - started, attempts };
+}
+
+// ---------------------------------------------------------------------------
+// 双源召回
+// ---------------------------------------------------------------------------
+function buildSearchQuery(parsed = {}, ocrText = "") {
+  const parts = [
+    String(parsed.instruction || "").trim(),
+    String(parsed.selected || "").slice(0, 160).trim(),
+    String(parsed.source || "").trim(),
+    String(ocrText || "").slice(0, 160).trim(),
+  ].filter(Boolean);
+  return parts.join(" ").replace(/\s+/g, " ").trim().slice(0, 200);
+}
+
+function mapCwdToBot(cwd, profiles = []) {
+  const raw = String(cwd == null ? "" : cwd).replace(/^path:/, "").trim();
+  if (!raw) return "";
+  let normalized = raw;
+  try {
+    normalized = path.resolve(raw);
+  } catch {
+    /* 保留原始字符串 */
+  }
+  for (const profile of profiles) {
+    if (!profile) continue;
+    const home = profile.home ? path.resolve(profile.home) : "";
+    if (home && (normalized === home || normalized.startsWith(home + path.sep))) return profile.name;
+    if (profile.dir) {
+      const marker = `/.orca/bots/${profile.dir}`;
+      const idx = raw.indexOf(marker);
+      if (idx >= 0) {
+        const tail = raw.slice(idx + marker.length);
+        if (!tail || tail.startsWith("/") || tail.startsWith(path.sep)) return profile.name;
+      }
+    }
+  }
+  return "";
+}
+
+function normalizeSearchHits(raw, profiles, nowMs) {
+  let data = raw;
+  if (typeof data === "string") {
+    try {
+      data = JSON.parse(data);
+    } catch {
+      return [];
+    }
+  }
+  if (!data) return [];
+  let hits = [];
+  if (Array.isArray(data)) hits = data;
+  else if (data.result && Array.isArray(data.result.hits)) hits = data.result.hits;
+  else if (data.result && Array.isArray(data.result.results)) hits = data.result.results;
+  else if (Array.isArray(data.hits)) hits = data.hits;
+  else return [];
+
+  const out = [];
+  for (const hit of hits) {
+    if (!hit || typeof hit !== "object") continue;
+    const ss = hit.structuredSession && typeof hit.structuredSession === "object" ? hit.structuredSession : {};
+    // 必须取 structuredSession.sessionId（顶层 sessionId 是 pi 内部文件 id，不是 chatId）。
+    const rawId = ss.sessionId != null ? ss.sessionId : ss.session_id;
+    if (rawId == null || !String(rawId).trim()) continue;
+    const chatId = String(rawId).trim();
+    const title = String(ss.title || hit.title || ss.name || "").trim();
+    if (topics.isExcludedSession({ title, chatId })) continue;
+    const cwd =
+      ss.cwd || ss.worktreePath || ss.worktree || ss.worktree_path || hit.cwd || hit.worktree || "";
+    let bot = mapCwdToBot(cwd, profiles);
+    if (!bot) {
+      const named = String(ss.bot || ss.botName || hit.bot || "").trim();
+      if (named && profiles.some((p) => p && p.name === named)) bot = named;
+    }
+    const lastRaw =
+      ss.lastActivityAt ||
+      ss.updatedAt ||
+      ss.lastUsedAt ||
+      hit.updatedAt ||
+      hit.lastUsedAt ||
+      hit.mtime ||
+      ss.createdAt ||
+      hit.createdAt;
+    const createdRaw = ss.createdAt || hit.createdAt || lastRaw;
+    const lastUsedAt = safeIso(lastRaw, nowMs);
+    const createdAt = safeIso(createdRaw, nowMs);
+    const lastMs = topics.toMs(lastUsedAt) == null ? nowMs : topics.toMs(lastUsedAt);
+    const policy = topics.policyForBot(bot);
+    const topicLabel = String(ss.topicLabel || hit.topicLabel || title || "").trim();
+    const keywords = Array.isArray(ss.keywords)
+      ? ss.keywords
+      : Array.isArray(hit.keywords)
+        ? hit.keywords
+        : [];
+    const lastSnippet = String(hit.snippet || ss.lastSnippet || ss.summary || title || "").slice(0, 200);
+    const periodKey =
+      ss.periodKey ||
+      hit.periodKey ||
+      (policy.kind === "weekly" ? topics.meetingPeriodKey(lastMs) : null);
+    const symbol =
+      ss.symbol ||
+      hit.symbol ||
+      (policy.kind === "trade" ? topics.extractSymbol(topicLabel) : null);
+    out.push({
+      chatId,
+      bot,
+      topic: topicLabel,
+      topicLabel,
+      keywords: normalizeKeywords(keywords),
+      turns: Number(ss.turns != null ? ss.turns : hit.turns != null ? hit.turns : ss.turnCount) || 0,
+      messageCount: Number(ss.messageCount != null ? ss.messageCount : hit.messageCount) || 0,
+      lastSnippet,
+      lastUsedAt,
+      createdAt,
+      periodKey,
+      symbol,
+      title,
+      source: "search",
+    });
+  }
+  return out;
+}
+
+function localTopicCandidates(store, nowMs) {
+  const out = [];
+  for (const entry of Array.isArray(store && store.topics) ? store.topics : []) {
+    if (!entry || !entry.chatId) continue;
+    if (topics.isExcludedSession({ title: entry.title, chatId: entry.chatId })) continue;
+    const lastMs =
+      topics.toMs(entry.lastUsedAt) != null
+        ? topics.toMs(entry.lastUsedAt)
+        : topics.toMs(entry.createdAt) != null
+          ? topics.toMs(entry.createdAt)
+          : nowMs;
+    if (nowMs - lastMs > topics.ACTIVE_TOPIC_WINDOW_MS) continue;
+    out.push({
+      chatId: String(entry.chatId),
+      bot: String(entry.bot || ""),
+      topic: entry.topicLabel || "",
+      topicLabel: entry.topicLabel || "",
+      keywords: normalizeKeywords(entry.keywords),
+      turns: Number(entry.turns) || 0,
+      messageCount: Number(entry.messageCount) || 0,
+      lastSnippet: entry.lastSnippet || "",
+      lastUsedAt: entry.lastUsedAt || null,
+      createdAt: entry.createdAt || null,
+      periodKey: entry.periodKey || null,
+      symbol: entry.symbol || null,
+      title: entry.title || "",
+      source: "local",
+    });
+  }
+  return out;
+}
+
+function rankCandidates(candidates, query, nowMs) {
+  const q = String(query || "").toLowerCase();
+  const windowMs = topics.ACTIVE_TOPIC_WINDOW_MS || 30 * 24 * 3600 * 1000;
+  const scored = candidates.map((c) => {
+    let score = 0;
+    const terms = [c.topicLabel, ...(Array.isArray(c.keywords) ? c.keywords : [])];
+    for (const term of terms) {
+      const s = String(term || "").toLowerCase();
+      if (s.length >= 2 && q.includes(s)) score += 3;
+    }
+    const last = topics.toMs(c.lastUsedAt);
+    if (last != null) score += Math.max(0, Math.min(1, (last - (nowMs - windowMs)) / windowMs));
+    // 冷启动优先：本地 topics.json 的活跃话题先进入候选视野。
+    if (c.source === "local") score += 2;
+    return { c, score };
+  });
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, MAX_LLM_CANDIDATES).map((x) => x.c);
+}
+
+function mergeCandidates(local, search) {
+  const map = new Map();
+  for (const c of [...local, ...search]) {
+    if (!c || !c.chatId) continue;
+    if (!map.has(c.chatId)) map.set(c.chatId, c);
+  }
+  return [...map.values()];
+}
+
+// ---------------------------------------------------------------------------
+// 提议
+// ---------------------------------------------------------------------------
+function buildProposalText(proposal) {
+  const p = proposal || {};
+  const keywords = Array.isArray(p.keywords) && p.keywords.length ? p.keywords.join("、") : "无";
+  const days = Array.isArray(p.days) && p.days.length ? p.days.join("、") : "";
+  return `【建 Bot 提议】未归属话题「${p.topicLabel || ""}」在 14 天内出现 ${p.count || 0} 次（日期：${days}；关键词：${keywords}）。建议新建专职 Bot：${p.proposedBotName || ""}。请 Eggbot 评估并发起 orca bot create --offer 建 Bot 确认卡。`;
+}
+
+function spawnProposal(proposal, { env = process.env, spawnFn = spawn, cliPath = null } = {}) {
+  if (!proposal || !proposal.topicLabel) return false;
+  if (String(env.A2ORCA_PROPOSAL_SPAWN || "") === "0") return false;
+  const cli = cliPath || path.join(__dirname, "..", "a2orca");
+  const instruction = proposal.instruction || buildProposalText(proposal);
+  const args = [
+    "send",
+    "--bot",
+    EGG_BOT,
+    "--new-chat",
+    "--from",
+    "app:a2orca",
+    "--instruction",
+    instruction,
+  ];
+  try {
+    const child = spawnFn(process.execPath, [cli, ...args], {
+      detached: true,
+      stdio: "ignore",
+      env: { ...env, A2ORCA_ROUTING: "off" },
+    });
+    if (child && typeof child.on === "function") child.on("error", () => {});
+    if (child && typeof child.unref === "function") child.unref();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function commitRouteSuccess({
+  routeMeta = null,
+  bot = null,
+  chatId = null,
+  launched = false,
+  mode = null,
+  subject = "",
+  title = null,
+  env = process.env,
+  now = Date.now(),
+  spawnFn = null,
+} = {}) {
+  if (!routeMeta || typeof routeMeta !== "object") return { proposal: null };
+  if (routeMeta.action === "off") return { proposal: null };
+  let recorded = null;
+  try {
+    recorded = topics.updateTopics(
+      (store) =>
+        topics.applyRouteSuccess(store, {
+          routeMeta,
+          chatId,
+          bot: bot || routeMeta.bot,
+          launched: Boolean(launched),
+          mode,
+          subject,
+          title,
+          now,
+        }),
+      { env, now }
+    );
+  } catch {
+    return { proposal: null };
+  }
+  const proposal = (recorded && recorded.proposal) || null;
+  if (proposal) {
+    if (!proposal.instruction) proposal.instruction = buildProposalText(proposal);
+    spawnProposal(proposal, spawnFn ? { env, spawnFn } : { env });
+  }
+  return { proposal };
+}
+
+// ---------------------------------------------------------------------------
+// 路由主入口
+// ---------------------------------------------------------------------------
+function baseRouteMeta({ bot, action = "off", reason = "" } = {}) {
+  return {
+    mode: "auto",
+    action,
+    deliveryAction: action,
+    bot: bot || MAIN_BOT,
+    predictedBot: null,
+    confidence: 0,
+    isTradeOrder: false,
+    topicLabel: "",
+    keywords: [],
+    reuseChatId: null,
+    reuseConfidence: 0,
+    newBotSignal: "none",
+    proposedBotName: null,
+    reason: reason || "",
+    gateNote: "",
+    ocrUsed: false,
+    ocrMs: 0,
+    searchMs: 0,
+    llmMs: 0,
+    totalMs: 0,
+    degraded: false,
+    manualBot: false,
+    manualBotName: null,
+    override: null,
+    priorChatId: null,
+    proposal: null,
+    llmOk: false,
+    model: null,
+    rejectedReuseReason: null,
+  };
+}
+
+function resolveRoute(opts = {}) {
+  const realStart = Date.now();
+  const env = opts.env || process.env;
+  const deps = { ...(opts.deps && typeof opts.deps === "object" ? opts.deps : {}) };
+  if (typeof opts.predict === "function" && typeof deps.predict !== "function") deps.predict = opts.predict;
+  if (typeof opts.search === "function" && typeof deps.search !== "function") deps.search = opts.search;
+  if (typeof opts.ocr === "function" && typeof deps.ocr !== "function") deps.ocr = opts.ocr;
+  if (typeof opts.curlRunner === "function" && typeof deps.curlRunner !== "function") deps.curlRunner = opts.curlRunner;
+  const subjectIn = String(opts.subject == null ? "" : opts.subject);
+  const bodyIn = String(opts.body == null ? "" : opts.body);
+  const origBot = String(opts.bot == null || !String(opts.bot).trim() ? MAIN_BOT : opts.bot).trim();
+  const origMode = opts.mode === "new" ? "new" : "entry";
+
+  if (env.A2ORCA_ROUTING === "off") {
+    const meta = baseRouteMeta({ bot: origBot, action: "off", reason: "routing_off" });
+    return {
+      skipped: true,
+      bot: origBot,
+      mode: origMode,
+      subject: subjectIn,
+      body: bodyIn,
+      chatId: null,
+      title: null,
+      routeMeta: meta,
+      proposal: null,
+    };
+  }
+
+  let profiles = [];
+  try {
+    if (Array.isArray(opts.profiles)) profiles = opts.profiles;
+    else if (Array.isArray(deps.profiles)) profiles = deps.profiles;
+    else profiles = loadBotProfiles({ env });
+  } catch {
+    profiles = [];
+  }
+
+  const rawParsed = parseComposedBody(bodyIn, subjectIn);
+  const overInfo = parseOverrides(rawParsed.instruction, profiles);
+  const parsed = { ...rawParsed };
+  let bodyOut = bodyIn;
+  let subjectOut = subjectIn;
+  if (overInfo.tokens.length > 0) {
+    parsed.instruction = overInfo.instruction;
+    const replaced = replaceInstructionTail(bodyIn, rawParsed.instruction, overInfo.instruction);
+    if (replaced != null) bodyOut = replaced;
+    subjectOut = stripOverridesFromSubject(subjectIn, profiles);
+  } else {
+    parsed.instruction = overInfo.instruction;
+  }
+
+  const logicalNow = normalizeNow(opts.now);
+  const manualName = origBot && origBot !== MAIN_BOT ? origBot : null;
+  const manual = Boolean(manualName);
+  const forcedTarget = manual ? manualName : overInfo.bot || null;
+  const forceNew = Boolean(overInfo.newChat);
+  const overrideMeta =
+    overInfo.tokens.length > 0
+      ? { bot: overInfo.bot || null, newChat: overInfo.newChat, tokens: overInfo.tokens.slice() }
+      : null;
+
+  const budget = opts.budget && typeof opts.budget.remainingMs === "function" ? opts.budget : null;
+  const available = budget ? Math.max(0, budget.remainingMs()) : ROUTE_TOTAL_BUDGET_MS;
+  const totalLimit = Math.min(ROUTE_TOTAL_BUDGET_MS, available);
+  const deadline = realStart + totalLimit;
+  const remaining = () => deadline - Date.now();
+  const stageTimeout = (cap) => {
+    const rem = remaining();
+    if (rem <= ROUTE_BUDGET_MARGIN_MS) return 0;
+    return Math.max(1, Math.floor(Math.min(cap, rem - ROUTE_BUDGET_MARGIN_MS)));
+  };
+
+  // 1) 按需 OCR（只作背景，不参与交易判定）
+  let ocrText = "";
+  let ocrUsed = false;
+  let ocrMs = 0;
+  if (
+    shouldUseOCR({
+      image: parsed.image,
+      selected: parsed.selected,
+      instruction: parsed.instruction,
+    }) &&
+    remaining() > ROUTE_BUDGET_MARGIN_MS
+  ) {
+    ocrUsed = true;
+    const timeout = stageTimeout(OCR_BUDGET_MS);
+    const t0 = Date.now();
+    if (timeout > 0 && parsed.image) {
+      try {
+        const fn = typeof deps.ocr === "function" ? deps.ocr : recognizeImage;
+        const text = fn(parsed.image, { timeoutMs: timeout, env });
+        ocrText = String(text == null ? "" : text).slice(0, 450);
+      } catch {
+        ocrText = "";
+      }
+    }
+    ocrMs = Date.now() - t0;
+  }
+
+  // 2) 读本地 topics（冷启动优先复用）
+  let store;
+  try {
+    store = topics.loadTopics({ env });
+  } catch {
+    store = topics.emptyStore();
+  }
+
+  // 3) 双源召回：本地活跃话题 + orca search
+  const query = buildSearchQuery(parsed, ocrText);
+  let searchMs = 0;
+  let searchCandidates = [];
+  if (remaining() > ROUTE_BUDGET_MARGIN_MS) {
+    const t0 = Date.now();
+    const timeout = stageTimeout(SEARCH_BUDGET_MS);
+    if (timeout > 0 && query) {
+      try {
+        let raw;
+        if (typeof deps.search === "function") {
+          raw = deps.search({
+            query,
+            env,
+            timeoutMs: timeout,
+            bin: opts.bin || null,
+            now: logicalNow,
+          });
+        } else {
+          const bin = opts.bin || findOrca(env);
+          if (bin) {
+            const run = runOrcaJson(
+              bin,
+              ["search", "--environment", "local", "--json", "--limit", String(SEARCH_LIMIT), query],
+              { timeoutMs: timeout, env, killSignal: "SIGKILL" }
+            );
+            if (run.ok) raw = run.json;
+          }
+        }
+        if (raw) {
+          const data = typeof raw === "string" ? JSON.parse(raw) : raw;
+          searchCandidates = normalizeSearchHits(data, profiles, logicalNow);
+        }
+      } catch {
+        searchCandidates = [];
+      }
+    }
+    searchMs = Date.now() - t0;
+  }
+  const localCandidates = localTopicCandidates(store, logicalNow);
+  const allCandidates = mergeCandidates(localCandidates, searchCandidates);
+  const llmCandidates = rankCandidates(allCandidates, query, logicalNow);
+
+  // 4) Magpie 轻量分类
+  let prediction = null;
+  let llmOk = false;
+  let llmError = "";
+  let llmMs = 0;
+  let modelUsed = null;
+  if (typeof deps.predict === "function") {
+    const t0 = Date.now();
+    try {
+      const raw = deps.predict({
+        profiles,
+        parsed,
+        ocrText,
+        candidates: llmCandidates,
+        allCandidates,
+        targetBot: forcedTarget,
+        override: overInfo,
+        env,
+        now: logicalNow,
+      });
+      const norm = normalizePrediction(raw);
+      if (norm.ok) {
+        prediction = norm.prediction;
+        llmOk = true;
+      } else {
+        llmError = norm.error;
+      }
+    } catch (e) {
+      llmError = String((e && e.message) || e || "predict failed");
+    }
+    llmMs = Date.now() - t0;
+  } else {
+    const llmBudget = stageTimeout(LLM_BUDGET_MS);
+    if (llmBudget <= 0) {
+      llmError = "route budget exhausted before LLM";
+    } else {
+      const res = callRouterLLM({
+        profiles,
+        parsed,
+        ocrText,
+        candidates: llmCandidates,
+        env,
+        budgetMs: llmBudget,
+        curlRunner: deps.curlRunner || null,
+      });
+      llmMs = res.ms;
+      if (res.ok) {
+        prediction = res.prediction;
+        llmOk = true;
+        modelUsed = res.model;
+      } else {
+        llmError = res.error || "LLM failed";
+      }
+    }
+  }
+
+  // 5) 代码硬门（在 LLM 之后强制）
+  let gateNote = "";
+  let degraded = !llmOk;
+  let tradePassed = false;
+  let gatedBot = llmOk ? prediction.bot : MAIN_BOT;
+  let effectiveSignal = llmOk ? prediction.new_bot_signal : "none";
+  if (llmOk) {
+    if (effectiveSignal === "none" && detectExplicitBotRequest(parsed.instruction)) {
+      effectiveSignal = "explicit";
+    }
+    const validNames = new Set(profiles.map((p) => p && p.name).filter(Boolean));
+    if (prediction.bot === TRADE_BOT && validNames.has(TRADE_BOT)) {
+      const negHit = TRADE_NEGATION_RE.test(parsed.instruction);
+      const actionHit = hasPositiveTradeAction(parsed.instruction);
+      const pass =
+        prediction.is_trade_order === true &&
+        prediction.confidence >= TRADE_CONFIDENCE_MIN &&
+        !negHit &&
+        actionHit;
+      if (pass) {
+        gatedBot = TRADE_BOT;
+        tradePassed = true;
+      } else {
+        gateNote = `TRADE_GATE_BLOCKED(is_trade=${prediction.is_trade_order === true},conf=${prediction.confidence.toFixed(2)},neg=${negHit},action=${actionHit})`;
+        gatedBot = /做空|避一避|机会|空间|估值/.test(parsed.instruction)
+          ? RESEARCH_BOT
+          : MAIN_BOT;
+        degraded = true;
+        tradePassed = false;
+      }
+    } else if (prediction.bot !== MAIN_BOT && !validNames.has(prediction.bot)) {
+      gateNote = `UNKNOWN_BOT_FALLBACK(${prediction.bot})`;
+      gatedBot = MAIN_BOT;
+      degraded = true;
+      tradePassed = false;
+    } else if (gatedBot !== MAIN_BOT && prediction.confidence < LOW_CONFIDENCE_MIN) {
+      gateNote = `LOW_CONF_FALLBACK(${prediction.confidence.toFixed(2)})`;
+      gatedBot = MAIN_BOT;
+      degraded = true;
+      tradePassed = false;
+    } else if (gatedBot !== TRADE_BOT) {
+      tradePassed = false;
+    }
+  }
+
+  // 6) 四态决策
+  let targetBot;
+  let deliveryAction;
+  let action;
+  let chatIdOut = null;
+  let titleOut = null;
+  let modeOut;
+  let priorChatId = null;
+  let rejectedReuseReason = null;
+  const explicitSignal = llmOk && effectiveSignal === "explicit";
+
+  if (!llmOk) {
+    targetBot = forcedTarget || MAIN_BOT;
+    deliveryAction = "fallback_main";
+    action = "fallback_main";
+    modeOut = forceNew ? "new" : origMode;
+  } else {
+    if (explicitSignal && !forcedTarget) targetBot = EGG_BOT;
+    else targetBot = forcedTarget || gatedBot;
+
+    let validReuse = false;
+    let reuseCandidate = null;
+    const reuseId = prediction.reuse_chat_id;
+    if (reuseId) {
+      const candidate = allCandidates.find((c) => c && c.chatId === reuseId) || null;
+      if (forceNew) {
+        rejectedReuseReason = "force_new";
+      } else if (!candidate) {
+        rejectedReuseReason = "missing_candidate";
+      } else if (prediction.reuse_confidence < REUSE_CONFIDENCE_MIN) {
+        rejectedReuseReason = "reuse_confidence_below_threshold";
+      } else {
+        const verdict = topics.validateReuse(candidate, {
+          bot: targetBot,
+          now: logicalNow,
+          instruction: parsed.instruction,
+          topicLabel: prediction.topic_label,
+          forceNew: false,
+        });
+        if (verdict.ok) {
+          validReuse = true;
+          reuseCandidate = candidate;
+        } else {
+          rejectedReuseReason = verdict.reason;
+          if (verdict.rollover && verdict.priorChatId) priorChatId = verdict.priorChatId;
+        }
+      }
+    }
+
+    if (explicitSignal && !forcedTarget) {
+      if (validReuse) {
+        deliveryAction = "reuse";
+        action = "reuse";
+        chatIdOut = reuseCandidate.chatId;
+      } else {
+        deliveryAction = "new";
+        action = "egg_bot";
+      }
+    } else if (targetBot === MAIN_BOT) {
+      if (validReuse) {
+        deliveryAction = "reuse";
+        action = "reuse";
+        chatIdOut = reuseCandidate.chatId;
+      } else if (forceNew) {
+        deliveryAction = "new";
+        action = "new";
+      } else {
+        deliveryAction = "fallback_main";
+        action = "fallback_main";
+      }
+    } else if (validReuse) {
+      deliveryAction = "reuse";
+      action = "reuse";
+      chatIdOut = reuseCandidate.chatId;
+    } else {
+      deliveryAction = "new";
+      action = "new";
+    }
+
+    if (deliveryAction === "reuse") {
+      modeOut = "new";
+      titleOut = null;
+    } else if (deliveryAction === "new" || deliveryAction === "egg_bot") {
+      modeOut = "new";
+      titleOut = prediction.topic_label
+        ? buildRoutedTitle({
+            topicLabel: prediction.topic_label,
+            subject: subjectOut,
+            instruction: parsed.instruction,
+          })
+        : null;
+    } else {
+      modeOut = forceNew ? "new" : origMode;
+      titleOut =
+        modeOut === "new" && prediction.topic_label
+          ? buildRoutedTitle({
+              topicLabel: prediction.topic_label,
+              subject: subjectOut,
+              instruction: parsed.instruction,
+            })
+          : null;
+    }
+  }
+
+  const isTradeOrder = Boolean(
+    llmOk && tradePassed && targetBot === TRADE_BOT && gatedBot === TRADE_BOT
+  );
+
+  // 7) 建 Bot 提议（recurring_candidate 或主兜底未归属话题满足阈值，且不在 30 天冷却）
+  let proposal = null;
+  if (llmOk && !explicitSignal && prediction.topic_label) {
+    const recurring = effectiveSignal === "recurring_candidate";
+    const isMain = targetBot === MAIN_BOT;
+    if (recurring || isMain) {
+      let evaluation = null;
+      try {
+        evaluation = topics.evaluateProposal(store, {
+          topicLabel: prediction.topic_label,
+          keywords: prediction.search_keywords,
+          now: logicalNow,
+          recurring,
+        });
+      } catch {
+        evaluation = null;
+      }
+      if (evaluation && evaluation.due) {
+        const suggested =
+          String(prediction.proposed_bot_name || "").trim() || `${evaluation.topicLabel}专题`;
+        const proposalAt = new Date(logicalNow).toISOString();
+        proposal = {
+          topicLabel: evaluation.topicLabel,
+          keywords: evaluation.keywords,
+          count: evaluation.count,
+          days: evaluation.days,
+          proposedBotName: suggested,
+          recurring: Boolean(recurring),
+          createdAt: proposalAt,
+          lastProposalAt: proposalAt,
+        };
+        proposal.instruction = buildProposalText(proposal);
+        action = "suggest_bot";
+      }
+    }
+  }
+
+  const confidence = llmOk ? prediction.confidence : 0;
+  const topicLabel = llmOk ? prediction.topic_label : "";
+  const keywordsOut = llmOk ? prediction.search_keywords : [];
+  const proposedBotName =
+    (llmOk && prediction.proposed_bot_name) || (proposal && proposal.proposedBotName) || null;
+  const meta = baseRouteMeta({ bot: targetBot, action, reason: llmOk ? prediction.reason : `LLM_ERR: ${llmError}` });
+  meta.deliveryAction = deliveryAction;
+  meta.predictedBot = llmOk ? prediction.bot : null;
+  meta.confidence = confidence;
+  meta.isTradeOrder = isTradeOrder;
+  meta.topicLabel = topicLabel;
+  meta.keywords = keywordsOut;
+  meta.reuseChatId = deliveryAction === "reuse" ? chatIdOut : null;
+  meta.reuseConfidence = llmOk ? prediction.reuse_confidence : 0;
+  meta.newBotSignal = llmOk ? effectiveSignal : "none";
+  meta.proposedBotName = proposedBotName;
+  meta.gateNote = gateNote;
+  meta.ocrUsed = ocrUsed;
+  meta.ocrMs = ocrMs;
+  meta.searchMs = searchMs;
+  meta.llmMs = llmMs;
+  meta.degraded = Boolean(degraded);
+  meta.manualBot = manual;
+  meta.manualBotName = manualName;
+  meta.override = overrideMeta;
+  meta.priorChatId = priorChatId;
+  meta.proposal = proposal;
+  const targetPolicy = topics.policyForBot(targetBot);
+  meta.symbol =
+    targetPolicy.kind === "trade"
+      ? topics.extractSymbol(parsed.instruction) || topics.extractSymbol(topicLabel) || null
+      : null;
+  meta.title = titleOut || null;
+  meta.llmOk = llmOk;
+  meta.model = modelUsed;
+  meta.rejectedReuseReason = rejectedReuseReason;
+  meta.totalMs = Date.now() - realStart;
+  if (llmOk && !llmError) meta.llmError = null;
+  else if (!llmOk) meta.llmError = llmError;
+
+  return {
+    skipped: false,
+    bot: targetBot,
+    mode: modeOut,
+    subject: subjectOut,
+    body: bodyOut,
+    chatId: chatIdOut,
+    title: titleOut,
+    routeMeta: meta,
+    proposal,
+  };
+}
+
+module.exports = {
+  resolveRoute,
+  parseComposedBody,
+  parseOverrides,
+  stripOverridesFromSubject,
+  replaceInstructionTail,
+  buildRoutedTitle,
+  summarizeCore,
+  buildRouterPrompt,
+  callRouterLLM,
+  normalizePrediction,
+  parseModelContent,
+  buildSearchQuery,
+  mapCwdToBot,
+  normalizeSearchHits,
+  buildProposalText,
+  spawnProposal,
+  commitRouteSuccess,
+  hasPositiveTradeAction,
+  detectExplicitBotRequest,
+  TRADE_NEGATION_RE,
+  TRADE_ACTION_RE,
+  STRONG_ORDER_RE,
+  TRADE_DISCUSSION_RE,
+  DEICTIC_RE,
+  MODEL_CHAIN,
+  MAGPIE_DEFAULT_URL,
+  ROUTE_TOTAL_BUDGET_MS,
+  OCR_BUDGET_MS,
+  SEARCH_BUDGET_MS,
+  LLM_BUDGET_MS,
+  REUSE_CONFIDENCE_MIN,
+  LOW_CONFIDENCE_MIN,
+  TRADE_CONFIDENCE_MIN,
+  ROUTED_TITLE_MAX,
+  MAIN_BOT,
+  TRADE_BOT,
+  RESEARCH_BOT,
+  EGG_BOT,
+};

@@ -3,6 +3,9 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
+// 既有 host 回归只验证旧通道行为（performSend 由测试注入）；自动路由有专门用例。
+process.env.A2ORCA_ROUTING = "off";
+
 const { handleRequest } = require("../native/host");
 const { agentLaunchArgv } = require("../bridge/lib/send");
 
