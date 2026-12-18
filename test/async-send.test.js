@@ -13,7 +13,7 @@ const { spawn, spawnSync } = require("node:child_process");
 
 const { writeStubOrca, writeOsascriptStub, writeFakeBot } = require("./helpers/stub-orca");
 const outboxMod = require("../bridge/lib/outbox");
-const { performSend } = require("../bridge/lib/send");
+const { performSend, appendSendLog } = require("../bridge/lib/send");
 
 const ROOT = path.join(__dirname, "..");
 const CLI = path.join(ROOT, "bridge", "a2orca");
@@ -373,6 +373,87 @@ test("异步 send：Chrome native host 立即回复 accepted，后台继续完�
   assert.equal(launches(t.calls()).length, 1);
 });
 
+function hostFrameFor(payload) {
+  const body = Buffer.from(JSON.stringify(payload), "utf8");
+  const head = Buffer.alloc(4);
+  head.writeUInt32LE(body.length, 0);
+  return Buffer.concat([head, body]);
+}
+
+async function runHostFrame(env, payload) {
+  const child = spawn(process.execPath, [HOST], {
+    env,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  child.stdin.end(hostFrameFor(payload));
+  let out = Buffer.alloc(0);
+  let stderr = "";
+  child.stdout.on("data", (d) => (out = Buffer.concat([out, d])));
+  child.stderr.setEncoding("utf8").on("data", (d) => (stderr += d));
+  const status = await new Promise((resolve, reject) => {
+    child.on("error", reject);
+    child.on("close", resolve);
+  });
+  const len = out.length >= 4 ? out.readUInt32LE(0) : 0;
+  const res = len > 0 ? JSON.parse(out.subarray(4, 4 + len).toString("utf8")) : null;
+  return { status, stderr, res };
+}
+
+test("异步 send：Chrome native host 后台投递失败会弹失败通知", async () => {
+  const t = setup({ routing: "off" });
+  const env = {
+    ...t.env,
+    A2ORCA_STUB_FAIL: "agent launch",
+    A2ORCA_STUB_FAIL_JSON: JSON.stringify({
+      ok: false,
+      error: { code: "invalid_argument", message: "stub failure: host background" },
+    }),
+  };
+  const { status, stderr, res } = await runHostFrame(env, {
+    type: "ask",
+    bot: "主",
+    mode: "new",
+    text: "host 后台失败",
+    title: "host 失败",
+    sourceApp: "Chrome",
+  });
+  assert.equal(status, 0, stderr);
+  assert.equal(res.ok, true, "宿主已把请求落 pending，仍应回复 accepted");
+
+  const failed = await t.waitOutbox((entries) => entries.find((e) => e.status === "failed"), "host 后台失败落盘");
+  assert.match(failed.error, /stub failure: host background/);
+  assert.equal(failed.notify, undefined, "notify:false 仅用于同步回退，不应持久化到 outbox");
+  await waitUntil(() => t.notifications().length === 1, { label: "host 后台失败通知" });
+  assert.equal(t.notifications().length, 1, "后台失败必须弹一次通知");
+});
+
+test("异步 send：Chrome native host 同步回退失败只返回错误给扩展，不重复弹通知", async () => {
+  const t = setup({ routing: "off" });
+  const env = {
+    ...t.env,
+    A2ORCA_SEND_WORKER: path.join(t.root, "no-such-worker.js"),
+    A2ORCA_STUB_FAIL: "agent launch",
+    A2ORCA_STUB_FAIL_JSON: JSON.stringify({
+      ok: false,
+      error: { code: "invalid_argument", message: "stub failure: host sync fallback" },
+    }),
+  };
+  const { status, stderr, res } = await runHostFrame(env, {
+    type: "ask",
+    bot: "主",
+    mode: "new",
+    text: "host 同步回退失败",
+    title: "host 回退失败",
+    sourceApp: "Chrome",
+  });
+  assert.equal(status, 0, stderr);
+  assert.equal(res.ok, false, "同步回退的失败应直接返回扩展");
+  assert.match(res.error, /stub failure: host sync fallback/);
+  const [entry] = t.outbox();
+  assert.equal(entry.status, "failed");
+  assert.equal(t.notifications().length, 0, "错误已返回扩展，不应再弹系统通知");
+});
+
 test("异步 send：detached spawn 失败时同步回退并返回实际结果（成功/失败）", async () => {
   {
     const t = setup({ routing: "off" });
@@ -407,6 +488,36 @@ test("异步 send：detached spawn 失败时同步回退并返回实际结果（
     assert.match(entry.error, /stub failure/);
     assert.equal(launches(t.calls()).length, 2);
     assert.equal(t.notifications().length, 1);
+  }
+  {
+    // Node spawn ENOENT/EACCES 不抛同步异常，而是返回 pid undefined 并在 nextTick 发 'error'：
+    // 必须在 !pid 提前返回前挂上 error 监听，同步回退成功后进程也不能被未捕获异常打崩。
+    const t = setup({ routing: "off" });
+    const { EventEmitter } = require("node:events");
+    const env = { ...t.env, A2ORCA_STUB_CHAT_ID: "chat-pid-undefined" };
+    const fakeChild = new EventEmitter();
+    fakeChild.pid = undefined;
+    fakeChild.unref = () => {};
+    const res = performSend({
+      bot: "主",
+      mode: "new",
+      subject: "pid undefined",
+      body: "正文",
+      notify: false,
+      env,
+      spawnFn: () => {
+        process.nextTick(() => fakeChild.emit("error", new Error("spawn ENOENT")));
+        return fakeChild;
+      },
+    });
+    assert.equal(fakeChild.listenerCount("error"), 1, "应在 !pid 返回前挂好 error 监听");
+    assert.equal(res.ok, true, res.error);
+    assert.equal(res.queued, false);
+    assert.equal(launches(t.calls()).length, 1);
+    const [entry] = t.outbox();
+    assert.equal(entry.status, "sent");
+    assert.equal(entry.chatId, "chat-pid-undefined");
+    await sleep(30);
   }
   {
     // 直接注入 spawn 抛错：也必须同步回退，且只投递一次。
@@ -559,6 +670,120 @@ test("异步 send：并发 worker / 并发 retry / 陈旧锁接管都只投递�
     assert.equal(freshRetry.status, 1);
     assert.equal(launches(t.calls()).length, 1);
   }
+});
+
+test("异步 send：陈旧 pending 在路由前被 retry 接管时补跑路由与 @ 覆盖，已路由 failed 不重路由", async () => {
+  const t = setup({ routing: "on" });
+  const old = Date.now() - outboxMod.STALE_PENDING_MS - 5000;
+  const stale = outboxMod.createEntry(
+    t.outboxDir,
+    {
+      bot: "主",
+      subject: "[入口] 覆盖",
+      body: "来源：覆盖\n\n> 内容\n\n指令：@投研｜研究执行 @新会话 看看这个",
+      from: "ext:orca-select",
+      chatMode: "entry",
+      chatId: null,
+    },
+    { now: old }
+  );
+  const mainPred = basePrediction({ bot: "主", confidence: 0.85, topic_label: "本周周会" });
+  const retry = await t.run(["retry", stale.id], {
+    A2ORCA_FAKE_LLM_CONTENT: JSON.stringify(mainPred),
+    A2ORCA_STUB_CHAT_ID: "chat-stale-routed",
+  });
+  assert.equal(retry.status, 0, retry.stderr);
+  const after = outboxMod.readEntry(t.outboxDir, stale.id);
+  assert.equal(after.status, "sent");
+  assert.equal(after.bot, "投研｜研究执行");
+  assert.equal(after.chatMode, "new");
+  assert.equal(after.routeMeta.override.bot, "投研｜研究执行");
+  assert.equal(after.routeMeta.override.newChat, true);
+  assert.equal(after.body.includes("@投研｜研究执行"), false);
+  assert.equal(after.body.includes("@新会话"), false);
+  const routedLaunch = launches(t.calls()).find(
+    (c) => argValue(c, "--worktree") === `path:${t.botDirs["投研｜研究执行"]}`
+  );
+  assert.ok(routedLaunch, "应投递到 @ 覆盖后的研究执行 bot");
+  assert.equal(promptOf(routedLaunch).includes("@投研｜研究执行"), false);
+
+  // 已路由的 failed 条目：retry 不重跑路由（不调 LLM），沿用原 routeMeta/bot/chatId。
+  const curlBefore = t.curlCalls().length;
+  const callsBefore = t.calls().length;
+  const failedRouted = outboxMod.createEntry(t.outboxDir, {
+    bot: "投研｜研究执行",
+    subject: "[路由] 已路由",
+    body: "来源：已路由\n\n> 内容\n\n指令：@投研｜周会 @新会话 不应再被解析",
+    from: "ext:orca-select",
+    chatMode: "new",
+    chatId: "chat-routed-keep",
+    routeMeta: { action: "new", bot: "投研｜研究执行", deliveryAction: "new", title: "[路由] 已路由" },
+    routeTitle: "[路由] 已路由",
+    title: "[路由] 已路由",
+    attempts: 2,
+  });
+  outboxMod.updateEntry(t.outboxDir, failedRouted.id, { status: "failed", error: "boom" });
+  const retryAgain = await t.run(["retry", failedRouted.id], {
+    A2ORCA_FAKE_LLM_CONTENT: JSON.stringify(mainPred),
+    A2ORCA_STUB_CHAT_ID: "chat-should-not-launch",
+  });
+  assert.equal(retryAgain.status, 0, retryAgain.stderr);
+  const kept = outboxMod.readEntry(t.outboxDir, failedRouted.id);
+  assert.equal(kept.status, "sent");
+  assert.equal(kept.bot, "投研｜研究执行");
+  assert.equal(kept.chatId, "chat-routed-keep");
+  assert.equal(t.curlCalls().length, curlBefore, "已路由 failed 条目 retry 不应重跑路由 LLM");
+  const newCalls = t.calls().slice(callsBefore);
+  assert.equal(launches(newCalls).length, 0, "应复用原会话而不是重新 launch");
+  const retrySend = agentSends(newCalls)[0];
+  assert.ok(retrySend);
+  assert.equal(argValue(retrySend, "--id"), "chat-routed-keep");
+  assert.equal(promptOf(retrySend).includes("@投研｜周会"), true, "重试保留原正文，不应再解析 @ 覆盖");
+});
+
+test("异步 send：通过 symlink 调用 bridge/a2orca 仍解析到真实 bridge/lib 并拉起后台 worker", async () => {
+  const t = setup({ routing: "off" });
+  const linkDir = path.join(t.root, "symlink-bin");
+  fs.mkdirSync(linkDir, { recursive: true });
+  const link = path.join(linkDir, "a2orca");
+  fs.symlinkSync(CLI, link);
+  const child = spawn(link, ["send", "--new-chat", "--text", "symlink 内容", "--title", "symlink 标题"], {
+    env: { ...t.env, A2ORCA_STUB_CHAT_ID: "chat-symlink" },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stderr = "";
+  child.stderr.setEncoding("utf8").on("data", (d) => (stderr += d));
+  const status = await new Promise((resolve, reject) => {
+    child.on("error", reject);
+    child.on("close", resolve);
+  });
+  assert.equal(status, 0, stderr);
+  const sent = await t.waitOutbox((entries) => entries.find((e) => e.status === "sent"), "symlink 后台完成");
+  assert.equal(sent.chatId, "chat-symlink");
+  const events = t.logLines().map((l) => l.event);
+  assert.ok(events.includes("spawn"), "应通过真实 bridge/lib 拉起后台 worker，而不是 fallback_sync");
+  assert.ok(events.includes("worker_start"), "后台 worker 应真正启动");
+  assert.equal(events.includes("fallback_sync"), false);
+  assert.equal(launches(t.calls()).length, 1);
+});
+
+test("后台日志：send.log 超过 5MB 自动轮转到 .1", () => {
+  const t = setup({ routing: "off" });
+  const logsDir = path.join(t.env.A2ORCA_HOME, "logs");
+  fs.mkdirSync(logsDir, { recursive: true });
+  const logFile = path.join(logsDir, "send.log");
+  fs.writeFileSync(logFile, "");
+  const bigSize = 5 * 1024 * 1024 + 4096;
+  fs.truncateSync(logFile, bigSize);
+  appendSendLog(t.env, { event: "after_rotate", outboxId: "rotate-1" });
+  const rotated = fs.statSync(`${logFile}.1`);
+  assert.equal(rotated.size, bigSize);
+  const fresh = fs.readFileSync(logFile, "utf8");
+  assert.equal(fresh.split("\n").filter(Boolean).length, 1);
+  const record = JSON.parse(fresh.trim());
+  assert.equal(record.event, "after_rotate");
+  assert.equal(record.outboxId, "rotate-1");
+  assert.ok(fs.statSync(logFile).size < 1024);
 });
 
 test("异步 send：override / App entry 跳过路由 / 显式 bot / A2ORCA_ROUTING=off 行为保持", async () => {
