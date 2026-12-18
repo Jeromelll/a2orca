@@ -115,6 +115,31 @@ enum ScreenGeometry {
         return screens[index]
     }
 
+    /// 按矩形（面板 frame）找所在屏幕：取重叠面积最大的屏幕；完全不与任何屏幕相交时返回 nil。
+    /// 动态 refit 必须用面板当前所在屏，而不是鼠标所在屏。
+    static func screenIndexContaining(rect: CGRect, screenFrames: [CGRect]) -> Int? {
+        guard !screenFrames.isEmpty else { return nil }
+        var bestIndex: Int?
+        var bestArea: CGFloat = 0
+        for (index, frame) in screenFrames.enumerated() {
+            let hit = frame.intersection(rect)
+            guard !hit.isNull else { continue }
+            let area = hit.width * hit.height
+            if bestIndex == nil || area > bestArea {
+                bestIndex = index
+                bestArea = area
+            }
+        }
+        return bestIndex
+    }
+
+    static func screenContaining(rect: CGRect, in screens: [NSScreen]) -> NSScreen? {
+        guard let index = screenIndexContaining(rect: rect, screenFrames: screens.map { $0.frame }) else {
+            return nil
+        }
+        return screens[index]
+    }
+
     /// 计算派活面板的安全显示原点，确保在多屏与刘海屏下始终完整落在 `visibleFrame` 内，
     /// 不会压到刘海/菜单栏，也不会因屏幕过小出现 min > max 倒置而被推出屏外。
     static func panelOrigin(
@@ -144,6 +169,40 @@ enum ScreenGeometry {
         } else {
             // 屏幕比面板矮时把顶部对齐 visibleFrame.maxY，保证面板顶不钻进刘海/菜单栏。
             y = visibleFrame.maxY - panelSize.height
+        }
+
+        return CGPoint(x: x, y: y)
+    }
+
+    /// 面板动态改尺寸（状态/错误/提示展开或收起）后的原点：
+    /// - 默认保持顶边不动、向下展开；
+    /// - 底部空间不足（靠屏幕下沿打开）时改为保持底边不动、向上展开；
+    /// - 最后统一夹进 visibleFrame 的 `margin` 安全区，避免按钮/状态被裁到屏外。
+    static func panelRefitOrigin(
+        currentFrame: CGRect,
+        newSize: CGSize,
+        visibleFrame: CGRect,
+        margin: CGFloat = 8
+    ) -> CGPoint {
+        let x: CGFloat
+        if newSize.width + margin * 2 <= visibleFrame.width {
+            let minX = visibleFrame.minX + margin
+            let maxX = visibleFrame.maxX - newSize.width - margin
+            x = min(max(currentFrame.minX, minX), maxX)
+        } else {
+            x = visibleFrame.minX
+        }
+
+        let y: CGFloat
+        if newSize.height + margin * 2 <= visibleFrame.height {
+            let minY = visibleFrame.minY + margin
+            let maxY = visibleFrame.maxY - newSize.height - margin
+            let topAnchored = currentFrame.maxY - newSize.height
+            let preferred = topAnchored >= minY ? topAnchored : currentFrame.minY
+            y = min(max(preferred, minY), maxY)
+        } else {
+            // 屏幕比面板矮时与 panelOrigin 一致：顶部对齐 visibleFrame.maxY，保证不钻进刘海/菜单栏。
+            y = visibleFrame.maxY - newSize.height
         }
 
         return CGPoint(x: x, y: y)

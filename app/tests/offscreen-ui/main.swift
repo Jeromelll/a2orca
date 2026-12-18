@@ -330,8 +330,9 @@ do {
 do {
     let (controller, _) = makeController()
     check(
-        "面板底部快捷键提示包含 Enter 新建 与 ⌘Enter 入口（缩短文案）",
-        controller.testShortcutHintText.contains("Enter 新建") && controller.testShortcutHintText.contains("⌘Enter 入口"),
+        "面板底部快捷键提示写明 Enter 新建（自动路由）与 ⌘Enter 入口（固定主入口）",
+        controller.testShortcutHintText.contains("Enter 新建（自动路由）")
+            && controller.testShortcutHintText.contains("⌘Enter 入口（固定主入口）"),
         controller.testShortcutHintText
     )
     check(
@@ -1324,6 +1325,36 @@ do {
         "主屏右边边界点 (1440, 450) 归属主屏",
         ScreenGeometry.screenIndexContaining(point: CGPoint(x: 1440, y: 450), screenFrames: frames) == 0
     )
+
+    // 3.2.1：动态 refit 按面板矩形取所在屏、底部贴边时保持底边向上展开
+    check(
+        "按面板矩形找屏：左屏面板归属副屏，屏外矩形返回 nil（不误选主屏）",
+        ScreenGeometry.screenIndexContaining(rect: CGRect(x: -300, y: 100, width: 400, height: 300), screenFrames: frames) == 1
+            && ScreenGeometry.screenIndexContaining(rect: CGRect(x: 1500, y: 100, width: 200, height: 200), screenFrames: frames) == nil
+    )
+    let bottomFrame = CGRect(x: 100, y: notchVisible.minY + 8, width: 460, height: 320)
+    let bottomRefit = ScreenGeometry.panelRefitOrigin(
+        currentFrame: bottomFrame,
+        newSize: CGSize(width: 460, height: 390),
+        visibleFrame: notchVisible
+    )
+    check(
+        "动态展开：靠底部时保持底边（向上长）且不越出 visibleFrame 8pt 安全区",
+        abs(bottomRefit.y - (notchVisible.minY + 8)) < 0.5
+            && bottomRefit.y + 390 <= notchVisible.maxY - 8 + 0.5,
+        "origin=\(bottomRefit)"
+    )
+    let topFrame = CGRect(x: 100, y: 400, width: 460, height: 320)
+    let topRefit = ScreenGeometry.panelRefitOrigin(
+        currentFrame: topFrame,
+        newSize: CGSize(width: 460, height: 390),
+        visibleFrame: notchVisible
+    )
+    check(
+        "动态展开：顶部有空间时保持顶边（向下长）",
+        abs(topRefit.y - (topFrame.maxY - 390)) < 0.5,
+        "origin=\(topRefit)"
+    )
 }
 
 do {
@@ -1601,9 +1632,11 @@ do {
         completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
     }
     check(
-        "defaultNewChat=false 时面板快捷键提示反转为 Enter 入口 · ⌘Enter 新建",
-        cEnter.testShortcutHintText.contains("Enter 入口") && cEnter.testShortcutHintText.contains("⌘Enter 新建"),
-        cEnter.testShortcutHintText
+        "defaultNewChat=false 时面板快捷键提示反转为 Enter 入口（固定主入口）· ⌘Enter 新建（自动路由）且整行可容纳",
+        cEnter.testShortcutHintText.contains("Enter 入口（固定主入口）")
+            && cEnter.testShortcutHintText.contains("⌘Enter 新建（自动路由）")
+            && cEnter.testShortcutHintFits,
+        "text=\(cEnter.testShortcutHintText) labelW=\(cEnter.testShortcutHintLabelWidth) requiredW=\(cEnter.testShortcutHintRequiredWidth)"
     )
     _ = cEnter.textView(cEnter.testInstructionTextView, doCommandBy: #selector(NSResponder.insertNewline(_:)))
     check("defaultNewChat=false 时按 Enter 发送 newChat == false", enterReq?.newChat == false)
@@ -3379,11 +3412,14 @@ do {
     check("3.2.0 面板不展示 Bot 选择器（无 NSPopUpButton、无「发给」标签、无固定「主」目标）",
           !controller.testHasBotPicker && !panelLabels.contains("发给") && !panelLabels.contains("主"),
           "hasPicker=\(controller.testHasBotPicker) labels=\(panelLabels)")
-    check("3.2.0 面板展示一行自动路由提示（含 @主 / @新会话 / @Bot名）",
+    check("3.2.1 面板展示自动路由提示（强调指令开头写 @主 / @新会话 / @Bot名）且整行宽度内完整可见",
           controller.testRoutingHintText == ComposePanelController.routingHintText
-            && controller.testRoutingHintText.contains("自动交给对应 Bot")
-            && controller.testRoutingHintText.contains("@主 / @新会话 / @Bot名"),
-          controller.testRoutingHintText)
+            && controller.testRoutingHintText.contains("自动路由")
+            && controller.testRoutingHintText.contains("指令开头写")
+            && controller.testRoutingHintText.contains("@主 / @新会话 / @Bot名")
+            && controller.testRoutingHintFits
+            && controller.testRoutingHintLabelWidth + 0.5 >= controller.testRoutingHintRequiredWidth,
+          "text=\(controller.testRoutingHintText) labelW=\(controller.testRoutingHintLabelWidth) requiredW=\(controller.testRoutingHintRequiredWidth)")
     check("3.2.0 指令输入框占位符为「要它做什么…」且空态可见",
           controller.testInstructionPlaceholderText == "要它做什么…"
             && controller.testInstructionPlaceholderText == ComposePanelController.instructionPlaceholder
@@ -3398,9 +3434,9 @@ do {
             && controller.testScreenshotPreviewVisible
             && controller.testContentSectionVisible
             && controller.testContentCaptionText == "选中内容 · 重点强调")
-    check("3.2.0 底部快捷键提示保留 Enter / ⌘Enter / ⇧Enter / Esc（缩短文案且整行完整可见）",
-          controller.testShortcutHintText.contains("Enter 新建")
-            && controller.testShortcutHintText.contains("⌘Enter 入口")
+    check("3.2.1 底部快捷键提示写明新建自动路由 / 入口固定主入口（整行完整可见）",
+          controller.testShortcutHintText.contains("Enter 新建（自动路由）")
+            && controller.testShortcutHintText.contains("⌘Enter 入口（固定主入口）")
             && controller.testShortcutHintText.contains("⇧Enter 换行")
             && controller.testShortcutHintText.contains("Esc 取消")
             && controller.testShortcutHintFits
@@ -3497,6 +3533,131 @@ do {
           "req=\(String(describing: captured))")
 }
 
+// 3.2.1 复审修复：占位符绘于正文/光标之下；屏幕底部状态/错误多行展开不越出 visibleFrame
+do {
+    let (controller, _) = makeController(text: "占位符绘制顺序测试")
+    let placeholderView = controller.testInstructionTextView as! PlaceholderTextView
+    let tv = placeholderView
+    tv.string = ""
+    if let rep = tv.bitmapImageRepForCachingDisplay(in: tv.bounds) {
+        tv.cacheDisplay(in: tv.bounds, to: rep)
+    }
+    check("占位符绘于 super.draw（正文与光标）之前，不遮挡空态聚焦光标",
+          tv.testPlaceholderDrawnBeforeSuperDraw && tv.string.isEmpty && !tv.hasMarkedText())
+    tv.string = "abc"
+    if let rep = tv.bitmapImageRepForCachingDisplay(in: tv.bounds) {
+        tv.cacheDisplay(in: tv.bounds, to: rep)
+    }
+    check("非空内容重绘时不再绘制占位符", !tv.testPlaceholderDrawnBeforeSuperDraw)
+    tv.string = ""
+    tv.needsDisplay = false
+    tv.setMarkedText(
+        "zhong",
+        selectedRange: NSRange(location: 5, length: 0),
+        replacementRange: NSRange(location: NSNotFound, length: 0)
+    )
+    if let rep = tv.bitmapImageRepForCachingDisplay(in: tv.bounds) {
+        tv.cacheDisplay(in: tv.bounds, to: rep)
+    }
+    check("IME 组字态占位符隐藏且重绘标记保持", tv.hasMarkedText() && !tv.testPlaceholderDrawnBeforeSuperDraw && tv.needsDisplay)
+    tv.unmarkText()
+}
+
+do {
+    let visible = CGRect(x: 0, y: 0, width: 1440, height: 900)
+    let margin: CGFloat = 8
+    var pendingCompletion: ((SendOutcome) -> Void)?
+    let (controller, _) = makeController(text: "近底部展开回归") { _, completion in
+        pendingCompletion = completion
+    }
+    controller.testVisibleFrameOverride = visible
+    let panel = controller.testPanel
+    let initialSize = panel.frame.size
+    panel.setFrameOrigin(CGPoint(x: 140, y: visible.minY + margin))
+    let initialTop = panel.frame.maxY
+
+    let tv = controller.testInstructionTextView
+    tv.string = "触发多行错误"
+    _ = controller.textView(tv, doCommandBy: #selector(NSResponder.insertNewline(_:)))
+    let multiLineError = "第一行错误详情\n第二行错误详情很长很长很长很长很长很长很长很长很长很长\n第三行错误详情"
+    pendingCompletion?(SendOutcome(code: 1, stderr: multiLineError, stdout: "", timedOut: false))
+    let deadline = Date().addingTimeInterval(0.8)
+    while controller.isSending && Date() < deadline {
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+    }
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+    check("近底部展开：面板高度随多行错误状态增大",
+          panel.frame.height > initialSize.height + 10,
+          "initialH=\(initialSize.height) newH=\(panel.frame.height) status=\(controller.testStatusText)")
+    check("近底部展开：面板完整落在当前屏 visibleFrame 安全区内（8pt margin）",
+          panel.frame.minX >= visible.minX + margin - 0.5
+            && panel.frame.maxX <= visible.maxX - margin + 0.5
+            && panel.frame.minY >= visible.minY + margin - 0.5
+            && panel.frame.maxY <= visible.maxY - margin + 0.5,
+          "frame=\(panel.frame)")
+    check("近底部展开：保持底边贴底、顶边向上扩展",
+          abs(panel.frame.minY - (visible.minY + margin)) < 0.5
+            && panel.frame.maxY > initialTop + 5,
+          "minY=\(panel.frame.minY) initialTop=\(initialTop) maxY=\(panel.frame.maxY)")
+    let statusScreen = controller.testStatusFrameInScreen
+    let sendScreen = controller.testSendButtonFrameInScreen
+    let cancelScreen = controller.testCancelButtonFrameInScreen
+    check("近底部展开：状态行与取消/发送按钮仍完整落在面板与屏幕内",
+          controller.testStatusVisible
+            && statusScreen.width > 0 && statusScreen.height > 0
+            && statusScreen.minY >= panel.frame.minY - 0.5 && statusScreen.maxY <= panel.frame.maxY + 0.5
+            && statusScreen.minY >= visible.minY + margin - 0.5 && statusScreen.maxY <= visible.maxY - margin + 0.5
+            && sendScreen.minY >= panel.frame.minY - 0.5 && sendScreen.maxY <= panel.frame.maxY + 0.5
+            && cancelScreen.minY >= panel.frame.minY - 0.5 && cancelScreen.maxY <= panel.frame.maxY + 0.5
+            && sendScreen.minY >= visible.minY + margin - 0.5 && cancelScreen.maxY <= visible.maxY - margin + 0.5,
+          "panel=\(panel.frame) status=\(statusScreen) send=\(sendScreen) cancel=\(cancelScreen)")
+}
+
+do {
+    let visible = CGRect(x: 0, y: 0, width: 1440, height: 900)
+    let bots = [BotInfo(name: "主", directory: URL(fileURLWithPath: "/tmp/notice-main"))]
+    let notice = "初始提示第一行\n初始提示第二行\n初始提示第三行"
+    let withNotice = ComposePanelController(context: ComposeContext(
+        sourceAppName: "Safari",
+        sourceAppIcon: nil,
+        text: "",
+        screenshot: nil,
+        bots: bots,
+        initialBot: "主",
+        notice: notice,
+        restoreApp: nil
+    ))
+    let plain = ComposePanelController(context: ComposeContext(
+        sourceAppName: "Safari",
+        sourceAppIcon: nil,
+        text: "",
+        screenshot: nil,
+        bots: bots,
+        initialBot: "主",
+        notice: nil,
+        restoreApp: nil
+    ))
+    withNotice.prepareOffscreenForTesting()
+    plain.prepareOffscreenForTesting()
+    check("初始 notice 布局：创建时 fitting 尺寸已包含提示行高度",
+          withNotice.testStatusVisible
+            && withNotice.testStatusText == notice
+            && withNotice.testPanel.frame.height > plain.testPanel.frame.height + 5,
+          "noticeH=\(withNotice.testPanel.frame.height) plainH=\(plain.testPanel.frame.height)")
+    let initialSize = withNotice.testPanel.frame.size
+    let origin = ScreenGeometry.panelOrigin(near: CGPoint(x: 200, y: 12), panelSize: initialSize, visibleFrame: visible)
+    withNotice.testVisibleFrameOverride = visible
+    withNotice.testPanel.setFrameOrigin(origin)
+    let statusScreen = withNotice.testStatusFrameInScreen
+    check("初始 notice 靠底部打开：按完整高度夹进屏内且状态行完整可见",
+          origin.y >= visible.minY + 8
+            && origin.y + initialSize.height <= visible.maxY - 8
+            && statusScreen.minY >= withNotice.testPanel.frame.minY - 0.5
+            && statusScreen.maxY <= withNotice.testPanel.frame.maxY + 0.5
+            && statusScreen.maxY <= visible.maxY - 8 + 0.5,
+          "origin=\(origin) size=\(initialSize) status=\(statusScreen)")
+}
+
 do {
     let bots = [
         BotInfo(name: "主", directory: URL(fileURLWithPath: "/tmp/layout-main")),
@@ -3523,6 +3684,10 @@ do {
           layoutController.testShortcutHintFits
             && layoutController.testShortcutHintLabelWidth + 0.5 >= layoutController.testShortcutHintRequiredWidth,
           "labelW=\(layoutController.testShortcutHintLabelWidth) requiredW=\(layoutController.testShortcutHintRequiredWidth) text=\(layoutController.testShortcutHintText)")
+    check("布局：460pt 宽度下自动路由提示整行完整可见（不截断）",
+          layoutController.testRoutingHintFits
+            && layoutController.testRoutingHintLabelWidth + 0.5 >= layoutController.testRoutingHintRequiredWidth,
+          "labelW=\(layoutController.testRoutingHintLabelWidth) requiredW=\(layoutController.testRoutingHintRequiredWidth) text=\(layoutController.testRoutingHintText)")
     check("布局：footerInfo 最大宽度与 statusLabel.preferredMaxLayoutWidth 对齐",
           abs(layoutController.testFooterInfoMaxWidth - layoutController.testStatusPreferredMaxLayoutWidth) < 0.5,
           "footer=\(layoutController.testFooterInfoMaxWidth) status=\(layoutController.testStatusPreferredMaxLayoutWidth)")

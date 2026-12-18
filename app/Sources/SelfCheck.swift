@@ -231,6 +231,35 @@ enum SelfCheck {
                 && clampedOrigin.y + 320 <= notchVisible.maxY - 8,
             "\(clampedOrigin)"
         )
+        let bottomExpandedOrigin = ScreenGeometry.panelRefitOrigin(
+            currentFrame: CGRect(x: 100, y: 8, width: 460, height: 320),
+            newSize: CGSize(width: 460, height: 390),
+            visibleFrame: notchVisible
+        )
+        let topExpandedOrigin = ScreenGeometry.panelRefitOrigin(
+            currentFrame: CGRect(x: 100, y: 400, width: 460, height: 320),
+            newSize: CGSize(width: 460, height: 390),
+            visibleFrame: notchVisible
+        )
+        let twoScreenFrames = [
+            CGRect(x: 0, y: 0, width: 1440, height: 900),
+            CGRect(x: -1920, y: 0, width: 1920, height: 1080),
+        ]
+        check(
+            "面板动态展开：底部贴边时保持底边向上长、顶部有空间时保持顶边、按面板所在屏取 visibleFrame",
+            abs(bottomExpandedOrigin.y - 8) < 0.01
+                && bottomExpandedOrigin.y + 390 <= notchVisible.maxY - 8
+                && abs(topExpandedOrigin.y - 330) < 0.01
+                && ScreenGeometry.screenIndexContaining(
+                    rect: CGRect(x: -300, y: 100, width: 200, height: 200),
+                    screenFrames: twoScreenFrames
+                ) == 1
+                && ScreenGeometry.screenIndexContaining(
+                    rect: CGRect(x: 1500, y: 100, width: 200, height: 200),
+                    screenFrames: twoScreenFrames
+                ) == nil,
+            "bottom=\(bottomExpandedOrigin) top=\(topExpandedOrigin)"
+        )
         print("")
 
         // 3.5 双击 ⌥ 一键通吃判定、AX 三态与 Esc 判定纯逻辑
@@ -447,16 +476,19 @@ enum SelfCheck {
                 && ComposePanelController.resolvedNewChat(isCommandModifier: true, defaultNewChat: true) == false
                 && ComposePanelController.resolvedNewChat(isCommandModifier: false, defaultNewChat: false) == false
                 && ComposePanelController.resolvedNewChat(isCommandModifier: true, defaultNewChat: false) == true
-                && ComposePanelController.shortcutHintText(defaultNewChat: false).contains("Enter 入口")
-                && ComposePanelController.shortcutHintText(defaultNewChat: false).contains("⌘Enter 新建")
+                && ComposePanelController.shortcutHintText(defaultNewChat: false).contains("Enter 入口（固定主入口）")
+                && ComposePanelController.shortcutHintText(defaultNewChat: false).contains("⌘Enter 新建（自动路由）")
         )
         check(
-            "3.2.0 面板自动路由提示与指令占位符文案（不再展示固定目标 Bot / 「发给」）",
-            ComposePanelController.routingHintText.contains("自动交给对应 Bot")
+            "3.2.1 面板自动路由提示（指令开头 @）与 Enter/⌘Enter 入口分流文案",
+            ComposePanelController.routingHintText.contains("自动路由")
+                && ComposePanelController.routingHintText.contains("指令开头写")
                 && ComposePanelController.routingHintText.contains("@主 / @新会话 / @Bot名")
                 && ComposePanelController.instructionPlaceholder == "要它做什么…"
-                && ComposePanelController.shortcutHintText(defaultNewChat: true).contains("Enter 新建")
-                && ComposePanelController.shortcutHintText(defaultNewChat: true).contains("⌘Enter 入口")
+                && ComposePanelController.shortcutHintText(defaultNewChat: true).contains("Enter 新建（自动路由）")
+                && ComposePanelController.shortcutHintText(defaultNewChat: true).contains("⌘Enter 入口（固定主入口）")
+                && ComposePanelController.sendButtonToolTip(defaultNewChat: true).contains("跳过自动路由")
+                && ComposePanelController.sendButtonToolTip(defaultNewChat: false).contains("固定主入口")
                 && ComposePanelController.autoRouteBot == "主"
         )
         check(

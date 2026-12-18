@@ -448,13 +448,18 @@ export default function A2OrcaControlPanel() {
 
       <Card title="常规设置" description="修改实时同步至后台 Helper，无需重启">
         <Stack gap="sm">
-          <Select
-            label="默认目标 Bot"
-            value={selectedBot}
-            options={botOptions}
-            disabled={snap.bots.length === 0 || busy}
-            onChange={(value) => void onTargetBotChange(value)}
-          />
+          <Stack gap="xs">
+            <Select
+              label="默认目标 Bot"
+              value={selectedBot}
+              options={botOptions}
+              disabled={snap.bots.length === 0 || busy}
+              onChange={(value) => void onTargetBotChange(value)}
+            />
+            <Text size="xs" muted>
+              仅 CLI / 旧入口使用；派活面板固定自动路由，不受此项影响。
+            </Text>
+          </Stack>
           <Select
             label="默认 Enter 投递方式"
             value={snap.settings.defaultNewChat ? 'new' : 'entry'}

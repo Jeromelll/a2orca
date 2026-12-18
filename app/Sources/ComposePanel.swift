@@ -42,22 +42,29 @@ final class PlaceholderTextView: NSTextView {
         didSet { needsDisplay = true }
     }
 
+    /// 仅供离屏测试断言绘制顺序：占位符必须在 super.draw（正文/光标）之前绘制，不能盖住光标。
+    private(set) var testPlaceholderDrawnBeforeSuperDraw = false
+
     override var string: String {
         didSet { needsDisplay = true }
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        let drawsPlaceholder = string.isEmpty && !hasMarkedText() && !placeholderText.isEmpty
+        testPlaceholderDrawnBeforeSuperDraw = drawsPlaceholder
+        // 先画占位符，再交给 super 画正文、选区与插入光标，避免空态聚焦时光标被占位符覆盖。
+        if drawsPlaceholder {
+            let paddingX = textContainerInset.width + (textContainer?.lineFragmentPadding ?? 0)
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: font ?? NSFont.systemFont(ofSize: 13),
+                .foregroundColor: NSColor.placeholderTextColor,
+            ]
+            (placeholderText as NSString).draw(
+                at: NSPoint(x: paddingX, y: textContainerInset.height),
+                withAttributes: attributes
+            )
+        }
         super.draw(dirtyRect)
-        guard string.isEmpty, !hasMarkedText(), !placeholderText.isEmpty else { return }
-        let paddingX = textContainerInset.width + (textContainer?.lineFragmentPadding ?? 0)
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: font ?? NSFont.systemFont(ofSize: 13),
-            .foregroundColor: NSColor.placeholderTextColor,
-        ]
-        (placeholderText as NSString).draw(
-            at: NSPoint(x: paddingX, y: textContainerInset.height),
-            withAttributes: attributes
-        )
     }
 
     override func didChangeText() {
@@ -221,7 +228,8 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
 
     /// 指令输入框占位文案；Bot 路由由桥自动完成，面板不再展示固定目标 Bot。
     static let instructionPlaceholder = "要它做什么…"
-    static let routingHintText = "自动交给对应 Bot · 输入 @主 / @新会话 / @Bot名 可指定"
+    /// router.parseOverrides 只匹配指令开头的连续 @ token，提示必须写清「指令开头写」。
+    static let routingHintText = "自动路由 · 指令开头写 @主 / @新会话 / @Bot名 可指定"
     /// 自动路由面板发送的默认 bot：router 仅在 origBot == "主" 时走自动路由，
     /// 其它值会被当成显式手动目标绕过路由；目标 Bot 只由 `@Bot` 文本覆盖决定。
     static let autoRouteBot = "主"
@@ -241,8 +249,35 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
     var testCancelButton: NSButton { cancelButton }
     var testStatusText: String { statusLabel.stringValue }
     var testStatusVisible: Bool { !statusLabel.isHidden }
+    var testStatusFrameInScreen: CGRect {
+        layoutForTesting()
+        return panel.convertToScreen(statusLabel.convert(statusLabel.bounds, to: nil))
+    }
+    var testSendButtonFrameInScreen: CGRect {
+        layoutForTesting()
+        return panel.convertToScreen(sendButton.convert(sendButton.bounds, to: nil))
+    }
+    var testCancelButtonFrameInScreen: CGRect {
+        layoutForTesting()
+        return panel.convertToScreen(cancelButton.convert(cancelButton.bounds, to: nil))
+    }
+    /// 仅离屏测试用：显式注入面板所在屏的 visibleFrame，保证底部展开回归不依赖真实显示器布局。
+    var testVisibleFrameOverride: CGRect?
     var testShortcutHintText: String { shortcutHintLabel.stringValue }
     var testRoutingHintText: String { routingHintLabel.stringValue }
+    var testRoutingHintFits: Bool {
+        layoutForTesting()
+        let font = routingHintLabel.font ?? NSFont.systemFont(ofSize: 11)
+        let required = ceil((routingHintLabel.stringValue as NSString).size(withAttributes: [.font: font]).width)
+        return routingHintLabel.frame.width + 0.5 >= required
+    }
+    var testRoutingHintLabelWidth: CGFloat {
+        layoutForTesting()
+        return routingHintLabel.frame.width
+    }
+    var testRoutingHintRequiredWidth: CGFloat {
+        ceil((routingHintLabel.stringValue as NSString).size(withAttributes: [.font: routingHintLabel.font ?? NSFont.systemFont(ofSize: 11)]).width)
+    }
     var testInstructionPlaceholderText: String { (instructionTextView as? PlaceholderTextView)?.placeholderText ?? "" }
     var testInstructionPlaceholderVisible: Bool { instructionTextView.string.isEmpty && !instructionTextView.hasMarkedText() }
     var testSourceNameText: String { sourceNameLabel.stringValue }
@@ -356,7 +391,8 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         panel.delegate = self
         contentTextView.string = context.text
         instructionTextView.string = context.initialInstruction
-        buildUI()
+        // 先把初显 notice 写入 statusLabel，让 buildUI 计算 fittingSize 时就把提示行/多行高度算进去；
+        // 随后 refitPanelSize 再按完整尺寸与当前屏 visibleFrame 确保初始布局不越界。
         if let notice = context.notice, !notice.isEmpty {
             statusLabel.stringValue = notice
             statusLabel.textColor = .systemOrange
@@ -364,6 +400,10 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         } else {
             statusLabel.isHidden = true
         }
+        buildUI()
+        contentTextView.delegate = self
+        instructionTextView.delegate = self
+        refitPanelSize()
     }
 
     deinit {
@@ -611,7 +651,6 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         statusLabel.maximumNumberOfLines = 3
         statusLabel.preferredMaxLayoutWidth = footerInfoMaxWidth
         statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        statusLabel.isHidden = true
 
         shortcutHintLabel.stringValue = Self.shortcutHintText()
         shortcutHintLabel.font = NSFont.systemFont(ofSize: 10)
@@ -663,9 +702,6 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         panel.initialFirstResponder = instructionTextView
         effect.layoutSubtreeIfNeeded()
         panel.setContentSize(effect.fittingSize)
-
-        contentTextView.delegate = self
-        instructionTextView.delegate = self
     }
 
     /// 面板截图 badge：有 AX 文本加「含窗口文字」，降级显示短标，框选/无截图不加。
@@ -812,16 +848,16 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
 
     static func shortcutHintText(defaultNewChat: Bool = Settings.defaultNewChat) -> String {
         if defaultNewChat {
-            return "Enter 新建 · ⌘Enter 入口 · ⇧Enter 换行 · Esc 取消"
+            return "Enter 新建（自动路由）· ⌘Enter 入口（固定主入口）· ⇧Enter 换行 · Esc 取消"
         }
-        return "Enter 入口 · ⌘Enter 新建 · ⇧Enter 换行 · Esc 取消"
+        return "Enter 入口（固定主入口）· ⌘Enter 新建（自动路由）· ⇧Enter 换行 · Esc 取消"
     }
 
     static func sendButtonToolTip(defaultNewChat: Bool = Settings.defaultNewChat) -> String {
         if defaultNewChat {
-            return "Enter 新建独立会话 · ⌘Enter 复用固定入口会话"
+            return "Enter 新建会话（自动路由）· ⌘Enter 复用固定主入口（跳过自动路由）"
         }
-        return "Enter 复用固定入口会话 · ⌘Enter 新建独立会话"
+        return "Enter 复用固定主入口（跳过自动路由）· ⌘Enter 新建会话（自动路由）"
     }
 
     static func sendIntent(for event: NSEvent, defaultNewChat: Bool = Settings.defaultNewChat) -> SendShortcutIntent? {
@@ -986,13 +1022,34 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         panel.contentView?.layoutSubtreeIfNeeded()
     }
 
+    /// 返回包含该面板 frame 的屏幕 visibleFrame（不用鼠标位置；离屏测试可注入 override）。
+    private func visibleFrameContainingPanel(_ frame: CGRect) -> CGRect? {
+        if let override = testVisibleFrameOverride { return override }
+        if let screen = ScreenGeometry.screenContaining(rect: frame, in: NSScreen.screens) {
+            return screen.visibleFrame
+        }
+        if AppProcessGuard.isProhibited { return nil }
+        return NSScreen.main?.visibleFrame ?? NSScreen.screens.first?.visibleFrame
+    }
+
     private func refitPanelSize() {
-        let top = panel.frame.maxY
+        let oldFrame = panel.frame
         effectView.layoutSubtreeIfNeeded()
         let size = effectView.fittingSize
         guard size.height >= 120 else { return }
         panel.setContentSize(size)
-        panel.setFrameOrigin(NSPoint(x: panel.frame.minX, y: top - panel.frame.height))
+        if let visible = visibleFrameContainingPanel(oldFrame) {
+            let origin = ScreenGeometry.panelRefitOrigin(
+                currentFrame: oldFrame,
+                newSize: panel.frame.size,
+                visibleFrame: visible,
+                margin: 8
+            )
+            panel.setFrameOrigin(origin)
+        } else {
+            // 无屏信息（极端离屏环境）：保持顶边不动，与原行为一致。
+            panel.setFrameOrigin(NSPoint(x: panel.frame.minX, y: oldFrame.maxY - panel.frame.height))
+        }
     }
 
     @objc private func sendNow() {
