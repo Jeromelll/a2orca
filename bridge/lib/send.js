@@ -814,14 +814,21 @@ function performSend(opts = {}) {
         budget: ctx.budget,
         bin: ctx.bin,
       });
-      if (route && !route.skipped) {
-        if (route.bot) bot = String(route.bot).trim() || bot;
-        if (route.mode === "new" || route.mode === "entry") mode = route.mode;
-        if (route.subject != null && String(route.subject).trim()) subject = String(route.subject).trim();
-        if (route.body != null) body = String(route.body);
-        routeMeta = route.routeMeta || null;
-        routeTitle = route.title || null;
-        routeChatId = route.chatId || null;
+      if (route) {
+        // skipped 只表示「不切换路由/复用目标」；显式标记 applyOverrides 时
+        // （entry + @主 返回 skipped）仍应用去 token 后的 bot/subject/body/mode。
+        const applyFields = !route.skipped || route.applyOverrides === true;
+        if (applyFields) {
+          if (route.bot) bot = String(route.bot).trim() || bot;
+          if (route.mode === "new" || route.mode === "entry") mode = route.mode;
+          if (route.subject != null && String(route.subject).trim()) subject = String(route.subject).trim();
+          if (route.body != null) body = String(route.body);
+        }
+        if (!route.skipped) {
+          routeMeta = route.routeMeta || null;
+          routeTitle = route.title || null;
+          routeChatId = route.chatId || null;
+        }
       }
     } catch {
       /* 路由失败只影响选路：静默按原通道继续 */

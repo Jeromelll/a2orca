@@ -536,7 +536,8 @@ function applyRouteSuccess(store, { routeMeta = {}, chatId = null, bot = null, l
               ""
           ).toUpperCase() || null;
       }
-      if (!entry.title && title) entry.title = String(title);
+      // 正常 reuse 不改写本地 title（search 来源旧会话的实际标题可能不同）；只有 stale fallback 或 launched 才写。
+      if ((launched || staleFallback) && title) entry.title = String(title);
     } else {
       entry = normalizeTopicEntry({
         chatId: chatKey,

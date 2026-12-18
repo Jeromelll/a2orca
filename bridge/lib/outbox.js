@@ -97,4 +97,44 @@ function byStatus(entries, status) {
   return entries.filter((e) => e.status === status);
 }
 
-module.exports = { idFor, createEntry, updateEntry, readEntry, listEntries, byStatus };
+// pending 条目超过安全阈值仍未落 sent/failed，视为进程中断留下的孤儿，可由 retry 接起重发。
+// 新 pending（刚创建）不抢跑；路由+投递总预算约 38s，3 分钟阈值不会误伤在途发送。
+const STALE_PENDING_MS = 3 * 60 * 1000;
+
+function entryTimeMs(entry) {
+  if (!entry || typeof entry !== "object") return null;
+  const raw = entry.updatedAt || entry.createdAt;
+  if (raw == null || raw === "") return null;
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
+  const ms = Date.parse(String(raw));
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function isStalePending(entry, { now = Date.now(), thresholdMs = STALE_PENDING_MS } = {}) {
+  if (!entry || entry.status !== "pending") return false;
+  const ms = entryTimeMs(entry);
+  if (ms == null) return false;
+  return now - ms >= thresholdMs;
+}
+
+function isRetryable(entry, opts = {}) {
+  if (!entry) return false;
+  return entry.status === "failed" || isStalePending(entry, opts);
+}
+
+function retryableEntries(entries, opts = {}) {
+  return (Array.isArray(entries) ? entries : []).filter((e) => isRetryable(e, opts));
+}
+
+module.exports = {
+  idFor,
+  createEntry,
+  updateEntry,
+  readEntry,
+  listEntries,
+  byStatus,
+  isStalePending,
+  isRetryable,
+  retryableEntries,
+  STALE_PENDING_MS,
+};

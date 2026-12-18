@@ -6,7 +6,18 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
-const { idFor, createEntry, updateEntry, readEntry, listEntries, byStatus } = require("../bridge/lib/outbox");
+const {
+  idFor,
+  createEntry,
+  updateEntry,
+  readEntry,
+  listEntries,
+  byStatus,
+  isStalePending,
+  isRetryable,
+  retryableEntries,
+  STALE_PENDING_MS,
+} = require("../bridge/lib/outbox");
 
 function tmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "a2orca-outbox-"));
@@ -66,4 +77,28 @@ test("listEntries：坏文件跳过，不影响其它条目", () => {
   createEntry(dir, { bot: "主", subject: "ok", body: "" });
   fs.writeFileSync(path.join(dir, "broken.json"), "{not json");
   assert.equal(listEntries(dir).length, 1);
+});
+
+test("pending 陈旧判定：超过 STALE_PENDING_MS 才算中断，可被 retry 选中；新 pending/failed 规则", () => {
+  const now = Date.parse("2026-12-18T04:00:00Z");
+  const old = new Date(now - STALE_PENDING_MS - 1000).toISOString();
+  const recent = new Date(now - 30 * 1000).toISOString();
+  const stalePending = { id: "a", status: "pending", createdAt: old, updatedAt: old };
+  const freshPending = { id: "b", status: "pending", createdAt: recent, updatedAt: recent };
+  const failed = { id: "c", status: "failed", createdAt: recent, updatedAt: recent };
+  const sent = { id: "d", status: "sent", createdAt: old, updatedAt: old };
+  assert.equal(isStalePending(stalePending, { now }), true);
+  assert.equal(isStalePending(freshPending, { now }), false);
+  assert.equal(isStalePending(failed, { now }), false);
+  assert.equal(isRetryable(stalePending, { now }), true);
+  assert.equal(isRetryable(freshPending, { now }), false);
+  assert.equal(isRetryable(failed, { now }), true);
+  assert.equal(isRetryable(sent, { now }), false);
+  assert.deepEqual(
+    retryableEntries([stalePending, freshPending, failed, sent], { now }).map((e) => e.id),
+    ["a", "c"]
+  );
+  // updatedAt 比 createdAt 新时按 updatedAt 看是否仍在安全阈值内。
+  const touched = { id: "e", status: "pending", createdAt: old, updatedAt: recent };
+  assert.equal(isStalePending(touched, { now }), false);
 });

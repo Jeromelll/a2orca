@@ -13,7 +13,7 @@ const { loadConfig, readConfig, setTarget, paths } = require("./lib/config");
 const { planScreenshots, storeScreenshots } = require("./lib/screenshots");
 const { resolveChat } = require("./lib/entry");
 const { resolveBot } = require("./lib/bots");
-const { listEntries, byStatus } = require("./lib/outbox");
+const { listEntries, retryableEntries, isRetryable, STALE_PENDING_MS } = require("./lib/outbox");
 const {
   performSend,
   resendEntry,
@@ -33,7 +33,7 @@ const USAGE = [
   "              [--new-chat] [--from <handle>] [--dry-run] [-- 原样正文]",
   "  a2orca target [<名>]     查看 / 切换目标 bot",
   "  a2orca queue             查看发送队列（outbox）",
-  "  a2orca retry [<id>]      重发所有（或指定 ID 的）失败条目",
+  "  a2orca retry [<id>]      重发所有（或指定 ID 的）失败/中断条目",
   "  a2orca ping              检查 orca 命令与运行时是否可达",
 ].join("\n");
 
@@ -305,14 +305,31 @@ function cmdQueue(env) {
 
 function cmdRetry(argv, env) {
   const targetId = String((argv && argv[0]) || "").trim();
-  const allFailed = byStatus(listEntries(paths(env).outbox), "failed");
-  const failed = targetId ? allFailed.filter((e) => e.id === targetId) : allFailed;
-  if (!failed.length) {
+  const now = Date.now();
+  const entries = listEntries(paths(env).outbox);
+  let retryable;
+  if (targetId) {
+    const entry = entries.find((e) => e.id === targetId);
+    if (!entry || !isRetryable(entry, { now })) {
+      if (entry && entry.status === "pending") {
+        process.stdout.write(
+          `条目仍在处理中（pending 未超过 ${Math.round(STALE_PENDING_MS / 1000)} 秒安全阈值）：${targetId}\n`
+        );
+      } else {
+        process.stdout.write(`没有找到失败条目：${targetId}\n`);
+      }
+      return 1;
+    }
+    retryable = [entry];
+  } else {
+    retryable = retryableEntries(entries, { now });
+  }
+  if (!retryable.length) {
     process.stdout.write(targetId ? `没有找到失败条目：${targetId}\n` : "没有失败的条目\n");
     return targetId ? 1 : 0;
   }
   let still = 0;
-  for (const entry of failed) {
+  for (const entry of retryable) {
     const result = resendEntry(entry, { env });
     if (result.ok) process.stdout.write(`已重发：${entry.subject}\n`);
     else {

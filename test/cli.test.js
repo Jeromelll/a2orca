@@ -274,6 +274,73 @@ test("retry <id>：只重发指定的失败条目，其它失败条目保持不�
   assert.equal(entries.get(e2.id).status, "sent");
 });
 
+test("retry：陈旧 pending 视为中断条目重发，新 pending 不动", () => {
+  const t = setup();
+  const outboxMod = require("../bridge/lib/outbox");
+  const old = Date.now() - outboxMod.STALE_PENDING_MS - 60 * 1000;
+  const stale = outboxMod.createEntry(
+    t.outboxDir,
+    {
+      bot: "主",
+      subject: "陈旧 pending",
+      body: "陈旧内容",
+      from: "app:a2orca",
+      chatMode: "entry",
+      chatId: null,
+    },
+    { now: old }
+  );
+  const fresh = outboxMod.createEntry(t.outboxDir, {
+    bot: "主",
+    subject: "新 pending",
+    body: "新内容",
+    from: "app:a2orca",
+    chatMode: "entry",
+    chatId: null,
+  });
+
+  // retry <id> 不抢跑新 pending。
+  const freshRetry = t.run(["retry", fresh.id], { A2ORCA_STUB_CHAT_ID: "chat-should-not-send" });
+  assert.equal(freshRetry.status, 1);
+  assert.equal(launches(t.calls()).length, 0, "新 pending 不应被 retry <id> 抢跑");
+  assert.equal(outboxMod.readEntry(t.outboxDir, fresh.id).status, "pending");
+
+  // retry all：只重发陈旧 pending，新 pending 原封不动。
+  const r = t.run(["retry"], { A2ORCA_STUB_CHAT_ID: "chat-stale-pending" });
+  assert.equal(r.status, 0, r.stderr);
+  const entries = new Map(t.outbox().map((e) => [e.id, e]));
+  assert.equal(entries.get(stale.id).status, "sent");
+  assert.equal(entries.get(stale.id).chatId, "chat-stale-pending");
+  assert.equal(entries.get(fresh.id).status, "pending");
+  assert.equal(entries.get(fresh.id).updatedAt, fresh.updatedAt, "新 pending 不应被改写");
+  const allLaunches = launches(t.calls());
+  assert.equal(allLaunches.length, 1);
+  assert.ok(promptOf(allLaunches[0]).includes("Subject: 陈旧 pending"));
+  assert.ok(promptOf(allLaunches[0]).includes("陈旧内容"));
+
+  // retry <id> 可重发指定的陈旧 pending。
+  const t2 = setup();
+  const stale2 = outboxMod.createEntry(
+    t2.outboxDir,
+    {
+      bot: "主",
+      subject: "指定陈旧 pending",
+      body: "指定陈旧内容",
+      from: "app:a2orca",
+      chatMode: "new",
+      chatId: null,
+    },
+    { now: old }
+  );
+  const r2 = t2.run(["retry", stale2.id], { A2ORCA_STUB_CHAT_ID: "chat-stale-by-id" });
+  assert.equal(r2.status, 0, r2.stderr);
+  assert.equal(outboxMod.readEntry(t2.outboxDir, stale2.id).status, "sent");
+  assert.equal(outboxMod.readEntry(t2.outboxDir, stale2.id).chatId, "chat-stale-by-id");
+  const launches2 = launches(t2.calls());
+  assert.equal(launches2.length, 1);
+  assert.ok(promptOf(launches2[0]).includes("Subject: 指定陈旧 pending"));
+});
+
 test("send（截图内联）：--image 规划持久路径进正文，dry-run 不落盘、不调用 orca", () => {
   const t = setup();
   const shots = path.join(t.root, "shots");

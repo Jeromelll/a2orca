@@ -30,6 +30,7 @@ const MAX_LLM_CANDIDATES = 15;
 const REUSE_CONFIDENCE_MIN = 0.72;
 const LOW_CONFIDENCE_MIN = 0.60;
 const TRADE_CONFIDENCE_MIN = 0.88;
+const PROPOSAL_SPAWN_TIMEOUT_MS = 10000;
 
 const MAGPIE_DEFAULT_URL = "http://127.0.0.1:3425/v1/chat/completions";
 const MODEL_CHAIN = [
@@ -41,12 +42,18 @@ const MODEL_CHAIN = [
 const TRADE_ACTION_WORDS =
   "买|卖|加仓|减仓|平仓|清仓|建仓|开仓|做多|做空|下单|撤单|挂单|补仓|保证金|条件单|成交|止损|止盈|开空|开多";
 // 否定祈使句（如「不用下单，帮我看看 NVDA」「先别买」「不要加仓 TSLA 500股」「暂不买入」）不得当成下单。
+// 否定与动作之间只允许明确否定副词（如「别再买」「不要盲目买」）；
+// 不能跨「不用研究直接买」「无需确认直接买」「别犹豫直接买」「不要等了直接买」这类真实祈使单。
 const TRADE_ORDER_NEGATION_RE = new RegExp(
-  `(?:不用|不需要|不要|别|无需|不必|没必要|先不|暂不|先别|暂时不)[^。！？，,;；\\n]{0,12}(?:${TRADE_ACTION_WORDS})`
+  `(?:(?:不用|不需要|不要|无需|不必|没必要|(?:先|暂|暂时)不(?:要)?|(?<![特区类级识])别)(?:再|急着|着急|盲目|轻易|随便|冲动|多|太)*(?:${TRADE_ACTION_WORDS}))`
 );
-// 与 Eggbot replay_router_exp.py 的 TRADE_NEGATION_RE 对齐，并纳入通用否定祈使形态。
+// 光杆否定（不买/不卖/没买…）；排除「要不要买/能不能买/值不值买/是不是」里的「不」。
+const TRADE_BARE_NEGATION_RE = new RegExp(
+  `(?<![要能值是])不(?:再)?(?:急着|盲目|轻易|随便)?(?:${TRADE_ACTION_WORDS})|没(?:有)?(?:买|卖|下单)`
+);
+// 与 Eggbot replay_router_exp.py 的 TRADE_NEGATION_RE 对齐，并纳入通用否定祈使形态与光杆否定。
 const TRADE_NEGATION_RE = new RegExp(
-  `(?:不用真的下单|不真的下单|先不下单|不要下单|别下单|不下单|先看看能否做空|能不能做空|能否做空|是不是最好避一避|要不要买|要不要卖|值不值得买|能不能买|有没有交易机会|比较有交易机会|模拟仓|纸面|迁移到orca|每日交易日报)|${TRADE_ORDER_NEGATION_RE.source}`
+  `(?:不用真的下单|不真的下单|先不下单|不要下单|别下单|不下单|先看看能否做空|能不能做空|能否做空|是不是最好避一避|要不要买|要不要卖|值不值得买|能不能买|有没有交易机会|比较有交易机会|模拟仓|纸面|迁移到orca|每日交易日报|${TRADE_ORDER_NEGATION_RE.source}|${TRADE_BARE_NEGATION_RE.source})`
 );
 const TRADE_ACTION_RE = new RegExp(`(?:${TRADE_ACTION_WORDS})`);
 // 明确带数量/价格/保证金的祈使表达（用于区分真实订单与纯讨论；5 条真实订单全部命中）。
@@ -56,9 +63,16 @@ const STRONG_ORDER_RE = new RegExp(
 // 仅在「没有强订单形态」时拦截问句/讨论/评级讨论，避免误杀「买5%的ANT 后续再研究」。
 const TRADE_DISCUSSION_RE =
   /怎么看|怎么看待|如何看|看下|分析|讨论|研究|观点|看法|差异|评级|逻辑|是否|该不该|用不用|买不买|卖不卖|值不值|什么|意思|[?？]|吗/;
-// 问句/假设即使命中强订单形态（如「如果跌破100买500刀，你觉得值吗？」）也不能放行；5 条真实订单都无问号/吗。
+// 问句即使命中强订单形态（如「如果跌破100买500刀，你觉得值吗？」）也不能放行。
+// 条件单（「假如跌破100就买500股NVDA」）不再被假设词一票否决，交由 LLM is_trade_order 判断。
+// 礼貌祈使订单（帮我/请/麻烦 + 数量动作，或「买500股NVDA可以吗」）放行；真问句仍拦。
 const TRADE_QUESTION_RE =
-  /[?？]|吗|假设|假如|该不该|要不要|值不值|是否值得|怎么看|怎么看待|如何看|怎么样|怎样|你觉得/;
+  /[?？]|吗|该不该|要不要|值不值|是否值得|怎么看|怎么看待|如何看|怎么样|怎样|你觉得/;
+const TRADE_HARD_QUESTION_RE =
+  /该不该|要不要|值不值|是否值得|怎么看|怎么看待|如何看|怎么样|怎样|你觉得/;
+const TRADE_POLITE_ORDER_RE = new RegExp(
+  `(?:(?:帮我|帮忙|请|麻烦)[^。！？\\n]{0,12}(?:${TRADE_ACTION_WORDS})[^。！？\\n]{0,12}\\d|(?:${TRADE_ACTION_WORDS})[^。！？\\n]{0,12}\\d[^。！？\\n]{0,12}(?:可以吗|行吗|好吗)[?？]?$)`
+);
 
 function clamp01(value) {
   const n = Number(value);
@@ -91,7 +105,10 @@ function hasPositiveTradeAction(instruction) {
   );
   if (!TRADE_ACTION_RE.test(stripped)) return false;
   if (TRADE_NEGATION_RE.test(text)) return false;
-  if (TRADE_QUESTION_RE.test(text)) return false;
+  if (TRADE_QUESTION_RE.test(text)) {
+    const polite = TRADE_POLITE_ORDER_RE.test(text) && !TRADE_HARD_QUESTION_RE.test(text);
+    if (!polite) return false;
+  }
   if (STRONG_ORDER_RE.test(text)) return true;
   if (TRADE_DISCUSSION_RE.test(text)) return false;
   return true;
@@ -100,13 +117,20 @@ function hasPositiveTradeAction(instruction) {
 const NEGATED_EXPLICIT_RE =
   /(?:不用|不需要|不要|别|无需|不必|没必要|先不|暂不)[^。！？，,;；\n]{0,20}(?:建|创建|搭建|新建|安排|让\s*egg\s*bot|eggbot)/i;
 
+// 单独「长期/持续/每次/每天」不算 recurring 证据，必须是周期词 + 跟踪/盯/自动化/bot 意图组合。
 const RECURRING_INTENT_RE =
-  /每周|每天|每日|每月|定期|长期|持续|至少盯|专门盯|周度|按周|自动盯|每次/;
+  /(?:每周|每天|每日|每月|定期|长期|持续|每次|周度|按周)[^。！？\n]{0,24}(?:盯|跟踪|追踪|关注|更新|检查|巡检|自动化|建\s*bot|bot)|(?:盯|跟踪|追踪|关注|更新|检查|巡检|自动化|建\s*bot|bot)[^。！？\n]{0,24}(?:每周|每天|每日|每月|定期|长期|持续|每次|周度|按周)/;
+
+// 询问/介绍「怎么建 bot」「搭建流程」「需要什么权限」不是显式建 Bot 请求。
+// 不排除单字「吗」：#170「安排专门的bot来盯吗」仍是 explicit 指令。
+const EXPLICIT_INFO_QUESTION_RE =
+  /怎么|如何|为什么|为何|介绍|流程|步骤|需要什么|有什么|什么|多少|哪些/;
 
 function detectExplicitBotRequest(instruction) {
   const s = String(instruction == null ? "" : instruction);
   if (!s.trim()) return false;
   if (NEGATED_EXPLICIT_RE.test(s)) return false;
+  if (EXPLICIT_INFO_QUESTION_RE.test(s)) return false;
   return (
     /(?:让\s*egg\s*bot|eggbot)[^。！？\n]{0,40}(?:建|创建|搭建|开)/i.test(s) ||
     /(?:建|创建|搭建|新建)[^。！？\n]{0,20}bot/i.test(s) ||
@@ -729,7 +753,16 @@ function buildProposalText(proposal) {
   return `【建 Bot 提议】未归属话题「${p.topicLabel || ""}」在 14 天内出现 ${p.count || 0} 次（日期：${days}；关键词：${keywords}）。建议新建专职 Bot：${p.proposedBotName || ""}。请 Eggbot 评估并发起 orca bot create --offer 建 Bot 确认卡。`;
 }
 
-function spawnProposal(proposal, { env = process.env, spawnFn = spawn, cliPath = null } = {}) {
+function spawnProposal(
+  proposal,
+  {
+    env = process.env,
+    spawnFn = spawn,
+    cliPath = null,
+    timeoutMs = PROPOSAL_SPAWN_TIMEOUT_MS,
+    onFailure = null,
+  } = {}
+) {
   if (!proposal || !proposal.topicLabel) return false;
   if (String(env.A2ORCA_PROPOSAL_SPAWN || "") === "0") return false;
   const cli = cliPath || path.join(__dirname, "..", "a2orca");
@@ -744,18 +777,108 @@ function spawnProposal(proposal, { env = process.env, spawnFn = spawn, cliPath =
     "--instruction",
     instruction,
   ];
+  let child;
   try {
-    const child = spawnFn(process.execPath, [cli, ...args], {
-      detached: true,
+    child = spawnFn(process.execPath, [cli, ...args], {
+      // 非 detached：桥接进程退出非 0 时要能在父进程里感知并回滚冷却/提议记录。
+      detached: false,
       stdio: "ignore",
       env: { ...env, A2ORCA_ROUTING: "off" },
     });
-    if (!child) return false;
-    if (typeof child.on === "function") child.on("error", () => {});
-    if (typeof child.unref === "function") child.unref();
-    return true;
   } catch {
     return false;
+  }
+  if (!child) return false;
+
+  let settled = false;
+  let timer = null;
+  const clearTimer = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+  const fail = () => {
+    if (settled) return;
+    settled = true;
+    clearTimer();
+    if (typeof onFailure === "function") {
+      try {
+        onFailure();
+      } catch {
+        /* 回滚失败不阻塞已完成的投递 */
+      }
+    }
+  };
+  const succeed = () => {
+    if (settled) return;
+    settled = true;
+    clearTimer();
+  };
+
+  if (child.exitCode === 0) {
+    succeed();
+    return true;
+  }
+  if (child.exitCode != null) {
+    fail();
+    return false;
+  }
+
+  if (typeof child.on === "function") {
+    child.on("error", fail);
+    child.on("exit", (code, signal) => {
+      if (code === 0 && !signal) succeed();
+      else fail();
+    });
+  }
+  if (timeoutMs > 0) {
+    timer = setTimeout(() => {
+      try {
+        if (typeof child.kill === "function") child.kill("SIGKILL");
+      } catch {
+        /* ignore */
+      }
+      fail();
+    }, timeoutMs);
+    if (timer && typeof timer.unref === "function") timer.unref();
+  }
+  return true;
+}
+
+function rollbackProposalSpawn(proposal, { env = process.env, now = Date.now() } = {}) {
+  if (!proposal) return;
+  try {
+    topics.updateTopics(
+      (store) => {
+        const key = topics.topicKey(proposal.topicLabel);
+        const rec = store.unassigned && store.unassigned[key];
+        if (rec && String(rec.lastProposalAt || "") === String(proposal.createdAt || proposal.lastProposalAt || "")) {
+          rec.lastProposalAt = null;
+          rec.proposalCount = Math.max(0, (Number(rec.proposalCount) || 0) - 1);
+        }
+        if (Array.isArray(store.proposals)) {
+          let idx = store.proposals.findIndex(
+            (p) => p && p.topicLabel === proposal.topicLabel && p.createdAt === proposal.createdAt
+          );
+          if (idx < 0) {
+            for (let i = store.proposals.length - 1; i >= 0; i -= 1) {
+              if (store.proposals[i] && store.proposals[i].topicLabel === proposal.topicLabel) {
+                idx = i;
+                break;
+              }
+            }
+          }
+          if (idx >= 0) store.proposals.splice(idx, 1);
+        }
+        if (store.lastProposalAt && store.lastProposalAt === proposal.createdAt) {
+          store.lastProposalAt = null;
+        }
+      },
+      { env, now }
+    );
+  } catch {
+    /* 回滚失败不阻塞已完成的投递 */
   }
 }
 
@@ -800,41 +923,18 @@ function commitRouteSuccess({
     // 仅测试/离线显式禁用 spawn 且未注入 mock 时，保留提议落盘与冷却；
     // 真实 spawn 失败（或注入 mock 失败）要回滚冷却，允许下次重试。
     const spawnEnv = spawnFn ? { ...env, A2ORCA_PROPOSAL_SPAWN: "1" } : env;
-    spawned = spawnProposal(proposal, spawnFn ? { env: spawnEnv, spawnFn } : { env });
-    if (!spawned && !(spawnDisabled && !spawnFn)) {
-      try {
-        topics.updateTopics(
-          (store) => {
-            const key = topics.topicKey(proposal.topicLabel);
-            const rec = store.unassigned && store.unassigned[key];
-            if (rec && String(rec.lastProposalAt || "") === String(proposal.createdAt || proposal.lastProposalAt || "")) {
-              rec.lastProposalAt = null;
-              rec.proposalCount = Math.max(0, (Number(rec.proposalCount) || 0) - 1);
-            }
-            if (Array.isArray(store.proposals)) {
-              let idx = store.proposals.findIndex(
-                (p) => p && p.topicLabel === proposal.topicLabel && p.createdAt === proposal.createdAt
-              );
-              if (idx < 0) {
-                for (let i = store.proposals.length - 1; i >= 0; i -= 1) {
-                  if (store.proposals[i] && store.proposals[i].topicLabel === proposal.topicLabel) {
-                    idx = i;
-                    break;
-                  }
-                }
-              }
-              if (idx >= 0) store.proposals.splice(idx, 1);
-            }
-            if (store.lastProposalAt && store.lastProposalAt === proposal.createdAt) {
-              store.lastProposalAt = null;
-            }
-          },
-          { env, now }
-        );
-      } catch {
-        /* 回滚失败不阻塞已完成的投递 */
-      }
-    }
+    let rolledBack = false;
+    const rollback = () => {
+      if (rolledBack) return;
+      rolledBack = true;
+      rollbackProposalSpawn(proposal, { env, now });
+    };
+    // 同步失败与子进程异步 error/非 0 退出都回滚 30 天冷却；只有子进程成功退出才保留冷却。
+    spawned = spawnProposal(
+      proposal,
+      spawnFn ? { env: spawnEnv, spawnFn, onFailure: rollback } : { env, onFailure: rollback }
+    );
+    if (!spawned && !(spawnDisabled && !spawnFn)) rollback();
   }
   return { proposal, spawned };
 }
@@ -927,6 +1027,32 @@ function resolveRoute(opts = {}) {
     parsed.instruction = overInfo.instruction;
   }
 
+  const overrideMeta =
+    overInfo.tokens.length > 0
+      ? { bot: overInfo.bot || null, newChat: overInfo.newChat, tokens: overInfo.tokens.slice() }
+      : null;
+
+  // entry + @主（不带 @新会话）：保持主入口会话语义，不要被话题复用带去旧 chat 离开 entry。
+  // body/subject 已去掉 @ 覆盖 token，由 send.js 在 skipped 时照常应用。
+  const mainEntrySkip =
+    origMode === "entry" && overInfo.bot === MAIN_BOT && !overInfo.newChat;
+  if (mainEntrySkip) {
+    const meta = baseRouteMeta({ bot: MAIN_BOT, action: "off", reason: "entry_main_override_skip" });
+    meta.override = overrideMeta;
+    return {
+      skipped: true,
+      applyOverrides: true,
+      bot: MAIN_BOT,
+      mode: "entry",
+      subject: subjectOut,
+      body: bodyOut,
+      chatId: null,
+      title: null,
+      routeMeta: meta,
+      proposal: null,
+    };
+  }
+
   // App ⌘Enter / CLI 无 @ 覆盖的 entry 复用保持旧入口行为，不跑自动路由；
   // Chrome 扩展（from=ext:orca-select）的 entry 仍自动路由；任何 @ 覆盖仍走覆盖。
   const fromRaw = String(opts.from == null ? "" : opts.from).trim();
@@ -955,10 +1081,6 @@ function resolveRoute(opts = {}) {
   const manual = Boolean(manualName) && !overInfo.bot;
   const forcedTarget = overInfo.bot || (manual ? manualName : null);
   const forceNew = Boolean(overInfo.newChat);
-  const overrideMeta =
-    overInfo.tokens.length > 0
-      ? { bot: overInfo.bot || null, newChat: overInfo.newChat, tokens: overInfo.tokens.slice() }
-      : null;
 
   const budget = opts.budget && typeof opts.budget.remainingMs === "function" ? opts.budget : null;
   const available = budget ? Math.max(0, budget.remainingMs()) : ROUTE_TOTAL_BUDGET_MS;
@@ -1357,7 +1479,7 @@ function resolveRoute(opts = {}) {
   meta.llmMs = llmMs;
   meta.degraded = Boolean(degraded);
   meta.manualBot = manual;
-  meta.manualBotName = manualName;
+  meta.manualBotName = manual ? manualName : null;
   meta.override = overrideMeta;
   meta.priorChatId = priorChatId;
   meta.proposal = proposal;
@@ -1376,8 +1498,10 @@ function resolveRoute(opts = {}) {
   if (llmOk && !llmError) meta.llmError = null;
   else if (!llmOk) meta.llmError = llmError;
 
-  // 滚新（旧会话达到轮次/消息上限或跨期）新建/新建 Bot 时，首条附前序 chatId 引用。
-  if (priorChatId && (deliveryAction === "new" || deliveryAction === "egg_bot")) {
+  // 滚新（旧会话达到轮次/消息上限或跨期）新建/新建 Bot/主话题滚新时，首条附前序 chatId 引用。
+  const mainRollover =
+    targetBot === MAIN_BOT && deliveryAction === "fallback_main" && modeOut === "new";
+  if (priorChatId && (deliveryAction === "new" || deliveryAction === "egg_bot" || mainRollover)) {
     const priorLine = `前序会话：${ priorChatId }`;
     if (!String(bodyOut).includes(priorLine)) {
       bodyOut = bodyOut ? `${bodyOut}\n\n${priorLine}` : priorLine;
@@ -1423,6 +1547,7 @@ module.exports = {
   STRONG_ORDER_RE,
   TRADE_DISCUSSION_RE,
   TRADE_QUESTION_RE,
+  TRADE_BARE_NEGATION_RE,
   NEGATED_EXPLICIT_RE,
   RECURRING_INTENT_RE,
   DEICTIC_RE,
@@ -1435,6 +1560,7 @@ module.exports = {
   REUSE_CONFIDENCE_MIN,
   LOW_CONFIDENCE_MIN,
   TRADE_CONFIDENCE_MIN,
+  PROPOSAL_SPAWN_TIMEOUT_MS,
   ROUTED_TITLE_MAX,
   MAIN_BOT,
   TRADE_BOT,

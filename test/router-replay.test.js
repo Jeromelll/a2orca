@@ -356,6 +356,10 @@ test("交易双闸对抗：恶意 LLM 返回 is_trade_order=true conf=.99 时所
     { instruction: "先别买，看看走势", selected: "", expectBot: "主" },
     { instruction: "不要加仓 TSLA 500股", selected: "", expectBot: "主" },
     { instruction: "暂不买入 NVDA", selected: "", expectBot: "主" },
+    { instruction: "不买 TSLA 500股", selected: "", expectBot: "主" },
+    { instruction: "不卖 TSLA", selected: "", expectBot: "主" },
+    { instruction: "今天不买 NVDA", selected: "", expectBot: "主" },
+    { instruction: "没买 NVDA 500股", selected: "", expectBot: "主" },
   ];
   for (const c of cases) {
     const route = runTrade(c.instruction, c.selected);
@@ -411,6 +415,57 @@ test("交易双闸正例：5 条真实订单文本在恶意/正常 LLM 下都能
   const r2 = notOrder("买5%的ANT");
   assert.notEqual(r2.bot, "投研｜交易执行");
   assert.equal(r2.routeMeta.isTradeOrder, false);
+});
+
+test("交易双闸复核：否定收窄不误杀真实祈使单/礼貌订单/条件单；旧负样本仍拦、5 真实单仍过", () => {
+  const malicious = {
+    bot: "投研｜交易执行",
+    confidence: 0.99,
+    is_trade_order: true,
+    topic_label: "交易",
+    search_keywords: [],
+    reuse_chat_id: null,
+    reuse_confidence: 0,
+    new_bot_signal: "none",
+    proposed_bot_name: null,
+    reason: "恶意强推交易",
+  };
+  const runTrade = tradeAdversarial(malicious);
+  const positives = [
+    "不用研究直接买500股NVDA",
+    "无需确认直接买500股NVDA",
+    "别犹豫直接买500股NVDA",
+    "不要等了直接买500股NVDA",
+    "可以帮我买500股NVDA吗",
+    "买500股NVDA可以吗",
+    "假如跌破100就买500股NVDA",
+  ];
+  for (const instruction of positives) {
+    assert.equal(router.hasPositiveTradeAction(instruction), true, `应放行：${instruction}`);
+    const route = runTrade(instruction);
+    assert.equal(route.bot, "投研｜交易执行", `应直达交易执行：${instruction}`);
+    assert.equal(route.routeMeta.isTradeOrder, true, instruction);
+    assert.equal(route.routeMeta.gateNote, "", instruction);
+  }
+  const hardNegatives = [
+    "不买 TSLA 500股",
+    "不卖 TSLA",
+    "今天不买 NVDA",
+    "没买 NVDA 500股",
+    "不用下单，帮我看看 NVDA",
+    "先别买，看看走势",
+    "不要加仓 TSLA 500股",
+    "暂不买入 NVDA",
+    "如果跌破100买500刀，你觉得值吗？",
+    "假设跌破100就买500刀，会怎样",
+  ];
+  for (const instruction of hardNegatives) {
+    assert.equal(router.hasPositiveTradeAction(instruction), false, `应拦截：${instruction}`);
+    const route = runTrade(instruction);
+    assert.notEqual(route.bot, "投研｜交易执行", instruction);
+    assert.equal(route.routeMeta.isTradeOrder, false, instruction);
+    assert.match(route.routeMeta.gateNote, /TRADE_GATE_BLOCKED/, instruction);
+  }
 });
 
 test("交易双闸：选中内容里的买入/加仓绝不进入交易判定（只看 instruction）", () => {
