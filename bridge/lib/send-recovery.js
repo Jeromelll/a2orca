@@ -15,6 +15,8 @@ const { appendSendLog } = require("./send-log");
 // outbox 条目 claim 锁的陈旧阈值：必须大于「路由 6s + 投递 32s + 余量」的最长处理时间（32s 总预算），
 // 同时小于 pending 的 3 分钟安全阈值，保证陈旧 pending 被 retry 接管时锁也已可安全回收。
 const CLAIM_LOCK_STALE_MS = 2 * 60 * 1000;
+// worker 最长处理时间（与看门狗默认 90s 对齐）：无 owner 文件的锁目录超过该时长才允许回收。
+const WORKER_MAX_PROCESSING_MS = 90 * 1000;
 
 function outboxClaimLockPath(env, id) {
   return path.join(paths(env).home, "locks", `outbox-${id}.lock`);
@@ -32,11 +34,22 @@ function claimOutboxEntry(env, id, { waitMs = 0 } = {}) {
 }
 
 // 子进程已退出但仍留着它自己持有的 claim 锁（被 kill/崩溃）：确认 owner pid 就是死掉的那个后挪走。
-function clearDeadOwnerLock(env, id, deadPid) {
+// 若 owner 文件缺失（进程刚 mkdir 还没写 owner 就被杀），只有锁目录 mtime 超过 worker 最长处理时长才回收。
+function clearDeadOwnerLock(env, id, deadPid, { now = Date.now() } = {}) {
   if (!Number.isInteger(deadPid)) return false;
   const lockPath = outboxClaimLockPath(env, id);
   const owner = readDirLockOwner(lockPath);
-  if (!owner || owner.pid !== deadPid) return false;
+  if (owner) {
+    if (owner.pid !== deadPid) return false;
+  } else {
+    let stat;
+    try {
+      stat = fs.statSync(lockPath);
+    } catch {
+      return false;
+    }
+    if (now - stat.mtimeMs <= WORKER_MAX_PROCESSING_MS) return false;
+  }
   const trash = `${lockPath}.dead-${process.pid}-${Date.now()}-${Math.random()
     .toString(36)
     .slice(2, 8)}`;
@@ -79,7 +92,7 @@ function failPendingEntry({
   if (!id) return { ok: false, changed: false, reason: "missing_id" };
   const p = paths(env);
   let release = claimOutboxEntry(env, id, { waitMs: 0 });
-  if (!release && deadOwnerPid != null && clearDeadOwnerLock(env, id, deadOwnerPid)) {
+  if (!release && deadOwnerPid != null && clearDeadOwnerLock(env, id, deadOwnerPid, { now })) {
     release = claimOutboxEntry(env, id, { waitMs: 0 });
   }
   if (!release) {
@@ -175,6 +188,7 @@ function sweepStalePending(env = process.env, { now = Date.now(), notify = true,
 
 module.exports = {
   CLAIM_LOCK_STALE_MS,
+  WORKER_MAX_PROCESSING_MS,
   outboxClaimLockPath,
   claimOutboxEntry,
   failPendingEntry,

@@ -115,6 +115,12 @@ if (args[0] === "agent" && args[1] === "launch") {
     },
   });
 } else if (args[0] === "chat" && args[1] === "rename") {
+  const renameSleep = Number(process.env.A2ORCA_STUB_RENAME_SLEEP_MS || 0);
+  if (renameSleep > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, renameSleep);
+  if (process.env.A2ORCA_STUB_RENAME_FAIL === "1") {
+    process.stderr.write("stub rename failed\\n");
+    process.exit(1);
+  }
   out({ ok: true, result: { applied: true } });
 } else if (args[0] === "orchestration" && args[1] === "send") {
   out({ ok: false, error: "legacy orchestration send 不应再被调用" });

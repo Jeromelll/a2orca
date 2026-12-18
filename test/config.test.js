@@ -5,6 +5,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { spawn } = require("node:child_process");
 
 const { paths, loadConfig, saveConfig, setTarget, DEFAULT_INSTRUCTION } = require("../bridge/lib/config");
 
@@ -124,4 +125,80 @@ test("acquireDirLock：陈旧锁 rename 失败时按 waitMs 等待，不忙等�
   const elapsed = Date.now() - started;
   assert.equal(threw, true);
   assert.ok(elapsed >= 100, `应等待接近 waitMs，实际 ${elapsed}ms`);
+});
+
+test("acquireDirLock：陈旧锁接管串行化，takeover 持有时不抢走锁", () => {
+  const { acquireDirLock } = require("../bridge/lib/config");
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "a2orca-takeover-"));
+  const lockPath = path.join(home, "x.lock");
+  fs.mkdirSync(lockPath);
+  const old = new Date(Date.now() - 60000);
+  fs.utimesSync(lockPath, old, old);
+  const breaker = `${lockPath}.takeover`;
+  fs.mkdirSync(breaker);
+  const started = Date.now();
+  let threw = false;
+  try {
+    acquireDirLock(lockPath, { waitMs: 80, staleMs: 1000 });
+  } catch (e) {
+    threw = true;
+    assert.match(e.message, /等锁超时/);
+  }
+  assert.equal(threw, true);
+  assert.ok(Date.now() - started >= 60);
+  assert.equal(fs.existsSync(lockPath), true, "takeover 期间不得挪走原锁");
+  assert.equal(fs.existsSync(breaker), true);
+  fs.rmSync(breaker, { recursive: true, force: true });
+  const release = acquireDirLock(lockPath, { waitMs: 100, staleMs: 1000 });
+  assert.equal(fs.existsSync(lockPath), true);
+  release();
+  assert.equal(fs.existsSync(lockPath), false);
+});
+
+test("acquireDirLock：多进程并发接管同一把陈旧锁时仍保持互斥", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "a2orca-takeover-race-"));
+  const lockPath = path.join(home, "race.lock");
+  fs.mkdirSync(lockPath);
+  const old = new Date(Date.now() - 60000);
+  fs.utimesSync(lockPath, old, old);
+  const log = path.join(home, "events.log");
+  const configPath = require.resolve("../bridge/lib/config");
+  const script = `
+    const fs = require("fs");
+    const { acquireDirLock } = require(${JSON.stringify(configPath)});
+    const release = acquireDirLock(${JSON.stringify(lockPath)}, { waitMs: 8000, staleMs: 10000 });
+    fs.appendFileSync(${JSON.stringify(log)}, "enter " + process.pid + "\\n");
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60);
+    fs.appendFileSync(${JSON.stringify(log)}, "exit " + process.pid + "\\n");
+    release();
+  `;
+  await Promise.all(
+    Array.from({ length: 5 }, () =>
+      new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, ["-e", script], { stdio: "ignore" });
+        child.on("error", reject);
+        child.on("close", (code) => {
+          if (code === 0) resolve();
+          else reject(new Error(`child exit ${code}`));
+        });
+      })
+    )
+  );
+  const events = fs.readFileSync(log, "utf8").trim().split("\n").filter(Boolean);
+  assert.equal(events.length, 10);
+  const active = new Set();
+  let maxActive = 0;
+  for (const line of events) {
+    const [kind, pid] = line.split(" ");
+    if (kind === "enter") {
+      assert.equal(active.has(pid), false, "同一进程不应重入");
+      active.add(pid);
+    } else {
+      assert.equal(active.has(pid), true);
+      active.delete(pid);
+    }
+    maxActive = Math.max(maxActive, active.size);
+  }
+  assert.equal(maxActive, 1, "任一时刻只能有一个进程持锁");
+  assert.equal(active.size, 0);
 });

@@ -32,8 +32,8 @@ const NEW_CHAT_TITLE_MAX = 80;
 const PROMPT_HEADER = "[来自 A2Orca]";
 const SEND_WORKER_SCRIPT = path.join(__dirname, "send-worker.js");
 const SEND_WATCHDOG_SCRIPT = path.join(__dirname, "send-watchdog.js");
-const WORKER_WATCHDOG_TIMEOUT_MS = 60 * 1000;
-const RETRY_CLAIM_WAIT_MS = 250;
+const WORKER_WATCHDOG_TIMEOUT_MS = 90 * 1000;
+const RETRY_CLAIM_WAIT_MS = 1000;
 
 const SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
 function sleepSync(ms) {
@@ -387,7 +387,12 @@ function launchOnce({ bin, bot, agent, home, prompt, env, timeoutMs, budget, ret
       error: "投递总预算已耗尽，未再调用 orca",
     };
   }
-  const run = runOrcaJson(bin, argv, { timeoutMs: call.timeoutMs, env });
+  const run = runOrcaJson(bin, argv, {
+    timeoutMs: call.timeoutMs,
+    env,
+    // worker 不能卡在忽略 SIGTERM 的 orca 子进程上：spawnSync 超时必须硬杀 SIGKILL。
+    killSignal: "SIGKILL",
+  });
   if (!run.ok) {
     const failure = classifyFailure(run, "launch");
     if (failure.kind === "replay") {
@@ -463,7 +468,7 @@ function sendOnce({ bin, chatId, prompt, env, timeoutMs, budget, retryRequestId 
       error: "投递总预算已耗尽，未再调用 orca",
     };
   }
-  const run = runOrcaJson(bin, argv, { timeoutMs: call.timeoutMs, env });
+  const run = runOrcaJson(bin, argv, { timeoutMs: call.timeoutMs, env, killSignal: "SIGKILL" });
   if (!run.ok) {
     const failure = classifyFailure(run, "send");
     const stale =
@@ -730,6 +735,7 @@ function renameChat({ bin, sessionId, name, env, budget }) {
     {
       timeoutMs,
       env,
+      killSignal: "SIGKILL",
     }
   );
   return { ok: !rename.error && rename.status === 0, error: compactError(rename.stderr) };
@@ -879,14 +885,21 @@ function deliver({
   }
 
   // chatId 记实际投递用的会话：复用的会话优先，其次才是新 launch 的 sessionId。
-  const chatId = finalizeDelivery({ ctx, bot, mode, subject, run, resolved, routeTitle });
-
+  // agent 投递已确认成功：先立刻把 outbox 落成 sent，再 best-effort 做改名/记入口/写话题。
+  // 否则改名慢/卡住时看门狗超时会把仍是 pending 的条目标 failed，retry 造成二次投递。
+  const chatId = run.chatUsed || run.sessionId || resolved.chat || null;
   outbox.updateEntry(ctx.paths.outbox, entry.id, {
     status: "sent",
     messageId: run.messageId || null,
     chatId,
     attempts: run.attempts,
   });
+
+  try {
+    finalizeDelivery({ ctx, bot, mode, subject, run, resolved, routeTitle });
+  } catch {
+    /* 改名/入口记录失败不能抹掉已确认的 sent */
+  }
 
   if (routeMeta) {
     try {
@@ -1413,7 +1426,16 @@ function processRetryEntry({ entry, env, opts = {} }) {
   }
 
   const deliveryCtx = { ...ctx, from };
-  const chatId =
+  const chatId = run.chatUsed || run.sessionId || resolved.chat || entry.chatId || null;
+  // 与 deliver 一致：agent 投递成功后先落 sent，再做改名/入口记录等 best-effort 收尾，
+  // 避免 retry 期间改名超时/被杀后条目仍为 pending，之后又被清扫成 failed 重发一次。
+  outbox.updateEntry(ctx.paths.outbox, entry.id, {
+    status: "sent",
+    messageId: run.messageId || null,
+    chatId,
+    attempts: Number(entry.attempts || 0) + run.attempts,
+  });
+  try {
     finalizeDelivery({
       ctx: deliveryCtx,
       bot,
@@ -1422,15 +1444,10 @@ function processRetryEntry({ entry, env, opts = {} }) {
       run,
       resolved,
       routeTitle,
-    }) ||
-    entry.chatId ||
-    null;
-  outbox.updateEntry(ctx.paths.outbox, entry.id, {
-    status: "sent",
-    messageId: run.messageId || null,
-    chatId,
-    attempts: Number(entry.attempts || 0) + run.attempts,
-  });
+    });
+  } catch {
+    /* 改名/入口记录失败不能抹掉已确认的 sent */
+  }
   if (routeMeta) {
     try {
       router.commitRouteSuccess({

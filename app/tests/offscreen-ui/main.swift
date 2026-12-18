@@ -1690,6 +1690,9 @@ do {
             retriedIds.append(entryId)
             completion(nextRetryOutcome)
         },
+        sweepHandler: { completion in
+            completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
+        },
         historyLoadQueue: nil
     )
     dashboard.onDockVisibilityChanged = { visible in dockCallbacks.append(visible) }
@@ -1774,7 +1777,10 @@ do {
         configURL: dashCfg,
         botsProvider: { fakeBots },
         accessibilityProvider: { true },
-        screenCaptureProvider: { true }
+        screenCaptureProvider: { true },
+        sweepHandler: { completion in
+            completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
+        }
     )
     asyncDashboard.prepareOffscreenForTesting()
     let asyncDeadline = Date().addingTimeInterval(1.0)
@@ -1785,6 +1791,167 @@ do {
           asyncDashboard.testHistoryRowCount == 2 && asyncDashboard.window?.isVisible == false)
 
     check("Dashboard 全程离屏未上屏（window.isVisible == false）", dashboard.window?.isVisible == false)
+}
+
+// 5.8 陈旧 pending：Dashboard 打开/刷新历史异步 sweep 后重载，且 stale pending 本身可重试
+
+do {
+    func isoAgo(_ seconds: TimeInterval) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.string(from: Date().addingTimeInterval(-seconds))
+    }
+
+    let staleDir = v22TmpDir.appendingPathComponent("dash-stale-sweep")
+    let staleOutbox = staleDir.appendingPathComponent("outbox")
+    try? fm.createDirectory(at: staleOutbox, withIntermediateDirectories: true)
+    let staleId = "20261214T070000000Z-stale1"
+    let staleJSON = """
+    {"id":"\(staleId)","status":"pending","createdAt":"\(isoAgo(330))","updatedAt":"\(isoAgo(300))","attempts":0,"bot":"主","subject":"陈旧待发任务","body":"来源：Safari\\n\\n指令：陈旧内容","chatMode":"entry"}
+    """
+    let staleFile = staleOutbox.appendingPathComponent("\(staleId).json")
+    try? staleJSON.write(to: staleFile, atomically: true, encoding: .utf8)
+
+    var sweepCalls = 0
+    var pendingSweepCompletion: ((SendOutcome) -> Void)?
+    var staleRetriedIds: [String?] = []
+    let staleDash = DashboardWindowController(
+        historyStore: HistoryStore(directory: staleOutbox),
+        launchAgentManager: LaunchAgentManager(agentsDirectory: staleDir.appendingPathComponent("LaunchAgents")),
+        configURL: staleDir.appendingPathComponent("config.json"),
+        botsProvider: { [BotInfo(name: "主", directory: staleDir)] },
+        accessibilityProvider: { true },
+        screenCaptureProvider: { true },
+        retryHandler: { entryId, completion in
+            staleRetriedIds.append(entryId)
+            completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
+        },
+        sweepHandler: { completion in
+            sweepCalls += 1
+            pendingSweepCompletion = completion
+        },
+        historyLoadQueue: nil
+    )
+    staleDash.prepareOffscreenForTesting()
+    check("Dashboard 打开/刷新历史触发一次异步 sweep，且不阻塞当前历史加载",
+          sweepCalls == 1 && staleDash.testHistoryRowCount == 1,
+          "sweepCalls=\(sweepCalls) rows=\(staleDash.testHistoryRowCount)")
+    check("陈旧 pending（>3 分钟）在 App 历史页即可重试（重发全部与单条按钮启用）",
+          staleDash.testRetryAllButton.isEnabled
+            && !staleDash.testRetrySelectedButton.isHidden
+            && staleDash.testRetrySelectedButton.isEnabled)
+    staleDash.testRetrySelectedButton.performClick(nil)
+    check("陈旧 pending 单条重试传对应 entry id",
+          staleRetriedIds == [staleId],
+          "retried=\(staleRetriedIds)")
+
+    let staleEntryBeforeSweep = HistoryStore(directory: staleOutbox).load().entries.first
+    let failedJSON = staleJSON.replacingOccurrences(of: "\"status\":\"pending\"", with: "\"status\":\"failed\"")
+    try? failedJSON.write(to: staleFile, atomically: true, encoding: .utf8)
+    pendingSweepCompletion?(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+    check("sweep 完成后 Dashboard 回主线程重载 outbox 并显示 failed 可重发",
+          sweepCalls == 1
+            && staleDash.testHistoryDetailText.contains("失败")
+            && staleDash.testHistoryStatsText.contains("失败 1")
+            && staleDash.testRetryAllButton.isEnabled,
+          "detail=\(staleDash.testHistoryDetailText.prefix(60)) stats=\(staleDash.testHistoryStatsText)")
+
+    let freshOutbox = v22TmpDir.appendingPathComponent("dash-fresh-pending/outbox")
+    try? fm.createDirectory(at: freshOutbox, withIntermediateDirectories: true)
+    let freshId = "20261214T071000000Z-fresh1"
+    let freshJSON = """
+    {"id":"\(freshId)","status":"pending","createdAt":"\(isoAgo(10))","updatedAt":"\(isoAgo(5))","attempts":0,"bot":"主","subject":"新待发任务","body":"来源：Safari\\n\\n指令：在途内容","chatMode":"entry"}
+    """
+    try? freshJSON.write(to: freshOutbox.appendingPathComponent("\(freshId).json"), atomically: true, encoding: .utf8)
+    let freshEntry = HistoryStore(directory: freshOutbox).load().entries.first
+    check("HistoryEntry：>3 分钟 pending 判陈旧可重试，3 分钟内新 pending 不可重试",
+          staleEntryBeforeSweep?.isStalePending() == true
+            && staleEntryBeforeSweep?.isRetryable() == true
+            && freshEntry?.isStalePending() == false
+            && freshEntry?.isRetryable() == false)
+    let freshDash = DashboardWindowController(
+        historyStore: HistoryStore(directory: freshOutbox),
+        launchAgentManager: LaunchAgentManager(agentsDirectory: staleDir.appendingPathComponent("LaunchAgents2")),
+        configURL: staleDir.appendingPathComponent("config2.json"),
+        botsProvider: { [BotInfo(name: "主", directory: staleDir)] },
+        accessibilityProvider: { true },
+        screenCaptureProvider: { true },
+        sweepHandler: { completion in
+            completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
+        },
+        historyLoadQueue: nil
+    )
+    freshDash.prepareOffscreenForTesting()
+    check("3 分钟内新 pending：App 历史页重发全部禁用、单条重发隐藏",
+          !freshDash.testRetryAllButton.isEnabled && freshDash.testRetrySelectedButton.isHidden)
+
+    // 真实 bridge/a2orca sweep 集成：App 打开刷新历史 -> 异步执行 sweep -> 陈旧 pending 变 failed 并可重发
+    let e2eDir = v22TmpDir.appendingPathComponent("dash-sweep-e2e")
+    let e2eHome = e2eDir.appendingPathComponent("home")
+    let e2eOutbox = e2eHome.appendingPathComponent("outbox")
+    try? fm.createDirectory(at: e2eOutbox, withIntermediateDirectories: true)
+    let stubBin = e2eDir.appendingPathComponent("bin")
+    try? fm.createDirectory(at: stubBin, withIntermediateDirectories: true)
+    let stubOsa = stubBin.appendingPathComponent("osascript")
+    let notifyLog = e2eDir.appendingPathComponent("notify.log")
+    let osaScript = "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$A2ORCA_NOTIFY_LOG\"\n"
+    try? osaScript.write(to: stubOsa, atomically: true, encoding: .utf8)
+    try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stubOsa.path)
+    let repoRoot = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+    let bridgePath = repoRoot.appendingPathComponent("bridge/a2orca").path
+    var sweepEnv = ProcessInfo.processInfo.environment
+    sweepEnv["A2ORCA_BIN"] = bridgePath
+    sweepEnv["A2ORCA_HOME"] = e2eHome.path
+    sweepEnv["A2ORCA_NOTIFY_LOG"] = notifyLog.path
+    sweepEnv["PATH"] = stubBin.path + ":" + (sweepEnv["PATH"] ?? "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")
+    let e2eId = "20261214T060000000Z-stale-e2e"
+    let e2eJSON = """
+    {"id":"\(e2eId)","status":"pending","createdAt":"\(isoAgo(330))","updatedAt":"\(isoAgo(300))","attempts":0,"bot":"主","subject":"真实 sweep 任务","body":"来源：Safari\\n\\n指令：真实清扫","chatMode":"entry"}
+    """
+    let e2eFile = e2eOutbox.appendingPathComponent("\(e2eId).json")
+    try? e2eJSON.write(to: e2eFile, atomically: true, encoding: .utf8)
+    let e2eDash = DashboardWindowController(
+        historyStore: HistoryStore(directory: e2eOutbox),
+        launchAgentManager: LaunchAgentManager(agentsDirectory: e2eDir.appendingPathComponent("LaunchAgents")),
+        configURL: e2eDir.appendingPathComponent("config.json"),
+        botsProvider: { [BotInfo(name: "主", directory: e2eDir)] },
+        accessibilityProvider: { true },
+        screenCaptureProvider: { true },
+        sweepHandler: { completion in
+            DispatchQueue.global(qos: .utility).async {
+                let outcome = Bridge.sweep(timeout: 10, env: sweepEnv)
+                DispatchQueue.main.async { completion(outcome) }
+            }
+        },
+        historyLoadQueue: nil
+    )
+    e2eDash.prepareOffscreenForTesting()
+    let e2eDeadline = Date().addingTimeInterval(10)
+    var e2eRaw = ""
+    while Date() < e2eDeadline {
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        if let data = try? Data(contentsOf: e2eFile), let text = String(data: data, encoding: .utf8) {
+            e2eRaw = text
+            if text.contains("\"failed\"") && e2eDash.testHistoryDetailText.contains("失败") && e2eDash.testRetryAllButton.isEnabled {
+                break
+            }
+        }
+    }
+    let notifyText = (try? String(contentsOf: notifyLog, encoding: .utf8)) ?? ""
+    check("真实 bridge sweep：App 打开刷新历史后陈旧 pending 被清扫为 failed 并可重发",
+          fm.isExecutableFile(atPath: bridgePath)
+            && e2eRaw.contains("\"failed\"")
+            && e2eDash.testHistoryDetailText.contains("失败")
+            && e2eDash.testRetryAllButton.isEnabled,
+          "raw=\(e2eRaw.prefix(120)) detail=\(e2eDash.testHistoryDetailText.prefix(60))")
+    check("真实 bridge sweep：陈旧 pending 只发一次失败通知（stub osascript，无真实弹窗）",
+          notifyText.contains("Orca 没送出去") && notifyText.split(separator: "\n").count == 1,
+          "notify=\(notifyText)")
 }
 
 // 5.7 弹浮动面板前隐藏可见控制台 + ExternalAppTracker 外部前台应用记录/还原 + 单实例策略
@@ -2130,6 +2297,9 @@ do {
         botsProvider: { [BotInfo(name: "主", directory: dashDir2)] },
         accessibilityProvider: { true },
         screenCaptureProvider: { true },
+        sweepHandler: { completion in
+            completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
+        },
         historyLoadQueue: nil
     )
     dash230.prepareOffscreenForTesting()
@@ -2848,6 +3018,9 @@ do {
         botsProvider: { bots },
         accessibilityProvider: { true },
         screenCaptureProvider: { true },
+        sweepHandler: { completion in
+            completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
+        },
         historyLoadQueue: nil
     )
     cleanDash.prepareOffscreenForTesting()

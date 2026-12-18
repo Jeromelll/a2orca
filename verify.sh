@@ -279,8 +279,16 @@ const entries = entriesReady || outboxEntries();
 check("outbox 里一条记录", () => assert.equal(entries.length, 1));
 check("outbox 状态是 sent", () => assert.equal(entries[0] && entries[0].status, "sent"));
 check("outbox 记下固定会话 id", () => assert.equal(entries[0] && entries[0].chatId, "chat-fixed-verify"));
-
-const cfg = JSON.parse(fs.readFileSync(path.join(home, "config.json"), "utf8"));
+// sent 先落盘，入口会话写入配置与改名是 best-effort 收尾：等它们落盘后再读配置/核对调用日志。
+const cfgReady = waitFor(() => {
+  try {
+    const c = JSON.parse(fs.readFileSync(path.join(home, "config.json"), "utf8"));
+    return c.entryChats && c.entryChats["主"] === "chat-fixed-verify" ? c : null;
+  } catch {
+    return null;
+  }
+});
+const cfg = cfgReady || JSON.parse(fs.readFileSync(path.join(home, "config.json"), "utf8"));
 check("配置记住入口会话", () => assert.equal(cfg.entryChats && cfg.entryChats["主"], "chat-fixed-verify"));
 
 const dry2 = run("send", "--dry-run", "--text", "第二条");
@@ -302,7 +310,11 @@ check("两次发送后台都标 sent", () => {
   assert.deepEqual((entries2Ready || outboxEntries()).map((e) => e.status), ["sent", "sent"]);
 });
 
-const calls = fs.readFileSync(path.join(home, "argv.log"), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+const callsReady = waitFor(() => {
+  const list = readCalls(path.join(home, "argv.log"));
+  return list.some((c) => c[0] === "chat" && c[1] === "rename") ? list : null;
+});
+const calls = callsReady || readCalls(path.join(home, "argv.log"));
 const legacyCalls = calls.filter((c) => c[0] === "orchestration");
 const launchCalls = calls.filter((c) => c[0] === "agent" && c[1] === "launch");
 const agentSendCalls = calls.filter((c) => c[0] === "agent" && c[1] === "send");
@@ -401,7 +413,12 @@ const hostEntriesReady = waitFor(() => {
   const es = readHostEntries();
   return es.length === 1 && es[0].status === "sent" ? es : null;
 });
-const hostCalls = readCalls(path.join(hostHome, "argv.log"));
+// 投递成功后 outbox 先落 sent，改名是 best-effort 收尾：等改名调用落日志后再核对。
+const hostRenameReady = waitFor(() => {
+  const calls = readCalls(path.join(hostHome, "argv.log"));
+  return calls.some((c) => c[0] === "chat" && c[1] === "rename") ? calls : null;
+});
+const hostCalls = hostRenameReady || readCalls(path.join(hostHome, "argv.log"));
 const hostLaunch = hostCalls.find((c) => c[0] === "agent" && c[1] === "launch");
 check("旧扩展请求走新通道 launch", () => {
   assert.ok(hostLaunch, "宿主没有发起投递");
@@ -682,7 +699,7 @@ if [ -f "$OFFSCREEN_HARNESS_SRC" ]; then
     if [ "$OFFSCREEN_STATUS" -eq 0 ]; then
       ok "离屏 UI 回归通过（$(grep -c '✓' "$TMP/offscreen-ui.log") 项通过，零弹窗）"
     else
-      bad "离屏 UI 回归失败（exit $OFFSCREEN_STATUS）"
+      bad "离屏 UI 回归失败（exit ${OFFSCREEN_STATUS}）"
       tail -30 "$TMP/offscreen-ui.log"
     fi
   fi

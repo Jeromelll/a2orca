@@ -274,6 +274,12 @@ test("异步 send：慢路由/慢投递下前台立即接受，后台完成一�
   assert.equal(/routeMeta|路由|免责声明/.test(sent.body), false, "正文不追加路由提示");
   assert.equal(sent.body.includes("SECRET_BODY_XYZ"), true);
 
+  // sent 先落盘，改名与话题提交是 best-effort 收尾：等 rename 调用完成后再核对全过程。
+  await waitUntil(() => renames(t.calls()).length === 1, { label: "后台改名完成" });
+  await waitUntil(
+    () => t.logLines().some((l) => l.event === "delivery" && l.outboxId === early[0].id),
+    { label: "后台投递日志" }
+  );
   const calls = t.calls();
   assert.equal(launches(calls).length, 1, "后台只投递一次");
   assert.equal(renames(calls).length, 1);
@@ -804,6 +810,10 @@ test("异步 send：override / App entry 跳过路由 / 显式 bot / A2ORCA_ROUT
   let entry = await t.waitOutbox((es) => es.find((e) => e.chatId === "chat-app-entry" && e.status === "sent"), "app entry");
   assert.equal(entry.bot, "主");
   assert.equal(entry.routeMeta, undefined);
+  await waitUntil(
+    () => renames(t.calls()).some((c) => argValue(c, "--session") === "chat-app-entry"),
+    { label: "app entry 改名完成" }
+  );
   const appEntryRename = renames(t.calls()).find((c) => argValue(c, "--session") === "chat-app-entry");
   assert.ok(appEntryRename);
   assert.equal(argValue(appEntryRename, "--name"), "[入口] 主");
@@ -855,6 +865,10 @@ test("异步 send：override / App entry 跳过路由 / 显式 bot / A2ORCA_ROUT
   entry = await t.waitOutbox((es) => es.find((e) => e.chatId === "chat-routing-off" && e.status === "sent"), "routing off");
   assert.equal(entry.bot, "主");
   assert.equal(entry.routeMeta, undefined);
+  await waitUntil(
+    () => renames(t.calls()).some((c) => argValue(c, "--session") === "chat-routing-off"),
+    { label: "routing off 改名完成" }
+  );
   const offRename = renames(t.calls()).find((c) => argValue(c, "--session") === "chat-routing-off");
   assert.ok(offRename);
   assert.equal(argValue(offRename, "--name"), "app:a2orca: 研究一下");
@@ -1353,5 +1367,257 @@ test("worker cwd/env：相对路径的 ORCA_CLI_COMMAND / A2ORCA_CURL 在父进�
   assert.equal(status, 0, stderr);
   const sent = await t.waitOutbox((entries) => entries.find((e) => e.status === "sent"), "相对 env 后台完成");
   assert.equal(sent.chatId, "chat-relative-env");
+  assert.equal(launches(t.calls()).length, 1);
+});
+
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return Boolean(e && e.code === "EPERM");
+  }
+}
+
+test("看门狗：超时按进程组清理 worker 与长寿子进程，failed 后不再写标记", async () => {
+  const t = setup({ routing: "off" });
+  const worker = path.join(t.root, "child-worker.js");
+  const workerPidFile = path.join(t.root, "worker.pid");
+  const childPidFile = path.join(t.root, "child.pid");
+  const marker = path.join(t.root, "marker.txt");
+  const childSource = [
+    '"use strict";',
+    'const fs = require("fs");',
+    'process.on("SIGTERM", () => {});',
+    'fs.writeFileSync(process.env.A2ORCA_TEST_CHILD_PID_FILE, String(process.pid));',
+    'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000);',
+    'fs.writeFileSync(process.env.A2ORCA_TEST_MARKER, "marker-written");',
+  ].join("\n");
+  const workerSource = [
+    '"use strict";',
+    'const fs = require("fs");',
+    'const { spawn } = require("child_process");',
+    'fs.writeFileSync(process.env.A2ORCA_TEST_WORKER_PID_FILE, String(process.pid));',
+    'process.on("SIGTERM", () => {});',
+    `spawn(process.execPath, ["-e", ${JSON.stringify(childSource)}], { stdio: "ignore", env: process.env });`,
+    'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 12000);',
+  ].join("\n");
+  fs.writeFileSync(worker, workerSource);
+
+  const started = Date.now();
+  const result = await t.run(["send", "--text", "子进程超时", "--title", "子进程超时"], {
+    A2ORCA_SEND_WORKER: worker,
+    A2ORCA_WATCHDOG_TIMEOUT_MS: "400",
+    A2ORCA_TEST_WORKER_PID_FILE: workerPidFile,
+    A2ORCA_TEST_CHILD_PID_FILE: childPidFile,
+    A2ORCA_TEST_MARKER: marker,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(result.elapsedMs < 900, `前台应立即 accepted，实际 ${result.elapsedMs.toFixed(1)}ms`);
+  const failed = await t.waitOutbox((entries) => entries.find((e) => e.status === "failed"), "看门狗进程组超时标 failed");
+  assert.match(failed.error, /超时/);
+  const workerPid = Number(fs.readFileSync(workerPidFile, "utf8"));
+  const childPid = Number(fs.readFileSync(childPidFile, "utf8"));
+  assert.ok(workerPid > 0 && childPid > 0);
+  assert.equal(pidAlive(workerPid), false, `worker ${workerPid} 应已被清理`);
+  assert.equal(pidAlive(childPid), false, `子进程 ${childPid} 应已随进程组被清理`);
+  const waitLeft = 4200 - (Date.now() - started);
+  if (waitLeft > 0) await sleep(waitLeft);
+  assert.equal(fs.existsSync(marker), false, "子进程若存活会在 failed 之后写标记文件，说明孤儿进程仍在投递");
+  await waitUntil(() => t.logLines().some((l) => l.event === "watchdog_done" && l.outboxId === failed.id), {
+    label: "看门狗完成日志",
+  });
+  await waitUntil(() => t.notifications().length === 1, { label: "超时通知" });
+  await sleep(120);
+  assert.equal(t.notifications().length, 1);
+});
+
+test("投递成功后慢/失败改名不标 failed、不通知、不触发二次重试", async () => {
+  {
+    const t = setup({ routing: "off" });
+    const result = await t.run(["send", "--new-chat", "--text", "慢改名", "--title", "慢改名"], {
+      A2ORCA_STUB_CHAT_ID: "chat-slow-rename",
+      A2ORCA_STUB_RENAME_SLEEP_MS: "6000",
+      A2ORCA_WATCHDOG_TIMEOUT_MS: "2000",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const sent = await t.waitOutbox(
+      (entries) => entries.find((e) => e.chatId === "chat-slow-rename" && e.status === "sent"),
+      "慢改名先落 sent"
+    );
+    assert.equal(sent.status, "sent");
+    assert.equal(sent.error, undefined);
+    await waitUntil(
+      () => t.logLines().some((l) => l.event === "watchdog_done" && l.outboxId === sent.id),
+      { label: "看门狗处理慢改名", timeout: 8000 }
+    );
+    const after = outboxMod.readEntry(t.outboxDir, sent.id);
+    assert.equal(after.status, "sent", "慢改名超时后仍必须是 sent");
+    assert.equal(after.error, undefined);
+    assert.equal(t.notifications().length, 0, "已 sent 不得发失败通知");
+    assert.equal(t.logLines().some((l) => l.event === "watchdog_failed_pending" && l.outboxId === sent.id), false);
+    assert.equal(launches(t.calls()).length, 1);
+    const retry = await t.run(["retry"], { A2ORCA_STUB_CHAT_ID: "chat-should-not-send" });
+    assert.equal(retry.status, 0, retry.stderr);
+    assert.equal(launches(t.calls()).length, 1, "sent 条目不得被 retry 重发");
+    assert.equal(t.outbox().length, 1);
+  }
+  {
+    const t = setup({ routing: "off" });
+    const result = await t.run(["send", "--new-chat", "--text", "改名失败", "--title", "改名失败"], {
+      A2ORCA_STUB_CHAT_ID: "chat-failed-rename",
+      A2ORCA_STUB_RENAME_FAIL: "1",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const sent = await t.waitOutbox(
+      (entries) => entries.find((e) => e.chatId === "chat-failed-rename" && e.status === "sent"),
+      "失败改名仍落 sent"
+    );
+    await sleep(150);
+    const after = outboxMod.readEntry(t.outboxDir, sent.id);
+    assert.equal(after.status, "sent");
+    assert.equal(after.error, undefined);
+    assert.equal(t.notifications().length, 0);
+    assert.equal(t.logLines().some((l) => l.event === "watchdog_failed_pending" && l.outboxId === sent.id), false);
+    assert.equal(launches(t.calls()).length, 1);
+    assert.equal(renames(t.calls()).length, 1);
+  }
+});
+
+test("sweep 子命令：只清扫陈旧 pending 为 failed，新 pending 不动，不调用 orca", async () => {
+  const t = setup({ routing: "off" });
+  const old = Date.now() - outboxMod.STALE_PENDING_MS - 5000;
+  const stale = outboxMod.createEntry(
+    t.outboxDir,
+    {
+      bot: "主",
+      subject: "陈旧 sweep",
+      body: "SECRET_BODY_LEAK_777",
+      from: "app:a2orca",
+      chatMode: "entry",
+      chatId: null,
+    },
+    { now: old }
+  );
+  const fresh = outboxMod.createEntry(t.outboxDir, {
+    bot: "主",
+    subject: "新 pending",
+    body: "新内容",
+    from: "app:a2orca",
+    chatMode: "entry",
+    chatId: null,
+  });
+  const callsBefore = t.calls().length;
+  const res = await t.run(["sweep"]);
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /已清扫 1 条/);
+  const staleAfter = outboxMod.readEntry(t.outboxDir, stale.id);
+  assert.equal(staleAfter.status, "failed");
+  assert.match(staleAfter.error, /陈旧 pending/);
+  assert.equal(staleAfter.interrupted, true);
+  const freshAfter = outboxMod.readEntry(t.outboxDir, fresh.id);
+  assert.equal(freshAfter.status, "pending");
+  assert.equal(freshAfter.updatedAt, fresh.updatedAt);
+  assert.equal(t.calls().length, callsBefore, "sweep 不应调用 orca");
+  assert.equal(t.notifications().length, 1, "陈旧 pending 应通知一次");
+  assert.equal(t.logText().includes("SECRET_BODY_LEAK_777"), false);
+  const again = await t.run(["sweep"]);
+  assert.equal(again.status, 0, again.stderr);
+  assert.match(again.stdout, /已清扫 0 条/);
+  assert.equal(t.notifications().length, 1);
+});
+
+test("retry：failed 条目被 claim 锁占住时返回非 0，不谎报已重发", async () => {
+  const t = setup({ routing: "off" });
+  const entry = outboxMod.createEntry(t.outboxDir, {
+    bot: "主",
+    subject: "被占锁的 failed",
+    body: "正文",
+    from: "app:a2orca",
+    chatMode: "entry",
+    chatId: null,
+  });
+  outboxMod.updateEntry(t.outboxDir, entry.id, { status: "failed", error: "boom", attempts: 1 });
+  const { acquireDirLock } = require("../bridge/lib/config");
+  const lockDir = path.join(t.env.A2ORCA_HOME, "locks", `outbox-${entry.id}.lock`);
+  const release = acquireDirLock(lockDir, { waitMs: 0, staleMs: 60000 });
+  const res = await t.run(["retry", entry.id]);
+  assert.equal(res.status, 1, res.stderr);
+  assert.match(res.stdout, /正在处理中/);
+  assert.equal(launches(t.calls()).length, 0);
+  assert.equal(outboxMod.readEntry(t.outboxDir, entry.id).status, "failed");
+  assert.equal(t.notifications().length, 0);
+  release();
+});
+
+test("恢复层：缺失 owner 文件的 claim 锁仅在超过 worker 最长处理时长后可回收", () => {
+  const t = setup({ routing: "off" });
+  const { failPendingEntry, outboxClaimLockPath, WORKER_MAX_PROCESSING_MS } = require("../bridge/lib/send-recovery");
+  const oldEntry = outboxMod.createEntry(t.outboxDir, {
+    bot: "主",
+    subject: "无 owner 旧锁",
+    body: "正文",
+    from: "app:a2orca",
+    chatMode: "entry",
+    chatId: null,
+  });
+  const oldLock = outboxClaimLockPath(t.env, oldEntry.id);
+  fs.mkdirSync(oldLock, { recursive: true });
+  const oldTime = new Date(Date.now() - WORKER_MAX_PROCESSING_MS - 5000);
+  fs.utimesSync(oldLock, oldTime, oldTime);
+  const res = failPendingEntry({
+    env: t.env,
+    entryId: oldEntry.id,
+    deadOwnerPid: 999999,
+    notify: false,
+    errorCode: "watchdog_timeout",
+    event: "watchdog_failed_pending",
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.changed, true);
+  assert.equal(outboxMod.readEntry(t.outboxDir, oldEntry.id).status, "failed");
+  assert.equal(fs.existsSync(oldLock), false);
+
+  const freshEntry = outboxMod.createEntry(t.outboxDir, {
+    bot: "主",
+    subject: "无 owner 新锁",
+    body: "正文",
+    from: "app:a2orca",
+    chatMode: "entry",
+    chatId: null,
+  });
+  const freshLock = outboxClaimLockPath(t.env, freshEntry.id);
+  fs.mkdirSync(freshLock, { recursive: true });
+  const res2 = failPendingEntry({
+    env: t.env,
+    entryId: freshEntry.id,
+    deadOwnerPid: 999999,
+    notify: false,
+    errorCode: "watchdog_timeout",
+    event: "watchdog_failed_pending",
+  });
+  assert.equal(res2.ok, true);
+  assert.equal(res2.changed, false);
+  assert.equal(res2.reason, "claim_busy");
+  assert.equal(outboxMod.readEntry(t.outboxDir, freshEntry.id).status, "pending");
+  assert.equal(fs.existsSync(freshLock), true);
+  fs.rmSync(freshLock, { recursive: true, force: true });
+});
+
+test("看门狗：自定义 worker exit 0 却仍留 pending 时兜底标 failed + 通知一次", async () => {
+  const t = setup({ routing: "off" });
+  const worker = path.join(t.root, "exit0-pending-worker.js");
+  fs.writeFileSync(worker, "\"use strict\";\nprocess.exit(0);\n");
+  const result = await t.run(["send", "--text", "exit0 但未处理", "--title", "exit0 pending"], {
+    A2ORCA_SEND_WORKER: worker,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const failed = await t.waitOutbox((entries) => entries.find((e) => e.status === "failed"), "exit0 pending 兜底 failed");
+  assert.match(failed.error, /仍是 pending/);
+  await waitUntil(() => t.notifications().length === 1, { label: "exit0 pending 通知" });
+  const retry = await t.run(["retry", failed.id], { A2ORCA_STUB_CHAT_ID: "chat-retry-after-exit0" });
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.equal(outboxMod.readEntry(t.outboxDir, failed.id).status, "sent");
   assert.equal(launches(t.calls()).length, 1);
 });

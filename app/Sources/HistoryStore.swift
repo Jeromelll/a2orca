@@ -71,6 +71,21 @@ struct HistoryEntry: Equatable {
     var formattedTime: String {
         HistoryStore.formatTime(date: createdAt, raw: createdAtRaw)
     }
+
+    /// 与 bridge `outbox.STALE_PENDING_MS` 一致的 3 分钟安全阈值。
+    static let stalePendingThreshold: TimeInterval = 3 * 60
+
+    /// 超过安全阈值仍是 pending 的条目视为中断遗留：bridge 可接管重发，App 侧也应允许重试。
+    func isStalePending(now: Date = Date()) -> Bool {
+        guard status == .pending else { return false }
+        guard let at = updatedAt ?? createdAt else { return false }
+        return now.timeIntervalSince(at) >= Self.stalePendingThreshold
+    }
+
+    /// 可重发：失败条目，或已陈旧（>3 分钟）的 pending。
+    func isRetryable(now: Date = Date()) -> Bool {
+        status == .failed || isStalePending(now: now)
+    }
 }
 
 struct HistoryStats: Equatable {

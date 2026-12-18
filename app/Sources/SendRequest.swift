@@ -157,6 +157,11 @@ enum Bridge {
         return ["retry"]
     }
 
+    /// 只清扫陈旧 pending 的 argv（历史台账打开/刷新时异步调用，不触发重发）。
+    static func sweepArguments() -> [String] {
+        ["sweep"]
+    }
+
     /// 切换默认目标 Bot 的 argv：`["target", bot]`，与 bridge 共用单一带锁 `config.json` 写口。
     static func targetArguments(bot: String) -> [String] {
         ["target", bot.trimmingCharacters(in: .whitespacesAndNewlines)]
@@ -171,6 +176,11 @@ enum Bridge {
     /// 走干净环境运行 `a2orca retry [id]`（剔除全部非白名单 ORCA_* 变量并补齐 GUI PATH）。
     static func retry(entryId: String? = nil, timeout: TimeInterval = 60) -> SendOutcome {
         run(arguments: retryArguments(entryId: entryId), stdin: nil, timeout: timeout)
+    }
+
+    /// 走干净环境运行 `a2orca sweep`：只把超过 3 分钟的陈旧 pending 标 failed + 通知，不重发。
+    static func sweep(timeout: TimeInterval = 20, env: [String: String] = environment()) -> SendOutcome {
+        run(arguments: sweepArguments(), stdin: nil, timeout: timeout, env: env)
     }
 
     /// 走干净环境运行 `a2orca target <bot>`，与 bridge 共用同一带锁 `config.json` 写口（防并发覆盖 `entryChats`）。

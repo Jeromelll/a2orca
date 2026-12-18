@@ -135,9 +135,10 @@ enum SelfCheck {
             withContext.joined(separator: " ")
         )
         check(
-            "retry / target 参数拼装（全部重发、单条重发与切换默认 bot）",
+            "retry / sweep / target 参数拼装（全部重发、单条重发、陈旧清扫与切换默认 bot）",
             Bridge.retryArguments(entryId: nil) == ["retry"]
                 && Bridge.retryArguments(entryId: "entry-123") == ["retry", "entry-123"]
+                && Bridge.sweepArguments() == ["sweep"]
                 && Bridge.targetArguments(bot: "开发") == ["target", "开发"]
         )
 

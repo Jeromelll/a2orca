@@ -63,6 +63,7 @@ a2orca send -- "-- 这段不会被当成旗标"
 a2orca target                  # 看当前目标 bot 与入口会话
 a2orca target 投研｜周会        # 换目标 bot
 a2orca queue                   # 看 outbox
+a2orca sweep                   # 只清扫超过 3 分钟的陈旧 pending（标 failed + 通知，不重发）
 a2orca retry                   # 重发所有 failed
 a2orca ping                    # orca 命令与运行时是否可达
 ```
@@ -91,7 +92,7 @@ Subject: <subject>
 
 旧 outbox 条目（包括 orchestration 时代留下的）`a2orca retry` 时也统一走这套新通道。
 
-默认发送是异步的：`a2orca send` / Chrome native host / App 面板确认发送后，先同步落一条 `pending` outbox 就立即返回 accepted 并收起面板；自动路由（OCR/检索/LLM）、`orca agent launch/send` 与改名/outbox 收口都由 detached 的看门狗（`bridge/lib/send-watchdog.js`）拉起的后台 worker（`bridge/lib/send-worker.js`）完成，不占用前台。看门狗等待 worker 退出（默认 60s，`A2ORCA_WATCHDOG_TIMEOUT_MS` 可调）：worker 正常退出 0（含重复 spawn / claim_busy skip）不动作；非 0 / 信号终止 / 超时且 outbox 仍是 pending 时，把同一条目标 `failed` + 失败通知 + 脱敏日志；worker 已自己标 failed/通知过的不会二次通知。worker 通过原子 claim 锁保证同一条目只投递一次；并发 `a2orca retry` 或重复 worker 会跳过已接管/已完成的条目。后台 worker 启动时（以及同步回退路径、`a2orca queue` / `a2orca retry`）会把超过 3 分钟安全阈值的陈旧 pending 标 `failed` + 通知，随后可由 `a2orca retry` 接管；前台 `send` 不做这轮扫描，保证立即 accepted。后台失败会把同一条 outbox 标为 `failed` 并走原有失败通知；`a2orca retry [<id>]` 可重发；陈旧/未处理条目被别的进程占锁时 `retry` 返回非 0 而不谎报成功。`A2ORCA_ASYNC=off` 强制同步执行（detached spawn 失败时也会自动同步回退并返回实际结果）。后台与回退日志在 `<A2ORCA_HOME>/logs/send.log`，每行只按严格字段白名单记录（时间戳、outbox id、event、action、bot、mode、ok、status、chatId、attempts、confidence、degraded、totalMs、pid 等）；LLM 自由 reason 只记安全枚举码，错误只记安全 code 与前缀哈希，不记正文、OCR/选中文字、prompt、token 或 worker 原始 stderr。
+默认发送是异步的：`a2orca send` / Chrome native host / App 面板确认发送后，先同步落一条 `pending` outbox 就立即返回 accepted 并收起面板；自动路由（OCR/检索/LLM）、`orca agent launch/send` 与改名/outbox 收口都由 detached 的看门狗（`bridge/lib/send-watchdog.js`）拉起的后台 worker（`bridge/lib/send-worker.js`）完成，不占用前台。看门狗等待 worker 退出（默认 90s，`A2ORCA_WATCHDOG_TIMEOUT_MS` 可调）；worker 以独立进程组（detached）拉起，超时或异常退出时按进程组 `-child.pid` 先 SIGTERM 宽限再 SIGKILL 清理 worker 及其 orca/rename 子进程，确认进程组退出后才标记失败；worker 内的 `orca agent launch/send` 与 `chat rename` 也用 SIGKILL 硬超时。worker 正常退出 0（含重复 spawn / claim_busy skip）不动作；非 0 / 信号终止 / 超时且 outbox 仍是 pending 时，把同一条目标 `failed` + 失败通知 + 脱敏日志；agent 投递确认成功后立即先把 outbox 落 `sent`，再做改名/入口记录/话题提交等 best-effort 收尾，改名慢或失败不会把已送达条目标成 failed。worker 已自己标 failed/通知过的不会二次通知。worker 通过原子 claim 锁保证同一条目只投递一次；并发 `a2orca retry` 或重复 worker 会跳过已接管/已完成的条目。后台 worker 启动时（以及同步回退路径、`a2orca queue` / `a2orca sweep` / `a2orca retry`，以及 App 打开/刷新历史记录时异步触发的 `a2orca sweep`）会把超过 3 分钟安全阈值的陈旧 pending 标 `failed` + 通知，随后可由 `a2orca retry` 接管；前台 `send` 不做这轮扫描，保证立即 accepted。后台失败会把同一条 outbox 标为 `failed` 并走原有失败通知；`a2orca retry [<id>]` 可重发；陈旧/未处理条目被别的进程占锁时 `retry` 返回非 0 而不谎报成功。`A2ORCA_ASYNC=off` 强制同步执行（detached spawn 失败时也会自动同步回退并返回实际结果）。后台与回退日志在 `<A2ORCA_HOME>/logs/send.log`，每行只按严格字段白名单记录（时间戳、outbox id、event、action、bot、mode、ok、status、chatId、attempts、confidence、degraded、totalMs、pid 等）；LLM 自由 reason 只记安全枚举码，错误只记安全 code 与前缀哈希，不记正文、OCR/选中文字、prompt、token 或 worker 原始 stderr。
 
 ⌘/Ctrl+Enter 是唯一的例外：显式新开会话，不改变入口。
 

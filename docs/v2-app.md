@@ -1,4 +1,4 @@
-# v2 / v3：桌面常驻 Helper App（A2Orca 3.1.0）
+# v2 / v3：桌面常驻 Helper App（A2Orca 3.1.1）
 
 *最后更新：2026-12-18*
 
@@ -190,7 +190,7 @@ h   = appKitH
 
 点 Dock 图标（仅开启 Dock 时）或菜单栏「打开控制台…」进入 `A2Orca 控制台`（约 `680×560`，可缩放，最小 `600×460`）：
 
-1. **顶部常驻状态条**：显示鲸鱼图标、`A2Orca 3.1.0` 与实时运行指示灯（辅助功能已授为绿灯，未授为橙灯），右侧提供「试着派活」「框选截图」「退出 A2Orca」。
+1. **顶部常驻状态条**：显示鲸鱼图标、`A2Orca 3.1.1` 与实时运行指示灯（辅助功能已授为绿灯，未授为橙灯），右侧提供「试着派活」「框选截图」「退出 A2Orca」。
 2. **标签页「状态与设置」**：
    - **系统权限区**：实时检查辅助功能与屏幕录制，提供「去授权」/「打开设置」按钮。
    - **默认目标 Bot**：从 `~/.orca/bots/*/bot.json` 读取，修改后在后台调用 `a2orca target <bot>`（与发送桥共用同一 `config.json.lock` 目录锁写口，失败时自动回滚下拉选中并提示错误；直写工具函数同样持锁且遇到损坏 JSON 绝不覆盖），完整保留 `entryChats`、`defaultInstruction` 等已有字段。
@@ -199,8 +199,8 @@ h   = appKitH
    - **在 Dock 显示图标**：开关 3.0.0 起默认关闭（`Settings.showInDock`），切换即时生效（通过 `--set-pref` 修改也会通过分布式通知热刷新，无需重启）。
    - **开机自动启动**：由 `LaunchAgentManager` 管理 `~/Library/LaunchAgents/com.onorca.entry.plist`（`ProgramArguments = ["/Applications/A2Orca.app/Contents/MacOS/A2Orca", "--background"]`、`RunAtLoad = true`、`KeepAlive = false`，不调用外部进程）。
 3. **标签页「历史记录」**：
-   - 由 `HistoryStore.loadRecent` 先按文件名倒序截断再解析 `~/Library/Application Support/a2orca/outbox/*.json`（取最近 100 条，坏 JSON 容错），并在后台队列异步刷新（带递增 generation 防过期结果覆盖；App 重新激活仅刷新权限与运行状态，不触发全量历史解析）。顶部展示总计/已送达/失败统计、「刷新」、「重发全部失败」（走干净环境调用 `a2orca retry`）与「在访达中显示台账」；重发失败或超时时在历史页状态区明确给出错误提示。
-   - 原生 `NSTableView` 列表 + 下方只读详情区（展示记录 ID、状态、时间、目标 Bot 与模式、来源、会话/消息 ID、失败原因及完整正文）；选中失败条目时提供一键「重发此条」（调用 `a2orca retry <id>`）。
+   - 由 `HistoryStore.loadRecent` 先按文件名倒序截断再解析 `~/Library/Application Support/a2orca/outbox/*.json`（取最近 100 条，坏 JSON 容错），并在后台队列异步刷新（带递增 generation 防过期结果覆盖；App 重新激活仅刷新权限与运行状态，不触发全量历史解析）。打开控制台、切到历史页或点刷新时会异步调用 `a2orca sweep` 清扫超过 3 分钟的陈旧 pending，完成后回主线程重载台账（不阻塞 UI、不抢焦点、不触发重发）。顶部展示总计/已送达/失败统计、「刷新」、「重发全部失败」（走干净环境调用 `a2orca retry`）与「在访达中显示台账」；重发失败或超时时在历史页状态区明确给出错误提示。
+   - 原生 `NSTableView` 列表 + 下方只读详情区（展示记录 ID、状态、时间、目标 Bot 与模式、来源、会话/消息 ID、失败原因及完整正文）；选中失败条目或超过 3 分钟的陈旧 pending 时提供一键「重发此条」（调用 `a2orca retry <id>`），「重发全部失败」同样把陈旧 pending 视为可重试。
 
 ## 重编译之后要不要重新授权
 

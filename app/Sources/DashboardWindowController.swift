@@ -44,6 +44,7 @@ enum StatusItemVisibility {
 final class DashboardWindowController: NSWindowController, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate {
     typealias SaveTargetBotHandler = (_ bot: String, _ completion: @escaping (Result<Void, Error>) -> Void) -> Void
     typealias RetryHandler = (_ entryId: String?, _ completion: @escaping (SendOutcome) -> Void) -> Void
+    typealias SweepHandler = (_ completion: @escaping (SendOutcome) -> Void) -> Void
 
     var onTryDispatch: (() -> Void)?
     var onTriggerShot: (() -> Void)?
@@ -59,6 +60,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
     private let screenCaptureProvider: () -> Bool
     private let saveTargetBotHandler: SaveTargetBotHandler
     private let retryHandler: RetryHandler
+    private let sweepHandler: SweepHandler
     private let historyLoadQueue: DispatchQueue?
 
     // 顶部常驻状态条
@@ -104,6 +106,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
     private var historyStats = HistoryStats(total: 0, sent: 0, failed: 0, pending: 0)
     private var historyLoadGeneration: UInt64 = 0
     private var retrying = false
+    private var sweepInFlight = false
 
     private var reason: OnboardingReason = .firstRun
 
@@ -131,6 +134,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
         screenCaptureProvider: @escaping () -> Bool = { Permissions.screenCaptureGranted },
         saveTargetBotHandler: SaveTargetBotHandler? = nil,
         retryHandler: RetryHandler? = nil,
+        sweepHandler: SweepHandler? = nil,
         historyLoadQueue: DispatchQueue? = DispatchQueue.global(qos: .userInitiated)
     ) {
         self.historyStore = historyStore
@@ -173,6 +177,13 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
         self.retryHandler = retryHandler ?? { entryId, completion in
             DispatchQueue.global(qos: .userInitiated).async {
                 let outcome = Bridge.retry(entryId: entryId)
+                DispatchQueue.main.async { completion(outcome) }
+            }
+        }
+        // 历史台账打开/刷新时异步清扫陈旧 pending（不阻塞 UI、不抢焦点、不触发重发）。
+        self.sweepHandler = sweepHandler ?? { completion in
+            DispatchQueue.global(qos: .utility).async {
+                let outcome = Bridge.sweep()
                 DispatchQueue.main.async { completion(outcome) }
             }
         }
@@ -689,6 +700,11 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
     }
 
     func refreshHistory(completion: (() -> Void)? = nil) {
+        triggerHistorySweepReload()
+        loadHistory(completion: completion)
+    }
+
+    private func loadHistory(completion: (() -> Void)? = nil) {
         historyLoadGeneration &+= 1
         let gen = historyLoadGeneration
         let store = historyStore
@@ -712,6 +728,28 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
         }
     }
 
+    /// 只跑一轮后台 sweep；完成后回主线程重新加载历史，让陈旧 pending 立即可见为 failed。
+    private func triggerHistorySweepReload() {
+        guard !sweepInFlight else { return }
+        sweepInFlight = true
+        sweepHandler { [weak self] _ in
+            let finish = {
+                guard let self else { return }
+                self.sweepInFlight = false
+                self.loadHistory()
+            }
+            if Thread.isMainThread {
+                finish()
+            } else {
+                DispatchQueue.main.async(execute: finish)
+            }
+        }
+    }
+
+    private func retryableHistoryCount(now: Date = Date()) -> Int {
+        historyEntries.filter { $0.isRetryable(now: now) }.count
+    }
+
     private func applyHistoryResult(_ loaded: HistoryLoadResult) {
         let previousSelectedId = selectedHistoryEntry()?.id
         historyEntries = loaded.entries
@@ -719,7 +757,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
         if !retrying {
             historyStatsLabel.stringValue = historyStats.summaryText
         }
-        retryAllButton.isEnabled = historyStats.failed > 0 && !retrying
+        retryAllButton.isEnabled = retryableHistoryCount() > 0 && !retrying
         historyTableView.reloadData()
 
         if let previousSelectedId,
@@ -941,7 +979,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
     }
 
     @objc private func retrySelectedClicked() {
-        guard let entry = selectedHistoryEntry(), entry.status == .failed else { return }
+        guard let entry = selectedHistoryEntry(), entry.isRetryable(now: Date()) else { return }
         performRetry(entryId: entry.id)
     }
 
@@ -1061,7 +1099,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
         }
 
         detailHeaderLabel.stringValue = "\(entry.status.badgeText) · \(entry.targetAndModeDisplay) · \(entry.formattedTime)"
-        let canRetry = entry.status == .failed
+        let canRetry = entry.isRetryable(now: Date())
         retrySelectedButton.isHidden = !canRetry
         retrySelectedButton.isEnabled = canRetry && !retrying
 
