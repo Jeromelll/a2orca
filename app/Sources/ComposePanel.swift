@@ -33,6 +33,32 @@ struct ComposeDraftSnapshot: Equatable {
     let keepScreenshotHeaderWhenEmpty: Bool
 }
 
+/// 带占位符的指令输入框：内容为空且不在 IME 组字态时绘制浅色提示。
+final class PlaceholderTextView: NSTextView {
+    var placeholderText: String = "" {
+        didSet { needsDisplay = true }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard string.isEmpty, !hasMarkedText(), !placeholderText.isEmpty else { return }
+        let paddingX = textContainerInset.width + (textContainer?.lineFragmentPadding ?? 0)
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: font ?? NSFont.systemFont(ofSize: 13),
+            .foregroundColor: NSColor.placeholderTextColor,
+        ]
+        (placeholderText as NSString).draw(
+            at: NSPoint(x: paddingX, y: textContainerInset.height),
+            withAttributes: attributes
+        )
+    }
+
+    override func didChangeText() {
+        super.didChangeText()
+        needsDisplay = true
+    }
+}
+
 protocol ComposePanelDelegate: AnyObject {
     func composePanelDidSend(_ controller: ComposePanelController, bot: String)
     func composePanelDidCancel(_ controller: ComposePanelController)
@@ -124,7 +150,7 @@ final class ComposePanel: NSPanel {
     }
 }
 
-/// 浮动派活面板：来源 App、选中文字、截图、目标 bot、指令、状态行。
+/// 浮动派活面板：顶部来源/上下文卡片、中部指令输入与自动路由提示、底部状态与操作按钮。
 /// Enter 发送、⇧Enter 换行、Esc 取消（IME 组字态交给输入法，发送中防误关丢草稿）；发送失败时面板和草稿都留着。
 final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
     typealias SendHandler = (_ request: SendRequest, _ completion: @escaping (SendOutcome) -> Void) -> Void
@@ -150,7 +176,10 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
     private var screenshotPreviewRow: NSView?
     private let contentSection = NSStackView()
     private let contentCaptionLabel = NSTextField(labelWithString: "选中文字")
-    private let botPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let sourceNameLabel = NSTextField(labelWithString: "")
+    private let sourceTitleLabel = NSTextField(labelWithString: "")
+    private let routingHintLabel = NSTextField(labelWithString: "")
+    private let shortcutHintLabel = NSTextField(labelWithString: "")
     private let statusLabel = NSTextField(labelWithString: "")
     private let sendButton = NSButton(title: "发送", target: nil, action: nil)
     private let cancelButton = NSButton(title: "取消", target: nil, action: nil)
@@ -168,8 +197,12 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
     private var currentWindowTitle: String
     private var currentAppshot: AppShotContext?
 
-    private static let width: CGFloat = 480
+    private static let width: CGFloat = 460
     private static let horizontalPadding: CGFloat = 16
+
+    /// 指令输入框占位文案；Bot 路由由桥自动完成，面板不再展示固定目标 Bot。
+    static let instructionPlaceholder = "要它做什么…"
+    static let routingHintText = "自动交给对应 Bot · 输入 @主 / @新会话 / @Bot名 可指定"
 
     var isVisible: Bool { panel.isVisible }
     var screenshotURL: URL? { currentScreenshot }
@@ -182,9 +215,17 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
     var testPanel: ComposePanel { panel }
     var testInstructionTextView: NSTextView { instructionTextView }
     var testContentTextView: NSTextView { contentTextView }
-    var testBotPopup: NSPopUpButton { botPopup }
     var testSendButton: NSButton { sendButton }
+    var testCancelButton: NSButton { cancelButton }
     var testStatusText: String { statusLabel.stringValue }
+    var testStatusVisible: Bool { !statusLabel.isHidden }
+    var testShortcutHintText: String { shortcutHintLabel.stringValue }
+    var testRoutingHintText: String { routingHintLabel.stringValue }
+    var testInstructionPlaceholderText: String { (instructionTextView as? PlaceholderTextView)?.placeholderText ?? "" }
+    var testInstructionPlaceholderVisible: Bool { instructionTextView.string.isEmpty && !instructionTextView.hasMarkedText() }
+    var testSourceNameText: String { sourceNameLabel.stringValue }
+    var testSourceTitleText: String { sourceTitleLabel.stringValue }
+    var testHasBotPicker: Bool { ComposePanelController.containsPopUpButton(in: panel.contentView) }
     var hasActiveEscapeMonitor: Bool { keyMonitor != nil }
     var testScreenshotSectionVisible: Bool { !screenshotSection.isHidden }
     var testScreenshotPreviewVisible: Bool { !screenshotSection.isHidden && screenshotPreviewRow?.isHidden == false }
@@ -240,26 +281,32 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         let innerWidth = ComposePanelController.width - ComposePanelController.horizontalPadding * 2
         let previewFont = NSFont.systemFont(ofSize: 12.5)
         let preview = ComposePanelController.makeTextView(
-            height: TextMetrics.height(context.text, width: innerWidth - 20, font: previewFont, maxLines: 8),
+            height: TextMetrics.height(context.text, width: innerWidth - 36, font: previewFont, maxLines: 4),
             font: previewFont
         )
         contentScroll = preview.scroll
         contentTextView = preview.textView
         let instruction = ComposePanelController.makeTextView(
-            height: 72,
-            font: NSFont.systemFont(ofSize: 12.5)
+            height: 78,
+            font: NSFont.systemFont(ofSize: 13)
         )
+        instruction.textView.placeholderText = Self.instructionPlaceholder
         instructionScroll = instruction.scroll
         instructionTextView = instruction.textView
 
         super.init()
         panel.escTarget = self
         panel.delegate = self
-        buildUI()
         contentTextView.string = context.text
         instructionTextView.string = context.initialInstruction
-        statusLabel.stringValue = context.notice ?? Self.shortcutHintText()
-        statusLabel.textColor = context.notice == nil ? .secondaryLabelColor : .systemOrange
+        buildUI()
+        if let notice = context.notice, !notice.isEmpty {
+            statusLabel.stringValue = notice
+            statusLabel.textColor = .systemOrange
+            statusLabel.isHidden = false
+        } else {
+            statusLabel.isHidden = true
+        }
     }
 
     deinit {
@@ -268,16 +315,49 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
 
     // MARK: 界面
 
+    private static func containsPopUpButton(in view: NSView?) -> Bool {
+        guard let view else { return false }
+        if view is NSPopUpButton { return true }
+        return view.subviews.contains { containsPopUpButton(in: $0) }
+    }
+
+    private func styleCard(_ stack: NSStackView) {
+        stack.wantsLayer = true
+        stack.layer?.cornerRadius = 8
+        stack.layer?.backgroundColor = NSColor.controlBackgroundColor.withAlphaComponent(0.55).cgColor
+        stack.layer?.borderWidth = 1
+        stack.layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.55).cgColor
+        stack.edgeInsets = NSEdgeInsets(top: 8, left: 10, bottom: 8, right: 10)
+    }
+
+    private func updateWindowTitleLabel() {
+        let title = currentWindowTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        sourceTitleLabel.stringValue = title.isEmpty ? "" : "· \(title)"
+        sourceTitleLabel.isHidden = title.isEmpty
+    }
+
+    private func updateContentCardPresentation() {
+        let hasText = !contentTextView.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let emphasized = currentScreenshot != nil && hasText
+        contentCaptionLabel.stringValue = emphasized ? "选中内容 · 重点强调" : "选中文字"
+        contentCaptionLabel.font = NSFont.systemFont(ofSize: 11, weight: emphasized ? .semibold : .regular)
+        contentCaptionLabel.textColor = emphasized ? .controlAccentColor : .secondaryLabelColor
+        contentSection.isHidden = !hasText
+    }
+
     private func buildUI() {
         let effect = effectView
         effect.material = .popover
         effect.blendingMode = .behindWindow
         effect.state = .active
         effect.wantsLayer = true
-        effect.layer?.cornerRadius = 12
+        effect.layer?.cornerRadius = 14
         effect.layer?.masksToBounds = true
+        effect.layer?.borderWidth = 1
+        effect.layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.35).cgColor
 
         let innerWidth = ComposePanelController.width - ComposePanelController.horizontalPadding * 2
+        let cardInnerWidth = innerWidth - 20
 
         let stack = NSStackView()
         stack.orientation = .vertical
@@ -286,29 +366,46 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         stack.translatesAutoresizingMaskIntoConstraints = false
         effect.addSubview(stack)
 
-        // 顶部：来源 App 图标 + 名字
+        // 顶部：来源 App 图标 + 名称 + 可选窗口标题
         let icon = NSImageView()
-        icon.image = context.sourceAppIcon
+        if let appIcon = context.sourceAppIcon {
+            icon.image = appIcon
+        } else if let fallback = NSImage(systemSymbolName: "app.fill", accessibilityDescription: nil) {
+            icon.image = fallback
+            icon.contentTintColor = .secondaryLabelColor
+        }
         icon.imageScaling = .scaleProportionallyUpOrDown
         icon.translatesAutoresizingMaskIntoConstraints = false
-        icon.widthAnchor.constraint(equalToConstant: 20).isActive = true
-        icon.heightAnchor.constraint(equalToConstant: 20).isActive = true
+        icon.widthAnchor.constraint(equalToConstant: 18).isActive = true
+        icon.heightAnchor.constraint(equalToConstant: 18).isActive = true
 
-        let nameLabel = NSTextField(labelWithString: context.sourceAppName.isEmpty ? "未知来源 App" : context.sourceAppName)
-        nameLabel.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
-        nameLabel.lineBreakMode = .byTruncatingTail
+        sourceNameLabel.stringValue = context.sourceAppName.isEmpty ? "未知来源 App" : context.sourceAppName
+        sourceNameLabel.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        sourceNameLabel.textColor = .labelColor
+        sourceNameLabel.lineBreakMode = .byTruncatingTail
+        sourceNameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let header = NSStackView(views: [icon, nameLabel])
+        sourceTitleLabel.font = NSFont.systemFont(ofSize: 12, weight: .regular)
+        sourceTitleLabel.textColor = .secondaryLabelColor
+        sourceTitleLabel.lineBreakMode = .byTruncatingTail
+        sourceTitleLabel.setContentHuggingPriority(.init(1), for: .horizontal)
+        sourceTitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        updateWindowTitleLabel()
+
+        let header = NSStackView(views: [icon, sourceNameLabel, sourceTitleLabel])
         header.orientation = .horizontal
-        header.spacing = 8
+        header.spacing = 7
         header.alignment = .centerY
+        header.translatesAutoresizingMaskIntoConstraints = false
+        header.widthAnchor.constraint(lessThanOrEqualToConstant: innerWidth).isActive = true
         stack.addArrangedSubview(header)
 
-        // 截图预览区（带「框选」替换与「×」移除两个快捷按钮）
+        // 截图上下文卡片（仅在有截图或框选取消返回保留「未附截图」条时出现）
         screenshotSection.orientation = .vertical
         screenshotSection.alignment = .leading
         screenshotSection.spacing = 6
         screenshotSection.translatesAutoresizingMaskIntoConstraints = false
+        styleCard(screenshotSection)
 
         screenshotBadgeLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
         screenshotBadgeLabel.textColor = .secondaryLabelColor
@@ -326,7 +423,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         regionCaptureButton.action = #selector(regionCaptureClicked)
         regionCaptureButton.bezelStyle = .rounded
         regionCaptureButton.controlSize = .small
-        regionCaptureButton.font = NSFont.systemFont(ofSize: 11)
+        regionCaptureButton.font = NSFont.systemFont(ofSize: 10.5)
         updateRegionCaptureButtonToolTip()
 
         removeScreenshotButton.target = self
@@ -336,17 +433,20 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         removeScreenshotButton.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
         removeScreenshotButton.toolTip = "移除本次附带的截图"
 
-        let shotHeader = NSStackView(views: [screenshotBadgeLabel, regionCaptureButton, removeScreenshotButton])
+        let shotSpacer = NSView()
+        shotSpacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        shotSpacer.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        let shotHeader = NSStackView(views: [screenshotBadgeLabel, shotSpacer, regionCaptureButton, removeScreenshotButton])
         shotHeader.orientation = .horizontal
         shotHeader.spacing = 6
         shotHeader.alignment = .centerY
         shotHeader.translatesAutoresizingMaskIntoConstraints = false
+        shotHeader.widthAnchor.constraint(equalToConstant: cardInnerWidth).isActive = true
         screenshotSection.addArrangedSubview(shotHeader)
-        shotHeader.widthAnchor.constraint(equalToConstant: innerWidth).isActive = true
 
         if let screenshot = currentScreenshot {
-            let maxWidth: CGFloat = 240
-            let maxHeight: CGFloat = 120
+            let maxWidth: CGFloat = 112
+            let maxHeight: CGFloat = 64
             let image = NSImage(contentsOf: screenshot)
             let rawSize = image?.size ?? CGSize(width: 16, height: 9)
             let imageSize = rawSize.width > 0 && rawSize.height > 0 ? rawSize : CGSize(width: 16, height: 9)
@@ -355,7 +455,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
             thumb.image = image
             thumb.imageScaling = .scaleProportionallyUpOrDown
             thumb.wantsLayer = true
-            thumb.layer?.cornerRadius = 6
+            thumb.layer?.cornerRadius = 5
             thumb.layer?.borderWidth = 1
             thumb.layer?.borderColor = NSColor.separatorColor.cgColor
             thumb.translatesAutoresizingMaskIntoConstraints = false
@@ -366,11 +466,14 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
             fileLabel.font = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .regular)
             fileLabel.textColor = .secondaryLabelColor
             fileLabel.lineBreakMode = .byTruncatingMiddle
+            fileLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
             let shotRow = NSStackView(views: [thumb, fileLabel])
             shotRow.orientation = .horizontal
             shotRow.spacing = 10
             shotRow.alignment = .centerY
+            shotRow.translatesAutoresizingMaskIntoConstraints = false
+            shotRow.widthAnchor.constraint(equalToConstant: cardInnerWidth).isActive = true
             screenshotPreviewRow = shotRow
             screenshotSection.addArrangedSubview(shotRow)
         } else if context.keepScreenshotHeaderWhenEmpty {
@@ -380,73 +483,100 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         } else {
             screenshotSection.isHidden = true
         }
+        screenshotSection.widthAnchor.constraint(equalToConstant: innerWidth).isActive = true
         stack.addArrangedSubview(screenshotSection)
 
-        // 选中文字区（有截图且有文字时标明「选中内容 · 重点强调」；仅有截图且无选字时隐藏保持紧凑）
-        let hasInitialText = !context.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        contentCaptionLabel.font = NSFont.systemFont(ofSize: 11, weight: (currentScreenshot != nil && hasInitialText) ? .semibold : .regular)
-        contentCaptionLabel.textColor = (currentScreenshot != nil && hasInitialText) ? .controlAccentColor : .secondaryLabelColor
-        contentCaptionLabel.stringValue = (currentScreenshot != nil && hasInitialText) ? "选中内容 · 重点强调" : "选中文字"
-
+        // 选中文字卡片：有选字时才出现（有截图且有选字时标为「重点强调」）
         contentSection.orientation = .vertical
         contentSection.alignment = .leading
         contentSection.spacing = 4
         contentSection.translatesAutoresizingMaskIntoConstraints = false
+        styleCard(contentSection)
         contentSection.addArrangedSubview(contentCaptionLabel)
         contentSection.addArrangedSubview(contentScroll)
-        contentScroll.widthAnchor.constraint(equalToConstant: innerWidth).isActive = true
-        contentSection.isHidden = (currentScreenshot != nil && !hasInitialText)
+        contentScroll.widthAnchor.constraint(equalToConstant: cardInnerWidth).isActive = true
+        contentSection.widthAnchor.constraint(equalToConstant: innerWidth).isActive = true
+        updateContentCardPresentation()
         stack.addArrangedSubview(contentSection)
 
-        // 发给
-        botPopup.target = self
-        botPopup.action = #selector(botChanged)
-        for bot in context.bots { botPopup.addItem(withTitle: bot.name) }
-        if botPopup.itemTitles.isEmpty { botPopup.addItem(withTitle: context.initialBot) }
-        botPopup.selectItem(withTitle: context.initialBot)
-        if botPopup.indexOfSelectedItem < 0 { botPopup.selectItem(at: 0) }
-        botPopup.translatesAutoresizingMaskIntoConstraints = false
-        botPopup.widthAnchor.constraint(equalToConstant: 240).isActive = true
+        // 主指令输入框（自动聚焦，空态显示占位提示）
+        instructionScroll.widthAnchor.constraint(equalToConstant: innerWidth).isActive = true
+        instructionScroll.layer?.cornerRadius = 8
+        instructionScroll.layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.75).cgColor
+        if let placeholderView = instructionTextView as? PlaceholderTextView {
+            placeholderView.placeholderText = Self.instructionPlaceholder
+        }
+
+        routingHintLabel.stringValue = Self.routingHintText
+        routingHintLabel.font = NSFont.systemFont(ofSize: 11, weight: .regular)
+        routingHintLabel.textColor = NSColor.secondaryLabelColor.withAlphaComponent(0.85)
+        routingHintLabel.lineBreakMode = .byTruncatingTail
+        routingHintLabel.toolTip = Self.routingHintText
+        routingHintLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let instructionSection = NSStackView(views: [instructionScroll, routingHintLabel])
+        instructionSection.orientation = .vertical
+        instructionSection.alignment = .leading
+        instructionSection.spacing = 6
+        instructionSection.translatesAutoresizingMaskIntoConstraints = false
+        instructionSection.widthAnchor.constraint(equalToConstant: innerWidth).isActive = true
+        stack.addArrangedSubview(instructionSection)
 
         sendButton.target = self
         sendButton.action = #selector(sendNow)
         sendButton.bezelStyle = .rounded
+        sendButton.controlSize = .regular
+        sendButton.font = NSFont.systemFont(ofSize: 13, weight: .medium)
+        sendButton.bezelColor = .controlAccentColor
+        sendButton.contentTintColor = .white
         // 不设 keyEquivalent = "\r"：避免 ⇧Enter 或 IME 组字态下回车落入 super.performKeyEquivalent 被按钮劫持误发；
         // 所有 Return/Enter（含非文本焦点 Enter 与 ⌘Enter）均由 ComposePanel.performKeyEquivalent + doCommandBy 精确路由。
         sendButton.toolTip = Self.sendButtonToolTip()
         sendButton.translatesAutoresizingMaskIntoConstraints = false
+        sendButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 68).isActive = true
 
         cancelButton.target = self
         cancelButton.action = #selector(cancelClicked)
         cancelButton.bezelStyle = .rounded
+        cancelButton.controlSize = .regular
+        cancelButton.font = NSFont.systemFont(ofSize: 13)
+        cancelButton.translatesAutoresizingMaskIntoConstraints = false
+        cancelButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 54).isActive = true
         // 不设 keyEquivalent = "\u{1b}"：Esc 统一走含 IME 组字保护与发送中保护的闭环，
         // 避免按钮在 super.performKeyEquivalent 里绕过 hasMarkedText() 检查直接关面板。
-        cancelButton.translatesAutoresizingMaskIntoConstraints = false
 
-        let botCaption = NSTextField(labelWithString: "发给")
-        botCaption.font = NSFont.systemFont(ofSize: 11)
-        botCaption.textColor = .secondaryLabelColor
-        botCaption.translatesAutoresizingMaskIntoConstraints = false
-
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        let botRow = NSStackView(views: [botCaption, botPopup, spacer, cancelButton, sendButton])
-        botRow.orientation = .horizontal
-        botRow.spacing = 8
-        botRow.alignment = .centerY
-        stack.addArrangedSubview(botRow)
-
-        // 指令
-        stack.addArrangedSubview(caption("指令"))
-        stack.addArrangedSubview(instructionScroll)
-
-        // 状态行
-        statusLabel.font = NSFont.systemFont(ofSize: 11)
+        // 底部：状态（仅错误/提示/发送中时显示）+ 快捷键提示 + 取消 / 发送
+        statusLabel.font = NSFont.systemFont(ofSize: 11.5)
         statusLabel.lineBreakMode = .byWordWrapping
         statusLabel.maximumNumberOfLines = 3
-        statusLabel.preferredMaxLayoutWidth = ComposePanelController.width - ComposePanelController.horizontalPadding * 2
+        statusLabel.preferredMaxLayoutWidth = innerWidth - 150
         statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        stack.addArrangedSubview(statusLabel)
+        statusLabel.isHidden = true
+
+        shortcutHintLabel.stringValue = Self.shortcutHintText()
+        shortcutHintLabel.font = NSFont.systemFont(ofSize: 10)
+        shortcutHintLabel.textColor = NSColor.secondaryLabelColor.withAlphaComponent(0.75)
+        shortcutHintLabel.lineBreakMode = .byTruncatingTail
+        shortcutHintLabel.toolTip = Self.shortcutHintText()
+        shortcutHintLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let footerInfo = NSStackView(views: [statusLabel, shortcutHintLabel])
+        footerInfo.orientation = .vertical
+        footerInfo.alignment = .leading
+        footerInfo.spacing = 3
+        footerInfo.translatesAutoresizingMaskIntoConstraints = false
+        footerInfo.widthAnchor.constraint(lessThanOrEqualToConstant: innerWidth - 126).isActive = true
+
+        let footerSpacer = NSView()
+        footerSpacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        footerSpacer.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        let footerRow = NSStackView(views: [footerInfo, footerSpacer, cancelButton, sendButton])
+        footerRow.orientation = .horizontal
+        footerRow.spacing = 6
+        footerRow.alignment = .centerY
+        footerRow.translatesAutoresizingMaskIntoConstraints = false
+        footerRow.widthAnchor.constraint(equalToConstant: innerWidth).isActive = true
+        stack.addArrangedSubview(footerRow)
 
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: effect.leadingAnchor, constant: ComposePanelController.horizontalPadding),
@@ -454,16 +584,9 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
             stack.topAnchor.constraint(equalTo: effect.topAnchor, constant: ComposePanelController.horizontalPadding),
             stack.bottomAnchor.constraint(equalTo: effect.bottomAnchor, constant: -ComposePanelController.horizontalPadding),
         ])
-        for view in stack.arrangedSubviews where view is NSScrollView {
-            view.widthAnchor.constraint(equalToConstant: ComposePanelController.width - ComposePanelController.horizontalPadding * 2).isActive = true
-        }
-        // 行容器跟着内容宽度走，避免拉出面板。
         for view in stack.arrangedSubviews {
-            view.widthAnchor.constraint(lessThanOrEqualToConstant: ComposePanelController.width - ComposePanelController.horizontalPadding * 2).isActive = true
+            view.widthAnchor.constraint(lessThanOrEqualToConstant: innerWidth).isActive = true
         }
-
-        // 下拉里选中的那个才是实际要发出去的 bot（initialBot 可能不在列表里）。
-        if let title = botPopup.titleOfSelectedItem { selectedBot = title }
 
         panel.contentView = effect
         panel.initialFirstResponder = instructionTextView
@@ -494,34 +617,28 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         return base
     }
 
-    private func caption(_ text: String) -> NSTextField {
-        let label = NSTextField(labelWithString: text)
-        label.font = NSFont.systemFont(ofSize: 11)
-        label.textColor = .secondaryLabelColor
-        return label
-    }
-
-    private static func makeTextView(height: CGFloat, font: NSFont) -> (scroll: NSScrollView, textView: NSTextView) {
+    private static func makeTextView(height: CGFloat, font: NSFont) -> (scroll: NSScrollView, textView: PlaceholderTextView) {
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.borderType = .noBorder
         scroll.drawsBackground = true
-        scroll.backgroundColor = NSColor.textBackgroundColor.withAlphaComponent(0.55)
+        scroll.backgroundColor = NSColor.textBackgroundColor.withAlphaComponent(0.45)
         scroll.wantsLayer = true
-        scroll.layer?.cornerRadius = 6
+        scroll.layer?.cornerRadius = 7
         scroll.layer?.borderWidth = 1
         scroll.layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.8).cgColor
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.heightAnchor.constraint(equalToConstant: max(44, height)).isActive = true
 
-        let textView = NSTextView()
+        let textView = PlaceholderTextView()
         textView.isRichText = false
         textView.isEditable = true
         textView.isSelectable = true
         textView.allowsUndo = true
         textView.drawsBackground = false
         textView.font = font
+        textView.textColor = .labelColor
         textView.textContainerInset = NSSize(width: 4, height: 4)
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
@@ -741,21 +858,20 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
     private func setStatus(_ text: String, error: Bool) {
         statusLabel.stringValue = text
         statusLabel.textColor = error ? .systemRed : .secondaryLabelColor
+        statusLabel.isHidden = text.isEmpty
+        refitPanelSize()
     }
 
     /// 需要人看一眼、但不算失败（已入队 / 只读提示）。
     private func setNotice(_ text: String) {
         statusLabel.stringValue = text
         statusLabel.textColor = .systemOrange
-    }
-
-    @objc private func botChanged() {
-        if let title = botPopup.titleOfSelectedItem { selectedBot = title }
+        statusLabel.isHidden = text.isEmpty
+        refitPanelSize()
     }
 
     @objc private func regionCaptureClicked() {
         guard !sending, !queued else { return }
-        if let title = botPopup.titleOfSelectedItem { selectedBot = title }
         let snapshot = ComposeDraftSnapshot(
             text: contentTextView.string,
             instruction: instructionTextView.string,
@@ -781,10 +897,8 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         removeScreenshotButton.isHidden = true
         screenshotBadgeLabel.stringValue = "未附截图"
         updateRegionCaptureButtonToolTip()
-        contentCaptionLabel.stringValue = "选中文字"
-        contentCaptionLabel.font = NSFont.systemFont(ofSize: 11)
-        contentCaptionLabel.textColor = .secondaryLabelColor
-        contentSection.isHidden = false
+        updateWindowTitleLabel()
+        updateContentCardPresentation()
         refitPanelSize()
         // 移除截图后光标顺手回到指令输入框，方便用户直接输入指令发送。
         placeCursorInInstructionInput()
@@ -821,14 +935,11 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         let hasInstruction = !instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let hasScreenshot = currentScreenshot != nil
         guard hasContent || hasInstruction || hasScreenshot else {
-            contentSection.isHidden = false
-            refitPanelSize()
-            setStatus("没有可发的内容：请保留截图、点「框选」补图，或在上方填入内容/指令后再发。", error: true)
+            setStatus("没有可发的内容：输入指令，或先框选/保留截图后再发。", error: true)
             panel.makeFirstResponder(instructionTextView)
             return
         }
 
-        if let title = botPopup.titleOfSelectedItem { selectedBot = title }
         sending = true
         sendButton.isEnabled = false
         cancelButton.isEnabled = false

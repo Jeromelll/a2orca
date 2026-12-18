@@ -27,6 +27,24 @@ final class SpyPanelDelegate: NSObject, ComposePanelDelegate {
     }
 }
 
+/// 模拟真实 AppDelegate：发送成功后立刻收起面板（3.2.0 回归：正常发送 accepted 仍立即关闭）。
+final class ClosingSendDelegate: NSObject, ComposePanelDelegate {
+    var sendCount = 0
+    var closeCount = 0
+    var lastBot: String?
+
+    func composePanelDidSend(_ controller: ComposePanelController, bot: String) {
+        sendCount += 1
+        lastBot = bot
+        closeCount += 1
+        controller.close()
+    }
+
+    func composePanelDidCancel(_ controller: ComposePanelController) {
+        controller.close()
+    }
+}
+
 var total = 0
 var failed = 0
 
@@ -312,9 +330,14 @@ do {
 do {
     let (controller, _) = makeController()
     check(
-        "面板默认状态文案包含 Enter 新建会话 与 ⌘Enter 复用入口",
-        controller.testStatusText.contains("Enter 新建会话") && controller.testStatusText.contains("⌘Enter 复用入口"),
-        controller.testStatusText
+        "面板底部快捷键提示包含 Enter 新建会话 与 ⌘Enter 复用入口",
+        controller.testShortcutHintText.contains("Enter 新建会话") && controller.testShortcutHintText.contains("⌘Enter 复用入口"),
+        controller.testShortcutHintText
+    )
+    check(
+        "3.2.0 面板默认不显示状态行（仅错误/提示/发送中时内联显示）",
+        !controller.testStatusVisible && controller.testStatusText.isEmpty,
+        "visible=\(controller.testStatusVisible) text=\(controller.testStatusText)"
     )
 }
 
@@ -454,10 +477,10 @@ do {
 
 do {
     let (controller, spy) = makeController()
-    let popup = controller.testBotPopup
-    _ = controller.testPanel.makeFirstResponder(popup)
+    let sendButton = controller.testSendButton
+    _ = controller.testPanel.makeFirstResponder(sendButton)
     controller.testPanel.sendEvent(makeEscEvent(windowNumber: controller.testPanel.windowNumber))
-    check("正常状态：焦点在 botPopup 时按 Esc 触发 cancel", spy.cancelCount == 1 && controller.isCancelled)
+    check("正常状态：焦点在发送按钮时按 Esc 触发 cancel", spy.cancelCount == 1 && controller.isCancelled)
 }
 
 do {
@@ -1578,9 +1601,9 @@ do {
         completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
     }
     check(
-        "defaultNewChat=false 时面板提示文案反转为 Enter 复用入口 · ⌘Enter 新建会话",
-        cEnter.testStatusText.contains("Enter 复用入口") && cEnter.testStatusText.contains("⌘Enter 新建会话"),
-        cEnter.testStatusText
+        "defaultNewChat=false 时面板快捷键提示反转为 Enter 复用入口 · ⌘Enter 新建会话",
+        cEnter.testShortcutHintText.contains("Enter 复用入口") && cEnter.testShortcutHintText.contains("⌘Enter 新建会话"),
+        cEnter.testShortcutHintText
     )
     _ = cEnter.textView(cEnter.testInstructionTextView, doCommandBy: #selector(NSResponder.insertNewline(_:)))
     check("defaultNewChat=false 时按 Enter 发送 newChat == false", enterReq?.newChat == false)
@@ -2264,15 +2287,15 @@ do {
           panelShotOnly.testScreenshotBadgeText)
 
     panelShotOnly.testRemoveScreenshotButton.performClick(nil)
-    check("ComposePanel 点击「×」移除截图：隐藏缩略图与×按钮、标题改「未附截图」、保留「框选」按钮可见可点并恢复文本区",
+    check("ComposePanel 点击「×」移除截图且无选字：隐藏缩略图/×/空选字卡片、标题改「未附截图」、保留「框选」按钮可见可点",
           !panelShotOnly.testScreenshotPreviewVisible
             && !panelShotOnly.testRemoveScreenshotButtonVisible
             && panelShotOnly.testScreenshotBadgeText == "未附截图"
             && panelShotOnly.testRegionCaptureButtonVisible
             && panelShotOnly.testCurrentScreenshotURL == nil
-            && panelShotOnly.testContentSectionVisible
+            && !panelShotOnly.testContentSectionVisible
             && panelShotOnly.testContentCaptionText == "选中文字",
-          "preview=\(panelShotOnly.testScreenshotPreviewVisible) removeVis=\(panelShotOnly.testRemoveScreenshotButtonVisible) regionVis=\(panelShotOnly.testRegionCaptureButtonVisible) badge=\(panelShotOnly.testScreenshotBadgeText)")
+          "preview=\(panelShotOnly.testScreenshotPreviewVisible) removeVis=\(panelShotOnly.testRemoveScreenshotButtonVisible) regionVis=\(panelShotOnly.testRegionCaptureButtonVisible) badge=\(panelShotOnly.testScreenshotBadgeText) contentVis=\(panelShotOnly.testContentSectionVisible)")
 
     // 移除截图后仅填写指令即可直接发送（与 bridge 一致）
     panelShotOnly.testInstructionTextView.string = "只发这条指令给机器人"
@@ -2898,7 +2921,7 @@ do {
         ("仅 AppShot", "", focusPngURL, "", false, false),
         ("AppShot + 选中文字", "被强调的一段文字", focusPngURL, "", false, true),
         ("仅选中文字", "纯选字内容", nil, "", false, true),
-        ("手动打开（无图无字）", "", nil, "", false, true),
+        ("手动打开（无图无字）", "", nil, "", false, false),
         ("框选返回（带指令草稿）", "保留的选字", focusPngURL, "已有指令草稿", false, true),
     ]
 
@@ -2925,8 +2948,8 @@ do {
         check("[\(s.label)] becomesKeyOnlyIfNeeded == false 且 initialFirstResponder 为指令输入框",
               !panel.becomesKeyOnlyIfNeeded && panel.initialFirstResponder === instr)
 
-        // 模拟激活前焦点意外落在非指令控件（例如下拉框），触发首次 windowDidBecomeKey 必须拉回指令输入框且光标在末尾
-        _ = panel.makeFirstResponder(ctrl.testBotPopup)
+        // 模拟激活前焦点意外落在非指令控件（例如发送按钮），触发首次 windowDidBecomeKey 必须拉回指令输入框且光标在末尾
+        _ = panel.makeFirstResponder(ctrl.testSendButton)
         ctrl.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification, object: panel))
         let expectedEnd = (s.instruction as NSString).length
         check("[\(s.label)] 首次 windowDidBecomeKey 后自动聚焦指令框且光标在末尾",
@@ -3307,6 +3330,124 @@ do {
         observedShowInDock == [true] && cliDefaults.bool(forKey: "showInDock") == true,
         "observed=\(observedShowInDock) stored=\(cliDefaults.bool(forKey: "showInDock"))"
     )
+}
+
+
+// =========================================================================
+// [8] A2Orca 3.2.0：ComposePanel 重设计（无 Bot 选择器 / 路由提示 / 占位符 / 上下文卡片 / 即发即关）
+// =========================================================================
+print("[8] 3.2.0 ComposePanel 重设计：无 Bot 选择器 / 路由提示 / 占位符 / 即发即关")
+
+do {
+    let pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    let redesignPng = v22TmpDir.appendingPathComponent("redesign-320.png")
+    if let pngData = Data(base64Encoded: pngBase64) { try? pngData.write(to: redesignPng) }
+    let bots = [
+        BotInfo(name: "主", directory: v22TmpDir.appendingPathComponent("r320-b1")),
+        BotInfo(name: "开发", directory: v22TmpDir.appendingPathComponent("r320-b2")),
+    ]
+    var captured: SendRequest?
+    let ctx = ComposeContext(
+        sourceAppName: "Google Chrome",
+        sourceAppIcon: nil,
+        text: "第一段选中文字\n第二段选中文字",
+        screenshot: redesignPng,
+        screenshotKind: .window(title: "财报页面"),
+        windowTitle: "财报页面",
+        initialInstruction: "",
+        bots: bots,
+        initialBot: "开发",
+        notice: nil,
+        restoreApp: nil
+    )
+    let controller = ComposePanelController(context: ctx) { req, completion in
+        captured = req
+        completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
+    }
+    let closer = ClosingSendDelegate()
+    controller.delegate = closer
+    controller.prepareOffscreenForTesting()
+
+    func collectPanelLabels(_ view: NSView?) -> [String] {
+        guard let view else { return [] }
+        var out: [String] = []
+        if let tf = view as? NSTextField { out.append(tf.stringValue) }
+        for child in view.subviews { out.append(contentsOf: collectPanelLabels(child)) }
+        return out
+    }
+    let panelLabels = collectPanelLabels(controller.testPanel.contentView)
+    check("3.2.0 面板不展示 Bot 选择器（无 NSPopUpButton、无「发给」标签、无固定「主」目标）",
+          !controller.testHasBotPicker && !panelLabels.contains("发给") && !panelLabels.contains("主"),
+          "hasPicker=\(controller.testHasBotPicker) labels=\(panelLabels)")
+    check("3.2.0 面板展示一行自动路由提示（含 @主 / @新会话 / @Bot名）",
+          controller.testRoutingHintText == ComposePanelController.routingHintText
+            && controller.testRoutingHintText.contains("自动交给对应 Bot")
+            && controller.testRoutingHintText.contains("@主 / @新会话 / @Bot名"),
+          controller.testRoutingHintText)
+    check("3.2.0 指令输入框占位符为「要它做什么…」且空态可见",
+          controller.testInstructionPlaceholderText == "要它做什么…"
+            && controller.testInstructionPlaceholderText == ComposePanelController.instructionPlaceholder
+            && controller.testInstructionPlaceholderVisible,
+          "placeholder=\(controller.testInstructionPlaceholderText)")
+    check("3.2.0 顶部来源区显示 App 名与窗口标题",
+          controller.testSourceNameText == "Google Chrome"
+            && controller.testSourceTitleText.contains("财报页面"),
+          "name=\(controller.testSourceNameText) title=\(controller.testSourceTitleText)")
+    check("3.2.0 有截图 + 有选字时上下文卡片均可见且选字标为重点强调",
+          controller.testScreenshotSectionVisible
+            && controller.testScreenshotPreviewVisible
+            && controller.testContentSectionVisible
+            && controller.testContentCaptionText == "选中内容 · 重点强调")
+    check("3.2.0 底部快捷键提示保留 Enter / ⌘Enter / ⇧Enter / Esc",
+          controller.testShortcutHintText.contains("Enter 新建会话")
+            && controller.testShortcutHintText.contains("⌘Enter 复用入口")
+            && controller.testShortcutHintText.contains("⇧Enter 换行")
+            && controller.testShortcutHintText.contains("Esc 取消"),
+          controller.testShortcutHintText)
+
+    let tv = controller.testInstructionTextView
+    tv.string = "总结一下"
+    check("3.2.0 输入内容后占位符不再显示", !controller.testInstructionPlaceholderVisible)
+    controller.testSendButton.performClick(nil)
+    let closeDeadline = Date().addingTimeInterval(0.5)
+    while closer.sendCount == 0 && Date() < closeDeadline {
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+    }
+    check("3.2.0 正常发送仍是即发即关：accepted 后立刻回调 delegate 并关闭面板",
+          closer.sendCount == 1 && closer.closeCount == 1 && closer.lastBot == "开发"
+            && !controller.testPanel.isVisible,
+          "send=\(closer.sendCount) close=\(closer.closeCount) visible=\(controller.testPanel.isVisible)")
+    check("3.2.0 发送请求保持兼容：内部 bot 仍取 context.initialBot（开发）",
+          captured?.bot == "开发" && captured?.instruction == "总结一下" && captured?.images == [redesignPng.path],
+          "req=\(String(describing: captured))")
+
+    // 无图无字手动打开：不显示空上下文卡片，尝试发送时仍命中原有无内容守卫
+    var emptySendCount = 0
+    let emptyController = ComposePanelController(context: ComposeContext(
+        sourceAppName: "",
+        sourceAppIcon: nil,
+        text: "",
+        screenshot: nil,
+        bots: bots,
+        initialBot: "主",
+        notice: nil,
+        restoreApp: nil
+    )) { _, completion in
+        emptySendCount += 1
+        completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
+    }
+    emptyController.prepareOffscreenForTesting()
+    check("3.2.0 无图无字手动面板：隐藏空上下文卡片、保留占位符与自动来源名",
+          !emptyController.testScreenshotSectionVisible
+            && !emptyController.testContentSectionVisible
+            && emptyController.testSourceNameText == "未知来源 App"
+            && emptyController.testInstructionPlaceholderVisible)
+    emptyController.testSendButton.performClick(nil)
+    check("3.2.0 无内容守卫保持：空白面板不发送且内联红字错误",
+          emptySendCount == 0
+            && emptyController.testStatusVisible
+            && emptyController.testStatusText.contains("没有可发的内容"),
+          "sent=\(emptySendCount) status=\(emptyController.testStatusText)")
 }
 
 cleanupV22Tmp()

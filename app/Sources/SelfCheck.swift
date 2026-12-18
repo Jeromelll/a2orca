@@ -450,6 +450,13 @@ enum SelfCheck {
                 && ComposePanelController.shortcutHintText(defaultNewChat: false).contains("Enter 复用入口")
         )
         check(
+            "3.2.0 面板自动路由提示与指令占位符文案（不再展示固定目标 Bot / 「发给」）",
+            ComposePanelController.routingHintText.contains("自动交给对应 Bot")
+                && ComposePanelController.routingHintText.contains("@主 / @新会话 / @Bot名")
+                && ComposePanelController.instructionPlaceholder == "要它做什么…"
+                && ComposePanelController.shortcutHintText(defaultNewChat: true).contains("Enter 新建会话")
+        )
+        check(
             "HistoryStore 来源与摘要提取纯逻辑",
             HistoryStore.extractSource(from: "来源：Safari\n\n指令：帮我总结") == "Safari"
                 && HistoryStore.extractSummary(subject: "", body: "来源：Safari\n\n指令：帮我总结", fallback: "id") == "帮我总结"
