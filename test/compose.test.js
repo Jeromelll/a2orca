@@ -382,3 +382,24 @@ test("正文：无 appshot 对象时 AppShot 块保持旧格式不变", () => {
   );
   assert.equal(body.includes("窗口文字（AX）"), false);
 });
+
+
+test("正文（3.1.0 AppShot AX）：文本已带 Swift 截断标记时不再二次截断（即使超 12000 code point）", () => {
+  const swiftTruncated = "字".repeat(12050) + "\n…（窗口文字过长已截断：原 20000 字，保留前 12050 字）";
+  assert.ok(Array.from(swiftTruncated).length > MAX_AX_TEXT);
+  const body = composeBody({
+    sourceApp: "Safari",
+    images: ["/tmp/shot.png"],
+    appshot: {
+      appName: "Safari",
+      bundleId: "com.apple.Safari",
+      windowTitle: "T",
+      axStatus: "ok",
+      axText: swiftTruncated,
+    },
+    instruction: "看",
+  });
+  const axBlock = body.split("窗口文字（AX）：\n")[1].split("\n\n指令：")[0];
+  assert.equal(axBlock, swiftTruncated);
+  assert.equal((body.match(/窗口文字过长已截断/g) || []).length, 1);
+});

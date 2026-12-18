@@ -108,7 +108,7 @@ struct AppShotContext: Equatable {
         )
     }
 
-    /// 写到 App 临时目录（与 AppShot 截图同目录，启动 sweepStale 会按一天清理）。
+    /// 写到 App 临时目录（与 AppShot 截图同目录）：权限固定 0600，启动 sweepStale 无条件清理。
     func writeTemporarySidecar(directory: URL = Screenshot.temporaryDirectory(), now: Date = Date()) -> URL? {
         guard let data = jsonData() else { return nil }
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -117,8 +117,14 @@ struct AppShotContext: Equatable {
         let url = directory.appendingPathComponent(name)
         do {
             try data.write(to: url, options: .atomic)
+            // 原子写后显式收紧到 0600；设置失败则删掉文件，绝不留下可读的 AX 文本。
+            try FileManager.default.setAttributes(
+                [.posixPermissions: NSNumber(value: 0o600)],
+                ofItemAtPath: url.path
+            )
             return url
         } catch {
+            try? FileManager.default.removeItem(at: url)
             return nil
         }
     }

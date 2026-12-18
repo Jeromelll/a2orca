@@ -59,6 +59,36 @@ struct AXWindowTextFormatResult: Equatable {
     let truncated: Bool
     let originalCharCount: Int
     let renderedNodeCount: Int
+    /// 真正带文字的非容器节点数；为 0 时采集器判 ax_empty，不把空壳窗口标成「含窗口文字」。
+    let contentNodeCount: Int
+}
+
+/// AXSecureTextField 的密码值脱敏策略（采集时跳过读取，格式化时再做一层防御）。
+enum AXSecureFieldPolicy {
+    static let secureRole = "AXSecureTextField"
+
+    static func shouldSkipValueRead(role: String) -> Bool {
+        AXWindowTextFormatter.normalizeField(role, maxChars: 64) == secureRole
+    }
+
+    static func sanitizedValue(role: String, value: String) -> String {
+        shouldSkipValueRead(role: role) ? "" : value
+    }
+}
+
+/// Chromium / Electron（Chrome、飞书、Slack、Cursor、VS Code 等）默认不暴露内容 AX 子树，
+/// 需对目标 App 元素尝试打开 AXManualAccessibility / AXEnhancedUserInterface；失败静默忽略。
+enum AXAccessibilityEnabler {
+    static let attributeNames: [String] = ["AXManualAccessibility", "AXEnhancedUserInterface"]
+
+    /// 依次把两个属性置 true；单个属性不支持/失败不影响其它属性，返回尝试结果供单测。
+    static func enable<Element>(element: Element, setValue: (Element, String) -> Bool) -> [String: Bool] {
+        var results: [String: Bool] = [:]
+        for name in attributeNames {
+            results[name] = setValue(element, name)
+        }
+        return results
+    }
 }
 
 /// AX 文本树格式化器：2 空格/层缩进，每节点一行 `AXRole "title" value="..." desc="..."`。
@@ -81,6 +111,7 @@ enum AXWindowTextFormatter {
         "AXButton",
         "AXTextField",
         "AXTextArea",
+        "AXSecureTextField",
         "AXComboBox",
         "AXPopUpButton",
         "AXCheckBox",
@@ -108,6 +139,30 @@ enum AXWindowTextFormatter {
         "AXColorWell",
         "AXDateField",
         "AXBrowser",
+    ]
+
+    /// 真正算「窗口文字」的非容器角色（且 title/value/description 至少一个非空）。
+    static let contentRoles: Set<String> = [
+        "AXStaticText",
+        "AXHeading",
+        "AXLink",
+        "AXButton",
+        "AXTextField",
+        "AXTextArea",
+        "AXSecureTextField",
+        "AXComboBox",
+        "AXCheckBox",
+        "AXRadioButton",
+        "AXParagraph",
+        "AXCell",
+        "AXPopUpButton",
+        "AXMenuItem",
+        "AXMenuButton",
+        "AXImage",
+        "AXSlider",
+        "AXDisclosureTriangle",
+        "AXDateField",
+        "AXIncrementor",
     ]
 
     /// 明确视为噪音的角色（容器本身不输出，但仍会继续向下找可读子节点）。
@@ -150,7 +205,18 @@ enum AXWindowTextFormatter {
         if usefulRoles.contains(cleanRole) { return true }
         if cleanRole.isEmpty || ignoredRoles.contains(cleanRole) { return false }
         if !normalizeField(title, maxChars: maxFieldChars).isEmpty { return true }
-        if !normalizeField(value, maxChars: maxFieldChars).isEmpty { return true }
+        let safeValue = AXSecureFieldPolicy.sanitizedValue(role: cleanRole, value: value)
+        if !normalizeField(safeValue, maxChars: maxFieldChars).isEmpty { return true }
+        if !normalizeField(description, maxChars: maxFieldChars).isEmpty { return true }
+        return false
+    }
+
+    static func isContentNode(role: String, title: String, value: String, description: String, maxFieldChars: Int = defaultMaxFieldChars) -> Bool {
+        let cleanRole = normalizeField(role, maxChars: 64)
+        guard contentRoles.contains(cleanRole) else { return false }
+        if !normalizeField(title, maxChars: maxFieldChars).isEmpty { return true }
+        let safeValue = AXSecureFieldPolicy.sanitizedValue(role: cleanRole, value: value)
+        if !normalizeField(safeValue, maxChars: maxFieldChars).isEmpty { return true }
         if !normalizeField(description, maxChars: maxFieldChars).isEmpty { return true }
         return false
     }
@@ -165,7 +231,8 @@ enum AXWindowTextFormatter {
         let roleRaw = normalizeField(node.role, maxChars: 64)
         let role = roleRaw.isEmpty ? "AXUnknown" : roleRaw
         let title = normalizeField(node.title, maxChars: maxFieldChars)
-        let value = normalizeField(node.value, maxChars: maxFieldChars)
+        let safeValue = AXSecureFieldPolicy.sanitizedValue(role: role, value: node.value)
+        let value = normalizeField(safeValue, maxChars: maxFieldChars)
         let description = normalizeField(node.description, maxChars: maxFieldChars)
         var parts: [String] = [role]
         if !title.isEmpty {
@@ -220,6 +287,7 @@ enum AXWindowTextFormatter {
     ) -> AXWindowTextFormatResult {
         var lines: [String] = []
         var renderedNodes = 0
+        var contentNodes = 0
         var depthTruncated = false
         var nodeTruncated = false
         var stopped = false
@@ -244,6 +312,15 @@ enum AXWindowTextFormatter {
                     return
                 }
                 renderedNodes += 1
+                if isContentNode(
+                    role: node.role,
+                    title: node.title,
+                    value: node.value,
+                    description: node.description,
+                    maxFieldChars: maxFieldChars
+                ) {
+                    contentNodes += 1
+                }
                 let indent = String(repeating: indentUnit, count: max(0, depth))
                 lines.append(indent + formatLine(for: node, maxFieldChars: maxFieldChars))
             }
@@ -268,14 +345,16 @@ enum AXWindowTextFormatter {
                 text: cut.text,
                 truncated: true,
                 originalCharCount: original,
-                renderedNodeCount: renderedNodes
+                renderedNodeCount: renderedNodes,
+                contentNodeCount: contentNodes
             )
         }
         return AXWindowTextFormatResult(
             text: raw,
             truncated: depthTruncated || nodeTruncated,
             originalCharCount: original,
-            renderedNodeCount: renderedNodes
+            renderedNodeCount: renderedNodes,
+            contentNodeCount: contentNodes
         )
     }
 }
@@ -378,7 +457,7 @@ protocol AXWindowBackend {
     ) -> AXFetchResult
 }
 
-/// 真实 AX 抓取：只读目标 pid 的窗口子树，绝不读取其他窗口或全局屏幕内容。
+/// 真实 AX 抓取：只读目标 App 的窗口列表标题/几何用于定位与目标窗口子树内容，不读其他 App 或全局屏幕。
 struct LiveAXWindowBackend: AXWindowBackend {
     var isLive: Bool { true }
 
@@ -405,7 +484,12 @@ struct LiveAXWindowBackend: AXWindowBackend {
         guard !cancellation.isCancelled, Date() < deadline else { return .timeout }
         let appElement = AXUIElementCreateApplication(target.pid)
         AXUIElementSetMessagingTimeout(appElement, axTimeout)
+        // Chromium/Electron 默认只暴露窗口壳，先尝试打开内容 AX 访问；非 Chromium App 返回不支持时静默忽略。
+        _ = AXAccessibilityEnabler.enable(element: appElement) { element, attribute in
+            AXUIElementSetAttributeValue(element, attribute as CFString, kCFBooleanTrue as CFTypeRef) == .success
+        }
         do {
+            try checkStop(status: .success, deadline: deadline, cancellation: cancellation)
             var windowsRef: CFTypeRef?
             let windowsStatus = AXUIElementCopyAttributeValue(
                 appElement,
@@ -587,7 +671,12 @@ struct LiveAXWindowBackend: AXWindowBackend {
             AXUIElementSetMessagingTimeout(element, axTimeout)
             let role = try copyString(element, kAXRoleAttribute as CFString, deadline: deadline, cancellation: cancellation, axTimeout: axTimeout)
             let title = try copyString(element, kAXTitleAttribute as CFString, deadline: deadline, cancellation: cancellation, axTimeout: axTimeout)
-            let value = try copyString(element, kAXValueAttribute as CFString, deadline: deadline, cancellation: cancellation, axTimeout: axTimeout)
+            let value: String
+            if AXSecureFieldPolicy.shouldSkipValueRead(role: role) {
+                value = ""
+            } else {
+                value = try copyString(element, kAXValueAttribute as CFString, deadline: deadline, cancellation: cancellation, axTimeout: axTimeout)
+            }
             let description = try copyString(element, kAXDescriptionAttribute as CFString, deadline: deadline, cancellation: cancellation, axTimeout: axTimeout)
             let useful = AXWindowTextFormatter.isUseful(
                 role: role,
@@ -697,7 +786,8 @@ enum AXWindowTextCollector {
             if cancellation.isCancelled {
                 return AXCaptureResult(status: .timeout, text: "")
             }
-            if formatted.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if formatted.contentNodeCount == 0
+                || formatted.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 return AXCaptureResult(status: .empty, text: "")
             }
             return AXCaptureResult(status: .ok, text: formatted.text)

@@ -2423,13 +2423,36 @@ do {
     let sidecarJSON = sidecarURL.flatMap { try? Data(contentsOf: $0) }.flatMap {
         (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any]
     }
+    let sidecarPerms = sidecarURL
+        .flatMap { try? FileManager.default.attributesOfItem(atPath: $0.path) }?[.posixPermissions] as? NSNumber
     check(
-        "3.1.0 AppShotContext sidecar JSON 含 appName/bundleId/windowTitle/axStatus/axText",
+        "3.1.0 AppShotContext sidecar JSON 含 appName/bundleId/windowTitle/axStatus/axText 且权限 0600",
         sidecarJSON?["appName"] as? String == "Demo"
             && sidecarJSON?["bundleId"] as? String == "com.example.Demo"
             && sidecarJSON?["windowTitle"] as? String == "目标窗口"
             && sidecarJSON?["axStatus"] as? String == "ok"
             && (sidecarJSON?["axText"] as? String)?.contains("窗口正文") == true
+            && (sidecarPerms?.intValue ?? 0) & 0o777 == 0o600,
+        "perms=\(String(sidecarPerms?.intValue ?? 0, radix: 8))"
+    )
+
+    // 启动清理：appshot-context-*.json 无条件删除，截图仍按一天前清理
+    let sweepDir = v22TmpDir.appendingPathComponent("sweep-test")
+    try? FileManager.default.createDirectory(at: sweepDir, withIntermediateDirectories: true)
+    let freshSidecar = sweepDir.appendingPathComponent("appshot-context-fresh.json")
+    let oldShot = sweepDir.appendingPathComponent("appshot-old.png")
+    let freshShot = sweepDir.appendingPathComponent("appshot-fresh.png")
+    try? Data("{}".utf8).write(to: freshSidecar)
+    try? Data("old".utf8).write(to: oldShot)
+    try? Data("new".utf8).write(to: freshShot)
+    let oldDate = Date().addingTimeInterval(-2 * 86400)
+    try? FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: oldShot.path)
+    Screenshot.sweepStale(directory: sweepDir)
+    check(
+        "3.1.0 启动清理：appshot-context-*.json 无条件清掉，一天前截图清理、新截图保留",
+        !FileManager.default.fileExists(atPath: freshSidecar.path)
+            && !FileManager.default.fileExists(atPath: oldShot.path)
+            && FileManager.default.fileExists(atPath: freshShot.path)
     )
 
     // 6.5.6 ComposePanel 上下文透传、badge 提示、sidecar 发送与清理、移除/框选清空
@@ -2614,6 +2637,69 @@ do {
         "3.1.0 ComposePanel screenFallback：badge 保持全屏回退提示，不误标含窗口文字",
         fallbackPanel.testScreenshotBadgeText == "窗口截图 · Finder（全屏回退）",
         fallbackPanel.testScreenshotBadgeText
+    )
+
+    // Chromium/Electron AX 访问开关：两个属性都会尝试，单个失败静默忽略
+    var attemptedAXAttributes: [String] = []
+    let enableResults = AXAccessibilityEnabler.enable(element: "app-element") { _, attribute in
+        attemptedAXAttributes.append(attribute)
+        return attribute == "AXManualAccessibility"
+    }
+    check(
+        "3.1.0 Chromium/Electron AX 访问：依次尝试 AXManualAccessibility 与 AXEnhancedUserInterface，失败忽略",
+        AXAccessibilityEnabler.attributeNames == ["AXManualAccessibility", "AXEnhancedUserInterface"]
+            && attemptedAXAttributes == ["AXManualAccessibility", "AXEnhancedUserInterface"]
+            && enableResults["AXManualAccessibility"] == true
+            && enableResults["AXEnhancedUserInterface"] == false
+    )
+
+    // 仅容器壳无文字 → ax_empty（不把空窗口标成 ok / 含窗口文字）
+    let shellRoot = AXNode(
+        role: "AXWindow",
+        title: "空窗口",
+        children: [
+            AXNode(role: "AXGroup", children: [
+                AXNode(role: "AXScrollArea", children: [
+                    AXNode(role: "AXList", children: [
+                        AXNode(role: "AXRow", children: [AXNode(role: "AXTable")]),
+                    ]),
+                ]),
+            ]),
+        ]
+    )
+    let shellFormat = AXWindowTextFormatter.format(root: shellRoot)
+    let shellBackend = OffscreenAXBackend()
+    shellBackend.result = .success(
+        windows: [AXWindowSnapshot(title: "目标窗口", bounds: sampleTarget.windowBounds, root: shellRoot)],
+        focused: nil
+    )
+    let shellRes = AXWindowTextCollector.collect(target: sampleTarget, backend: shellBackend)
+    check(
+        "3.1.0 仅容器无文字：格式化 contentNodeCount == 0，采集器返回 ax_empty 且文本清空",
+        shellFormat.contentNodeCount == 0
+            && shellRes.status == .empty
+            && shellRes.text.isEmpty,
+        "status=\(shellRes.status.rawValue) content=\(shellFormat.contentNodeCount)"
+    )
+
+    // AXSecureTextField：值不读/不输出
+    let secureRoot = AXNode(
+        role: "AXWindow",
+        title: "登录",
+        children: [
+            AXNode(role: "AXTextField", value: "visible-user"),
+            AXNode(role: "AXSecureTextField", value: "hunter2"),
+        ]
+    )
+    let secureFormatted = AXWindowTextFormatter.format(root: secureRoot)
+    check(
+        "3.1.0 AXSecureTextField：安全字段值被清空，不进入文本树，普通输入框仍保留",
+        !secureFormatted.text.contains("hunter2")
+            && secureFormatted.text.contains("AXTextField value=\"visible-user\"")
+            && AXSecureFieldPolicy.shouldSkipValueRead(role: "AXSecureTextField")
+            && !AXSecureFieldPolicy.shouldSkipValueRead(role: "AXTextField")
+            && AXSecureFieldPolicy.sanitizedValue(role: "AXSecureTextField", value: "secret") == ""
+            && AXSecureFieldPolicy.sanitizedValue(role: "AXTextField", value: "ok") == "ok"
     )
 }
 

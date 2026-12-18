@@ -346,6 +346,46 @@ enum SelfCheck {
             "3.1.0 AX 采集降级状态：ax_timeout / ax_unavailable",
             timeoutAX.status == .timeout && unavailableAX.status == .unavailable
         )
+        let containerOnlyTree = AXNode(role: "AXWindow", title: "空壳", children: [
+            AXNode(role: "AXGroup", children: [AXNode(role: "AXList", children: [AXNode(role: "AXRow")])]),
+        ])
+        let containerOnlyBackend = SelfCheckAXBackend(
+            result: .success(
+                windows: [AXWindowSnapshot(title: "Demo", bounds: CGRect(x: 0, y: 0, width: 800, height: 600), root: containerOnlyTree)],
+                focused: nil
+            )
+        )
+        let containerOnlyAX = AXWindowTextCollector.collect(
+            target: AXCaptureTarget(pid: 42, windowTitle: "Demo", windowBounds: CGRect(x: 0, y: 0, width: 800, height: 600), appName: "Demo", bundleId: "com.demo"),
+            backend: containerOnlyBackend
+        )
+        check(
+            "3.1.0 AX 仅容器无文字判 ax_empty（contentNodeCount == 0）且文本清空",
+            AXWindowTextFormatter.format(root: containerOnlyTree).contentNodeCount == 0
+                && containerOnlyAX.status == .empty
+                && containerOnlyAX.text.isEmpty
+        )
+        var attemptedAttributes: [String] = []
+        let enablerResults = AXAccessibilityEnabler.enable(element: 0) { _, attribute in
+            attemptedAttributes.append(attribute)
+            return attribute == "AXManualAccessibility"
+        }
+        check(
+            "3.1.0 Chromium/Electron AX 访问会尝试设置 AXManualAccessibility 与 AXEnhancedUserInterface（失败忽略）",
+            AXAccessibilityEnabler.attributeNames == ["AXManualAccessibility", "AXEnhancedUserInterface"]
+                && attemptedAttributes == AXAccessibilityEnabler.attributeNames
+                && enablerResults["AXManualAccessibility"] == true
+                && enablerResults["AXEnhancedUserInterface"] == false
+        )
+        let secureFormatted = AXWindowTextFormatter.format(root: AXNode(role: "AXWindow", children: [
+            AXNode(role: "AXSecureTextField", value: "hunter2"),
+        ]))
+        check(
+            "3.1.0 AXSecureTextField 值脱敏（不读取/不输出）",
+            !secureFormatted.text.contains("hunter2")
+                && AXSecureFieldPolicy.shouldSkipValueRead(role: "AXSecureTextField")
+                && !AXSecureFieldPolicy.shouldSkipValueRead(role: "AXTextField")
+        )
         let contextShot = AppShotCapturer.makeWindowResult(
             url: URL(fileURLWithPath: "/tmp/demo.png"),
             target: WindowCaptureTarget(windowID: 1, title: "Demo", ownerName: "Safari", bounds: CGRect(x: 0, y: 0, width: 800, height: 600)),
@@ -373,9 +413,13 @@ enum SelfCheck {
         defer { try? FileManager.default.removeItem(at: sidecarDir) }
         let sidecarURL = contextShot.appshotContext.writeTemporarySidecar(directory: sidecarDir)
         let decodedSidecar = sidecarURL.flatMap { try? Data(contentsOf: $0) }.flatMap { AppShotContext.decode(from: $0) }
+        let sidecarPerms = sidecarURL
+            .flatMap { try? FileManager.default.attributesOfItem(atPath: $0.path) }?[.posixPermissions] as? NSNumber
         check(
-            "3.1.0 AppShotContext sidecar 写入/回读且含 appName/bundleId/windowTitle/axStatus/axText",
-            sidecarURL != nil && decodedSidecar == contextShot.appshotContext,
+            "3.1.0 AppShotContext sidecar 写入/回读且含 appName/bundleId/windowTitle/axStatus/axText、权限 0600",
+            sidecarURL != nil
+                && decodedSidecar == contextShot.appshotContext
+                && (sidecarPerms?.intValue ?? 0) & 0o777 == 0o600,
             sidecarURL?.lastPathComponent ?? "nil"
         )
         var skippedCopy = true

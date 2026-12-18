@@ -19,6 +19,7 @@
     ax_empty: "当前窗口没有可读文字",
     ax_no_window: "未定位到目标窗口，未读取窗口文字",
   };
+  const SWIFT_AX_TRUNCATION_MARKER = /\n…（窗口文字过长已截断：原 \d+ 字，保留前 \d+ 字）$/;
 
   function normalizeText(text) {
     return String(text == null ? "" : text)
@@ -65,6 +66,7 @@
 
   function truncateAXText(raw) {
     const s = normalizeAXText(raw);
+    if (SWIFT_AX_TRUNCATION_MARKER.test(s)) return s;
     const chars = Array.from(s);
     const original = chars.length;
     if (original <= MAX_AX_TEXT) return s;

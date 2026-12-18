@@ -336,14 +336,24 @@ enum Screenshot {
     }
 
     static func sweepStale() {
-        let directory = temporaryDirectory()
-        let cutoff = Date().addingTimeInterval(-86400)
+        sweepStale(directory: temporaryDirectory())
+    }
+
+    /// 启动清理：`appshot-context-*.json` 无条件清掉（进程刚起不可能有在途发送）；
+    /// 截图仍按一天前清理。
+    static func sweepStale(directory: URL, now: Date = Date()) {
+        let cutoff = now.addingTimeInterval(-86400)
         guard let files = try? FileManager.default.contentsOfDirectory(
             at: directory,
             includingPropertiesForKeys: [.contentModificationDateKey],
             options: [.skipsHiddenFiles]
         ) else { return }
         for file in files {
+            let name = file.lastPathComponent
+            if name.hasPrefix("appshot-context-") && name.hasSuffix(".json") {
+                try? FileManager.default.removeItem(at: file)
+                continue
+            }
             let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
             if let modified, modified < cutoff { try? FileManager.default.removeItem(at: file) }
         }

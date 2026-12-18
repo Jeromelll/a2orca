@@ -57,6 +57,19 @@ test("core：正文与桥的正文格式完全一致（防止两套拼装漂移�
       },
       instruction: "看",
     },
+    // 3.1.0 AppShot AX 已带 Swift 截断标记（>12000 code point）不重复截断
+    {
+      sourceApp: "Safari",
+      images: ["/tmp/shot.png"],
+      appshot: {
+        appName: "Safari",
+        bundleId: "com.apple.Safari",
+        windowTitle: "T",
+        axStatus: "ok",
+        axText: "字".repeat(12050) + "\n…（窗口文字过长已截断：原 20000 字，保留前 12050 字）",
+      },
+      instruction: "看",
+    },
     {
       title: "问答",
       sourceApp: "Safari",
