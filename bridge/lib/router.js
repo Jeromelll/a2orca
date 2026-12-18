@@ -51,6 +51,9 @@ const STRONG_ORDER_RE = new RegExp(
 // 仅在「没有强订单形态」时拦截问句/讨论/评级讨论，避免误杀「买5%的ANT 后续再研究」。
 const TRADE_DISCUSSION_RE =
   /怎么看|怎么看待|如何看|看下|分析|讨论|研究|观点|看法|差异|评级|逻辑|是否|该不该|用不用|买不买|卖不卖|值不值|什么|意思|[?？]|吗/;
+// 问句/假设即使命中强订单形态（如「如果跌破100买500刀，你觉得值吗？」）也不能放行；5 条真实订单都无问号/吗。
+const TRADE_QUESTION_RE =
+  /[?？]|吗|假设|假如|该不该|要不要|值不值|是否值得|怎么看|怎么看待|如何看|怎么样|怎样|你觉得/;
 
 function clamp01(value) {
   const n = Number(value);
@@ -82,14 +85,19 @@ function hasPositiveTradeAction(instruction) {
     " "
   );
   if (!TRADE_ACTION_RE.test(stripped)) return false;
+  if (TRADE_QUESTION_RE.test(text)) return false;
   if (STRONG_ORDER_RE.test(text)) return true;
   if (TRADE_DISCUSSION_RE.test(text)) return false;
   return true;
 }
 
+const NEGATED_EXPLICIT_RE =
+  /(?:不用|不需要|不要|别|无需|不必|没必要|先不|暂不)[^。！？，,;；\n]{0,20}(?:建|创建|搭建|新建|安排|让\s*egg\s*bot|eggbot)/i;
+
 function detectExplicitBotRequest(instruction) {
   const s = String(instruction == null ? "" : instruction);
   if (!s.trim()) return false;
+  if (NEGATED_EXPLICIT_RE.test(s)) return false;
   return (
     /(?:让\s*egg\s*bot|eggbot)[^。！？\n]{0,40}(?:建|创建|搭建|开)/i.test(s) ||
     /(?:建|创建|搭建|新建)[^。！？\n]{0,20}bot/i.test(s) ||
@@ -336,7 +344,7 @@ function normalizePrediction(raw) {
   return { ok: true, prediction };
 }
 
-function defaultCurlArgs({ url, token, timeoutMs, data = null }) {
+function defaultCurlArgs({ url, token, timeoutMs }) {
   return [
     "-sS",
     "--noproxy",
@@ -351,7 +359,7 @@ function defaultCurlArgs({ url, token, timeoutMs, data = null }) {
     "-H",
     "Content-Type: application/json",
     "--data-binary",
-    data != null ? data : "@-",
+    "@-",
   ];
 }
 
@@ -401,7 +409,8 @@ function callRouterLLM({
       max_tokens: 450,
     };
     const input = JSON.stringify(payload);
-    const curlArgs = defaultCurlArgs({ url, token, timeoutMs: attemptTimeout, data: input });
+    // payload 只走 stdin（--data-binary @-），不进 argv，避免 prompt 出现在 ps 与 ARG_MAX。
+    const curlArgs = defaultCurlArgs({ url, token, timeoutMs: attemptTimeout });
     let run;
     try {
       if (typeof curlRunner === "function") {
@@ -568,7 +577,10 @@ function normalizeSearchHits(raw, profiles, nowMs) {
       : Array.isArray(hit.keywords)
         ? hit.keywords
         : [];
-    const lastSnippet = String(hit.snippet || ss.lastSnippet || ss.summary || title || "").slice(0, 200);
+    const evidence = hit.evidence && typeof hit.evidence === "object" ? hit.evidence : {};
+    const lastSnippet = String(
+      evidence.snippet || hit.snippet || ss.lastSnippet || ss.summary || title || ""
+    ).slice(0, 200);
     const periodKey =
       ss.periodKey ||
       hit.periodKey ||
@@ -576,7 +588,7 @@ function normalizeSearchHits(raw, profiles, nowMs) {
     const symbol =
       ss.symbol ||
       hit.symbol ||
-      (policy.kind === "trade" ? topics.extractSymbol(topicLabel) : null);
+      (policy.kind === "trade" ? topics.extractSymbol(topicLabel, { topicLabel }) : null);
     out.push({
       chatId,
       bot,
@@ -664,6 +676,9 @@ function mergeCandidates(local, search) {
 function buildProposalText(proposal) {
   const p = proposal || {};
   const keywords = Array.isArray(p.keywords) && p.keywords.length ? p.keywords.join("、") : "无";
+  if (p.recurring) {
+    return `检测到长期持续跟踪需求『${p.topicLabel || ""}』（关键词：${keywords}），建议新建专职 Bot：${p.proposedBotName || ""}。请 Eggbot 评估并发起 orca bot create --offer 建 Bot 确认卡。`;
+  }
   const days = Array.isArray(p.days) && p.days.length ? p.days.join("、") : "";
   return `【建 Bot 提议】未归属话题「${p.topicLabel || ""}」在 14 天内出现 ${p.count || 0} 次（日期：${days}；关键词：${keywords}）。建议新建专职 Bot：${p.proposedBotName || ""}。请 Eggbot 评估并发起 orca bot create --offer 建 Bot 确认卡。`;
 }
@@ -905,7 +920,18 @@ function resolveRoute(opts = {}) {
           if (bin) {
             const run = runOrcaJson(
               bin,
-              ["search", "--environment", "local", "--json", "--limit", String(SEARCH_LIMIT), query],
+              [
+                "search",
+                "--environment",
+                "local",
+                "--json",
+                "--limit",
+                String(SEARCH_LIMIT),
+                "--query",
+                query,
+                "--since",
+                new Date(logicalNow - topics.ACTIVE_TOPIC_WINDOW_MS).toISOString(),
+              ],
               { timeoutMs: timeout, env, killSignal: "SIGKILL" }
             );
             if (run.ok) raw = run.json;
@@ -987,11 +1013,11 @@ function resolveRoute(opts = {}) {
   let tradePassed = false;
   let gatedBot = llmOk ? prediction.bot : MAIN_BOT;
   let effectiveSignal = llmOk ? prediction.new_bot_signal : "none";
+  const validNames = new Set(profiles.map((p) => p && p.name).filter(Boolean));
   if (llmOk) {
     if (effectiveSignal === "none" && detectExplicitBotRequest(parsed.instruction)) {
       effectiveSignal = "explicit";
     }
-    const validNames = new Set(profiles.map((p) => p && p.name).filter(Boolean));
     if (prediction.bot === TRADE_BOT && validNames.has(TRADE_BOT)) {
       const negHit = TRADE_NEGATION_RE.test(parsed.instruction);
       const actionHit = hasPositiveTradeAction(parsed.instruction);
@@ -1036,6 +1062,8 @@ function resolveRoute(opts = {}) {
   let priorChatId = null;
   let rejectedReuseReason = null;
   const explicitSignal = llmOk && effectiveSignal === "explicit";
+  // 只有 Eggbot 真实存在时才强制指向它，避免 profiles 缺失时指到不存在的 Bot。
+  const explicitTarget = explicitSignal && !forcedTarget && validNames.has(EGG_BOT);
 
   if (!llmOk) {
     targetBot = forcedTarget || MAIN_BOT;
@@ -1043,7 +1071,7 @@ function resolveRoute(opts = {}) {
     action = "fallback_main";
     modeOut = forceNew ? "new" : origMode;
   } else {
-    if (explicitSignal && !forcedTarget) targetBot = EGG_BOT;
+    if (explicitTarget) targetBot = EGG_BOT;
     else targetBot = forcedTarget || gatedBot;
 
     let validReuse = false;
@@ -1075,7 +1103,7 @@ function resolveRoute(opts = {}) {
       }
     }
 
-    if (explicitSignal && !forcedTarget) {
+    if (explicitTarget) {
       if (validReuse) {
         deliveryAction = "reuse";
         action = "reuse";
@@ -1107,7 +1135,15 @@ function resolveRoute(opts = {}) {
 
     if (deliveryAction === "reuse") {
       modeOut = "new";
-      titleOut = null;
+      // 即使复用也计算规范标题：正常复用 run.launched=false 不会改名；
+      // 若复用会话 stale 触发 launch fallback，finalizeDelivery 会用这个标题改名。
+      titleOut = prediction.topic_label
+        ? buildRoutedTitle({
+            topicLabel: prediction.topic_label,
+            subject: subjectOut,
+            instruction: parsed.instruction,
+          })
+        : null;
     } else if (deliveryAction === "new" || deliveryAction === "egg_bot") {
       modeOut = "new";
       titleOut = prediction.topic_label
@@ -1136,7 +1172,7 @@ function resolveRoute(opts = {}) {
 
   // 7) 建 Bot 提议（recurring_candidate 或主兜底未归属话题满足阈值，且不在 30 天冷却）
   let proposal = null;
-  if (llmOk && !explicitSignal && prediction.topic_label) {
+  if (llmOk && !explicitTarget && prediction.topic_label) {
     const recurring = effectiveSignal === "recurring_candidate";
     const isMain = targetBot === MAIN_BOT;
     if (recurring || isMain) {
@@ -1201,7 +1237,9 @@ function resolveRoute(opts = {}) {
   const targetPolicy = topics.policyForBot(targetBot);
   meta.symbol =
     targetPolicy.kind === "trade"
-      ? topics.extractSymbol(parsed.instruction) || topics.extractSymbol(topicLabel) || null
+      ? topics.extractSymbol(parsed.instruction, { topicLabel }) ||
+        topics.extractSymbol(topicLabel, { topicLabel }) ||
+        null
       : null;
   meta.title = titleOut || null;
   meta.llmOk = llmOk;
@@ -1248,6 +1286,8 @@ module.exports = {
   TRADE_ACTION_RE,
   STRONG_ORDER_RE,
   TRADE_DISCUSSION_RE,
+  TRADE_QUESTION_RE,
+  NEGATED_EXPLICIT_RE,
   DEICTIC_RE,
   MODEL_CHAIN,
   MAGPIE_DEFAULT_URL,

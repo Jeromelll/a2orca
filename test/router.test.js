@@ -214,18 +214,26 @@ test("topics：缺失/坏 JSON 返回空结构、路径可被 A2ORCA_HOME / A2OR
   assert.ok(Array.isArray(topics.loadTopics({ env: env2 }).topics));
 });
 
-test("topics 策略：周会期次 periodKey（周一/二→本周三会，周三–周日→本周末会）与滚新", () => {
+test("topics 策略：周会期次 periodKey（周一/二/三→本周三会，周四–周日→本周末会）与滚新", () => {
   const mon = new Date(2026, 11, 14, 10, 0, 0).getTime(); // 周一
   const tue = new Date(2026, 11, 15, 10, 0, 0).getTime(); // 周二
+  const tueLate = new Date(2026, 11, 15, 23, 30, 0).getTime(); // 周二晚
   const wed = new Date(2026, 11, 16, 10, 0, 0).getTime(); // 周三
+  const wedMorning = new Date(2026, 11, 16, 9, 0, 0).getTime(); // 周三上午（与周二晚同场）
+  const thu = new Date(2026, 11, 17, 10, 0, 0).getTime(); // 周四
   const fri = new Date(2026, 11, 18, 10, 0, 0).getTime(); // 周五
+  const sat = new Date(2026, 11, 19, 10, 0, 0).getTime(); // 周六
   const sun = new Date(2026, 11, 20, 10, 0, 0).getTime(); // 周日
   const nextWed = new Date(2026, 11, 23, 10, 0, 0).getTime();
 
+  // 周三全天归本周三会：周二晚与周三上午同 key，周三与周四（周末会）不同。
   assert.equal(topics.meetingPeriodKey(mon), topics.meetingPeriodKey(tue));
-  assert.equal(topics.meetingPeriodKey(wed), topics.meetingPeriodKey(fri));
-  assert.equal(topics.meetingPeriodKey(wed), topics.meetingPeriodKey(sun));
-  assert.notEqual(topics.meetingPeriodKey(tue), topics.meetingPeriodKey(wed));
+  assert.equal(topics.meetingPeriodKey(tue), topics.meetingPeriodKey(wed));
+  assert.equal(topics.meetingPeriodKey(tueLate), topics.meetingPeriodKey(wedMorning));
+  assert.equal(topics.meetingPeriodKey(thu), topics.meetingPeriodKey(fri));
+  assert.equal(topics.meetingPeriodKey(fri), topics.meetingPeriodKey(sat));
+  assert.equal(topics.meetingPeriodKey(fri), topics.meetingPeriodKey(sun));
+  assert.notEqual(topics.meetingPeriodKey(wed), topics.meetingPeriodKey(thu));
   assert.notEqual(topics.meetingPeriodKey(wed), topics.meetingPeriodKey(nextWed));
 
   const periodKey = topics.meetingPeriodKey(wed);
@@ -241,16 +249,20 @@ test("topics 策略：周会期次 periodKey（周一/二→本周三会，周�
     ...over,
   });
   assert.equal(topics.validateReuse(cand(), { bot: "投研｜周会", now: wed }).ok, true);
-  // 同一期内 turns<12、messageCount<60 可复用。
-  assert.equal(topics.validateReuse(cand({ turns: 11, messageCount: 59 }), { bot: "投研｜周会", now: fri }).ok, true);
-  let v = topics.validateReuse(cand({ turns: 12 }), { bot: "投研｜周会", now: fri });
+  // 同一期内（周三会）turns<12、messageCount<60 可复用。
+  assert.equal(topics.validateReuse(cand({ turns: 11, messageCount: 59 }), { bot: "投研｜周会", now: wed }).ok, true);
+  let v = topics.validateReuse(cand({ turns: 12 }), { bot: "投研｜周会", now: wed });
   assert.equal(v.ok, false);
   assert.equal(v.rollover, true);
   assert.equal(v.priorChatId, "chat-weekly");
-  v = topics.validateReuse(cand({ messageCount: 60 }), { bot: "投研｜周会", now: fri });
+  v = topics.validateReuse(cand({ messageCount: 60 }), { bot: "投研｜周会", now: wed });
   assert.equal(v.ok, false);
   assert.equal(v.priorChatId, "chat-weekly");
   // 跨期（周三会 → 周末会或下一期）滚新并记 priorChatId。
+  v = topics.validateReuse(cand(), { bot: "投研｜周会", now: fri });
+  assert.equal(v.ok, false);
+  assert.equal(v.rollover, true);
+  assert.equal(v.priorChatId, "chat-weekly");
   v = topics.validateReuse(cand(), { bot: "投研｜周会", now: nextWed });
   assert.equal(v.ok, false);
   assert.equal(v.rollover, true);
@@ -316,6 +328,16 @@ test("topics 策略：研究 14 天/12 轮/60 消息、项目 7 天、HKSI 30 �
   assert.equal(topics.extractSymbol("XAUUSDT的保证金加到1000USDT"), "XAUUSDT");
   assert.equal(topics.extractSymbol("SHOP 先在富途里边买个500美金"), "SHOP");
   assert.equal(topics.extractSymbol("按现价加仓30%"), null);
+  // 券商/交易所前缀不误当标的；多 ticker 拒绝，topicLabel 可唯一规整时优先 topicLabel。
+  assert.equal(topics.extractSymbol("在 IBKR 买 500 刀 NVDA"), "NVDA");
+  assert.equal(topics.extractSymbol("在 FUTU 买 500 刀 TSLA"), "TSLA");
+  assert.equal(topics.extractSymbol("在 BINANCE 买 500 USDT 的 BTC"), "BTC");
+  assert.equal(topics.extractSymbol("在 IBKR 买 500 刀 NVDA 和 TSLA"), null);
+  assert.equal(
+    topics.extractSymbol("在 IBKR 买 500 刀 NVDA 和 TSLA", { topicLabel: "TSLA加仓" }),
+    "TSLA"
+  );
+  assert.equal(topics.extractSymbol("IBKR FUTU BINANCE OKX"), null);
 
   const tradeCand = (over = {}) =>
     base({
@@ -394,6 +416,53 @@ test("topics：排除会话 title 过滤 + 通用复用校验（同 Bot / 排除
   assert.equal(topics.validateReuse(cand, { bot: "投研｜研究执行", now }).ok, false);
   assert.equal(topics.validateReuse({ ...cand, title: "正常标题" }, { bot: "主", now }).ok, false);
   assert.equal(topics.validateReuse({ ...cand, title: "正常标题" }, { bot: "投研｜研究执行", now, forceNew: true }).ok, false);
+});
+
+test("router 交易复用对抗：IBKR/FUTU/BINANCE 前缀不误当标的，不同 ticker 绝不复用", () => {
+  const ctx = setupBots();
+  const now = Date.parse("2026-12-18T04:00:00Z");
+  topics.updateTopics(
+    (s) => {
+      s.topics.push({
+        chatId: "chat-nvda",
+        bot: "投研｜交易执行",
+        topicLabel: "NVDA加仓",
+        keywords: ["NVDA"],
+        symbol: "NVDA",
+        turns: 1,
+        messageCount: 1,
+        lastUsedAt: new Date(now - 3600 * 1000).toISOString(),
+        createdAt: new Date(now - 24 * 3600 * 1000).toISOString(),
+      });
+    },
+    { env: ctx.env }
+  );
+  const pred = basePrediction({
+    bot: "投研｜交易执行",
+    confidence: 0.95,
+    is_trade_order: true,
+    topic_label: "NVDA加仓",
+    reuse_chat_id: "chat-nvda",
+    reuse_confidence: 0.9,
+  });
+  // 不同 ticker（即便带券商/交易所前缀）绝不复用。
+  for (const instruction of [
+    "在 IBKR 买 500 刀 TSLA",
+    "在 FUTU 买 500 刀 TSLA",
+    "在 BINANCE 买 500 刀 BTC",
+  ]) {
+    const r = routeOnce(ctx, { instruction, prediction: pred, now });
+    assert.equal(r.route.bot, "投研｜交易执行", instruction);
+    assert.equal(r.route.routeMeta.isTradeOrder, true);
+    assert.notEqual(r.route.routeMeta.action, "reuse", instruction);
+    assert.equal(r.route.chatId, null, instruction);
+    assert.equal(r.route.routeMeta.priorChatId, null, instruction);
+  }
+  // 同标的（IBKR 前缀不误当标的）复用 NVDA 会话。
+  const same = routeOnce(ctx, { instruction: "在 IBKR 买 500 刀 NVDA", prediction: pred, now });
+  assert.equal(same.route.bot, "投研｜交易执行");
+  assert.equal(same.route.routeMeta.action, "reuse");
+  assert.equal(same.route.chatId, "chat-nvda");
 });
 
 test("topics：未归属话题 14 天 ≥3 次且跨 ≥2 天提议建 Bot，记录 lastProposalAt/proposals 并冷却 30 天", () => {
@@ -852,6 +921,89 @@ test("router 召回：结构化 sessionId、按 cwd 映射 Bot、过滤排除会
   assert.equal(route.body.includes("OCR"), false);
 });
 
+test("router 召回：orca search 传 --query/--since，evidence.snippet 优先于 hit.snippet", () => {
+  const ctx = setupBots(["主", "投研｜研究执行"]);
+  const now = Date.parse("2026-12-18T04:00:00Z");
+  const researchHome = ctx.dirs["投研｜研究执行"];
+  const fakeOrca = path.join(ctx.root, "fake-orca-search");
+  const logFile = path.join(ctx.root, "search-args.json");
+  fs.writeFileSync(
+    fakeOrca,
+    `#!${process.execPath}
+"use strict";
+const fs = require("fs");
+fs.writeFileSync(process.env.A2ORCA_SEARCH_LOG, JSON.stringify(process.argv.slice(2)));
+process.stdout.write(process.env.A2ORCA_SEARCH_HITS || JSON.stringify({ ok: true, result: { hits: [] } }));
+`
+  );
+  fs.chmodSync(fakeOrca, 0o755);
+  const hits = [
+    {
+      evidence: { snippet: "evidence 命中片段：敏芯股份 三家公司" },
+      snippet: "旧字段片段不应优先",
+      structuredSession: {
+        sessionId: "chat-evidence",
+        title: "敏芯股份研究",
+        cwd: researchHome,
+        updatedAt: new Date(now - 3600 * 1000).toISOString(),
+        turns: 2,
+      },
+    },
+    {
+      snippet: "hit.snippet 回退片段",
+      structuredSession: {
+        sessionId: "chat-fallback-snippet",
+        title: "珠海冠宇研究",
+        cwd: researchHome,
+        updatedAt: new Date(now - 7200 * 1000).toISOString(),
+      },
+    },
+  ];
+  let captured = null;
+  const env = {
+    ...ctx.env,
+    ORCA_CLI_COMMAND: fakeOrca,
+    A2ORCA_SEARCH_LOG: logFile,
+    A2ORCA_SEARCH_HITS: JSON.stringify({ ok: true, result: { hits } }),
+  };
+  const route = router.resolveRoute({
+    bot: "主",
+    mode: "new",
+    subject: "T",
+    body: composeBody({ title: "T", text: "", instruction: "-研究敏芯股份" }),
+    from: "app:a2orca",
+    env,
+    now,
+    deps: {
+      predict: (input) => {
+        captured = input;
+        return basePrediction({ bot: "投研｜研究执行", confidence: 0.9, topic_label: "敏芯股份研究" });
+      },
+      ocr: () => "",
+    },
+  });
+  assert.equal(route.bot, "投研｜研究执行");
+  const args = JSON.parse(fs.readFileSync(logFile, "utf8"));
+  assert.deepEqual(args.slice(0, 6), ["search", "--environment", "local", "--json", "--limit", "20"]);
+  const qIdx = args.indexOf("--query");
+  assert.ok(qIdx > 0);
+  assert.ok(args[qIdx + 1].startsWith("-研究敏芯股份"), "以 - 开头的查询走 --query 值，不被当 flag");
+  const sIdx = args.indexOf("--since");
+  assert.ok(sIdx > 0);
+  assert.equal(
+    args[sIdx + 1],
+    new Date(now - topics.ACTIVE_TOPIC_WINDOW_MS).toISOString(),
+    "--since = logicalNow - 活跃窗口"
+  );
+  assert.ok(captured);
+  const ev = captured.candidates.find((c) => c.chatId === "chat-evidence");
+  assert.ok(ev, "evidence.snippet 命中的候选应进入 LLM 候选");
+  assert.equal(ev.lastSnippet, "evidence 命中片段：敏芯股份 三家公司");
+  const fb = captured.candidates.find((c) => c.chatId === "chat-fallback-snippet");
+  assert.ok(fb);
+  assert.equal(fb.lastSnippet, "hit.snippet 回退片段");
+});
+
 test("router：OCR 只在 hasImage && !selected && (instruction<45 || DEICTIC) 触发；未触发不调 OCR", () => {
   const ctx = setupBots();
   const now = Date.parse("2026-12-18T04:00:00Z");
@@ -885,7 +1037,7 @@ test("router.callRouterLLM：模型降级链、强制参数、markdown 围栏容
   const prediction = basePrediction({ bot: "投研｜研究执行", confidence: 0.91, topic_label: "敏芯股份研究" });
   const curlRunner = (args, opts) => {
     const payload = JSON.parse(opts.input);
-    seenPayloads.push({ args, payload });
+    seenPayloads.push({ args, payload, input: opts.input });
     call += 1;
     if (call === 1) {
       // 第一个模型返回非法 JSON。
@@ -919,7 +1071,7 @@ test("router.callRouterLLM：模型降级链、强制参数、markdown 围栏容
     seenPayloads.map((p) => p.payload.model),
     ["deepseek/deepseek-flash", "volcengine/deepseek-v4.1-flash-1214"]
   );
-  for (const { args, payload } of seenPayloads) {
+  for (const { args, payload, input } of seenPayloads) {
     assert.equal(payload.thinking.type, "disabled");
     assert.deepEqual(payload.response_format, { type: "json_object" });
     assert.equal(payload.temperature, 0);
@@ -929,6 +1081,16 @@ test("router.callRouterLLM：模型降级链、强制参数、markdown 围栏容
     assert.ok(args.includes("http://127.0.0.1:9999/v1/chat/completions"));
     assert.ok(args.some((a) => a === "Authorization: Bearer tok-test"));
     assert.ok(args.includes("--noproxy"));
+    // payload 只走 stdin；argv 不含 prompt / 指令 / payload 内容。
+    const dataIdx = args.indexOf("--data-binary");
+    assert.ok(dataIdx >= 0);
+    assert.equal(args[dataIdx + 1], "@-");
+    const argvText = args.join(" ");
+    assert.equal(argvText.includes("研究敏芯股份"), false);
+    assert.equal(argvText.includes("主人指令"), false);
+    assert.equal(argvText.includes("可用 Bot 名录"), false);
+    assert.ok(input.includes("研究敏芯股份"));
+    assert.ok(input.includes("可用 Bot 名录"));
   }
 
   // 系统 prompt 保留 Eggbot 的 5 类粒度、交易红线与全部输出字段。
@@ -1166,6 +1328,38 @@ test("router：低置信 (<0.60) / 未知 Bot / 交易 Bot 同主题降级；显
   assert.equal(r.route.routeMeta.newBotSignal, "explicit");
 });
 
+test("router：explicit 识别排除否定句；profiles 无 Eggbot 时不指到不存在的 Bot", () => {
+  // 否定句不触发 explicit。
+  for (const text of ["不用建新 bot，直接研究", "不需要新建专门的 bot", "不要安排专门的 bot", "别让eggbot建新bot"]) {
+    assert.equal(router.detectExplicitBotRequest(text), false, text);
+  }
+  assert.equal(router.detectExplicitBotRequest("让 Eggbot 建立一个 PQC 专题 bot"), true);
+  assert.equal(router.detectExplicitBotRequest("这个迁移到orca 让交易执行bot来负责"), false);
+
+  const ctx = setupBots();
+  const now = Date.parse("2026-12-18T04:00:00Z");
+  let r = routeOnce(ctx, {
+    instruction: "不用建新 bot，直接研究一下敏芯股份",
+    prediction: basePrediction({ bot: "投研｜研究执行", confidence: 0.9, topic_label: "敏芯股份研究", new_bot_signal: "none" }),
+    now,
+  });
+  assert.equal(r.route.bot, "投研｜研究执行");
+  assert.equal(r.route.routeMeta.newBotSignal, "none");
+  assert.notEqual(r.route.routeMeta.action, "egg_bot");
+
+  // profiles 缺 Eggbot：不能指到不存在的 Bot，也不再用 egg_bot 动作。
+  const noEgg = setupBots(["主", "投研｜研究执行"]);
+  r = routeOnce(noEgg, {
+    instruction: "让eggbot建立一个PQC专题研究的bot",
+    prediction: basePrediction({ bot: "投研｜研究执行", confidence: 0.9, topic_label: "PQC专题", new_bot_signal: "explicit" }),
+    now,
+  });
+  assert.notEqual(r.route.bot, "Eggbot");
+  assert.equal(r.route.bot, "投研｜研究执行");
+  assert.notEqual(r.route.routeMeta.action, "egg_bot");
+  assert.equal(r.route.mode, "new");
+});
+
 test("router：recurring_candidate 与未归属话题 ≥3 次跨 ≥2 天触发 Eggbot 提议 + 30 天冷却", () => {
   const ctx = setupBots();
   const now = Date.parse("2026-12-18T04:00:00Z");
@@ -1186,7 +1380,11 @@ test("router：recurring_candidate 与未归属话题 ≥3 次跨 ≥2 天触发
   assert.equal(r.route.routeMeta.action, "suggest_bot");
   assert.ok(r.route.routeMeta.proposal);
   assert.equal(r.route.routeMeta.proposal.topicLabel, "拼多多TEMU广告变现");
+  assert.equal(r.route.routeMeta.proposal.recurring, true);
   assert.ok(r.route.routeMeta.proposedBotName);
+  assert.ok(r.route.routeMeta.proposal.instruction.includes("检测到长期持续跟踪需求"));
+  assert.ok(r.route.routeMeta.proposal.instruction.includes("拼多多TEMU广告变现"));
+  assert.equal(r.route.routeMeta.proposal.instruction.includes("14 天内出现 1 次"), false);
   const rr = commitRoute(ctx, r.route, "chat-temu-1", now);
   assert.ok(rr && rr.proposal);
   let store = require("../bridge/lib/topics").loadTopics({ env: ctx.env });
@@ -1512,9 +1710,15 @@ test("CLI 集成：fake curl + stub orca search 走通自动路由、outbox rout
   const calls = t.calls();
   const searchCall = calls.find((c) => c[0] === "search");
   assert.ok(searchCall, "应调用 orca search");
-  assert.deepEqual(searchCall.slice(0, 5), ["search", "--environment", "local", "--json", "--limit"]);
-  assert.equal(searchCall[5], "20");
-  assert.ok(String(searchCall[6]).includes("研究一下敏芯股份"));
+  assert.deepEqual(searchCall.slice(0, 6), ["search", "--environment", "local", "--json", "--limit", "20"]);
+  const qIdx = searchCall.indexOf("--query");
+  assert.ok(qIdx > 0, "search 用 --query 传查询，避免 - 开头被当 flag");
+  assert.ok(String(searchCall[qIdx + 1]).includes("研究一下敏芯股份"));
+  const sinceIdx = searchCall.indexOf("--since");
+  assert.ok(sinceIdx > 0, "search 带 --since 限制近期会话");
+  const sinceMs = Date.parse(searchCall[sinceIdx + 1]);
+  assert.ok(Number.isFinite(sinceMs), "since 应是合法 ISO 时间");
+  assert.ok(Math.abs(Date.now() - sinceMs - topics.ACTIVE_TOPIC_WINDOW_MS) < 10 * 60 * 1000);
   const launch = calls.find((c) => c[0] === "agent" && c[1] === "launch");
   assert.ok(launch);
   assert.equal(argValue(launch, "--worktree"), `path:${t.botDirs["投研｜研究执行"]}`);
@@ -1556,7 +1760,15 @@ test("CLI 集成：fake curl + stub orca search 走通自动路由、outbox rout
   assert.equal(curl.length, 1);
   assert.ok(curl[0].stdin.includes("\"thinking\":{\"type\":\"disabled\"}"));
   assert.ok(curl[0].stdin.includes("\"response_format\":{\"type\":\"json_object\"}"));
+  assert.ok(curl[0].stdin.includes("研究一下敏芯股份"));
   assert.ok(curl[0].argv.includes("--noproxy"));
+  const curlDataIdx = curl[0].argv.indexOf("--data-binary");
+  assert.ok(curlDataIdx >= 0);
+  assert.equal(curl[0].argv[curlDataIdx + 1], "@-");
+  const curlArgvText = curl[0].argv.join(" ");
+  assert.equal(curlArgvText.includes("研究一下敏芯股份"), false, "payload 不进 argv");
+  assert.equal(curlArgvText.includes("主人指令"), false);
+  assert.equal(curlArgvText.includes("可用 Bot 名录"), false);
   // topics.json 记录新话题。
   const store = topics.loadTopics({ env: t.env });
   const topic = store.topics.find((x) => x.chatId === "chat-routed-1");
@@ -1607,6 +1819,7 @@ test("CLI 集成：复用同话题会话（agent send --id）+ topics 累加；�
   assert.equal(entry.chatId, "chat-reuse-1");
   assert.equal(entry.routeMeta.action, "reuse");
   assert.equal(entry.routeMeta.reuseChatId, "chat-reuse-1");
+  assert.match(entry.routeTitle || "", /^\[敏芯股份研究\] /, "复用也保留规范 routeTitle，供 stale fallback 用");
   const topic = topics.loadTopics({ env: t.env }).topics.find((x) => x.chatId === "chat-reuse-1");
   assert.equal(topic.turns, 2);
   assert.equal(topic.messageCount, 2);
@@ -1689,6 +1902,67 @@ test("CLI 集成：发送失败保留 routeMeta；retry 不重新路由，沿用
   assert.ok(topic, "retry 成功后也应更新 topics.json");
   assert.equal(topic.topicLabel, "新公司研究");
   assert.equal(topic.bot, "投研｜研究执行");
+});
+
+test("CLI 集成：复用会话 stale → launch fallback 用规范标题改名，并清理死 reuseChatId", () => {
+  const t = setupCli();
+  const now = Date.now();
+  topics.updateTopics(
+    (s) => {
+      s.topics.push({
+        chatId: "chat-stale-1",
+        bot: "投研｜研究执行",
+        topicLabel: "敏芯股份研究",
+        keywords: ["敏芯股份"],
+        turns: 1,
+        messageCount: 1,
+        lastUsedAt: new Date(now - 3600 * 1000).toISOString(),
+        createdAt: new Date(now - 48 * 3600 * 1000).toISOString(),
+      });
+    },
+    { env: t.env }
+  );
+  const prediction = basePrediction({
+    bot: "投研｜研究执行",
+    confidence: 0.9,
+    topic_label: "敏芯股份研究",
+    reuse_chat_id: "chat-stale-1",
+    reuse_confidence: 0.9,
+  });
+  const r = t.run(
+    ["send", "--new-chat", "--from", "app:a2orca", "--text", "> 继续", "--instruction", "继续研究敏芯股份", "--title", "敏芯股份"],
+    {
+      A2ORCA_FAKE_LLM_CONTENT: JSON.stringify(prediction),
+      A2ORCA_STUB_FAIL: "chat-stale-1",
+      A2ORCA_STUB_FAIL_JSON: JSON.stringify({ ok: false, error: { code: "chat_not_found", message: "chat not found" } }),
+      A2ORCA_STUB_CHAT_ID: "chat-fallback-new",
+    }
+  );
+  assert.equal(r.status, 0, r.stderr);
+  const calls = t.calls();
+  const sends = calls.filter((c) => c[0] === "agent" && c[1] === "send");
+  assert.equal(sends.length, 1);
+  assert.equal(argValue(sends[0], "--id"), "chat-stale-1");
+  const launches = calls.filter((c) => c[0] === "agent" && c[1] === "launch");
+  assert.equal(launches.length, 1, "stale 后应 launch fallback 新会话");
+  assert.equal(argValue(launches[0], "--worktree"), `path:${t.botDirs["投研｜研究执行"]}`);
+  const rename = calls.find((c) => c[0] === "chat" && c[1] === "rename");
+  assert.ok(rename);
+  assert.equal(argValue(rename, "--name"), "[敏芯股份研究] 继续研究敏芯股份");
+  const [entry] = t.outbox();
+  assert.equal(entry.status, "sent");
+  assert.equal(entry.chatId, "chat-fallback-new");
+  assert.equal(entry.routeMeta.action, "reuse");
+  assert.equal(entry.routeMeta.reuseChatId, "chat-stale-1");
+  assert.equal(entry.routeTitle, "[敏芯股份研究] 继续研究敏芯股份");
+  assert.equal(entry.title, "[敏芯股份研究] 继续研究敏芯股份");
+  const store = topics.loadTopics({ env: t.env });
+  assert.equal(store.topics.some((x) => x.chatId === "chat-stale-1"), false, "死 reuseChatId 应被清理");
+  const fresh = store.topics.find((x) => x.chatId === "chat-fallback-new");
+  assert.ok(fresh, "新 fallback 会话应进入 topics");
+  assert.equal(fresh.topicLabel, "敏芯股份研究");
+  assert.equal(fresh.title, "[敏芯股份研究] 继续研究敏芯股份");
+  assert.equal(fresh.priorChatId, "chat-stale-1");
 });
 
 test("CLI 集成：A2ORCA_ROUTING=off 完全跳过路由（不调 fake curl/search，旧标题/正文/outbox 行为）", () => {

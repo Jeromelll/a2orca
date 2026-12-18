@@ -209,12 +209,13 @@ function dateKeyFromParts(y, m, d) {
   return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
 }
 
-// 周一/二 → 本周三会；周三–周日 → 本周末会（锚定同一周周六）。
+// 周一/二/三 → 本周三会（周三全天归周三会，避免周二晚与周三上午同场素材拆两个会话）；
+// 周四–周日 → 本周末会（锚定同一周周六）。
 function meetingPeriodKey(now = Date.now()) {
   const ms = toMs(now);
   const base = ms == null ? Date.now() : ms;
   const { y, m, d, day } = localDateParts(base);
-  if (day === 1 || day === 2) {
+  if (day === 1 || day === 2 || day === 3) {
     const offset = 3 - day;
     const date = new Date(y, m, d + offset, 12, 0, 0);
     return `${localDayString(date.getTime())}|周三会`;
@@ -283,21 +284,47 @@ const SYMBOL_STOPWORDS = new Set([
   "NO", "THE", "AND", "FOR", "WITH", "NOT", "BUT", "THIS", "THAT", "FROM", "INTO", "ONTO",
   "OVER", "UNDER", "ABOUT", "ALL", "NEW", "OLD", "BUY", "SELL", "LONG", "SHORT", "CALL", "PUT",
   "STOP", "LIMIT", "MA", "EMA", "RSI", "MACD", "KDJ", "FINMODEL", "SKILL", "JSON", "CSV", "LOG",
+  // 券商 / 交易所 / 市场词（避免「在 IBKR 买 500 刀 NVDA」把 IBKR 当标的）
+  "IBKR", "FUTU", "MOOMOO", "BINANCE", "OKX", "HYPERLIQUID", "POLYMARKET", "BYBIT", "DERIBIT",
+  "HL", "PM", "HK", "CN", "SH", "SZ", "BJ", "NYSE", "NASDAQ", "AMEX", "CBOE", "CME", "COMEX",
+  "LSE", "TSE", "SGX", "BROKER",
 ]);
 
-function extractSymbol(text) {
+function collectSymbolCandidates(text) {
   const s = String(text == null ? "" : text);
-  if (!s.trim()) return null;
-  const explicit = s.match(/(?<![A-Za-z0-9])(?:\d{6}\.(?:SH|SZ|BJ)|\d{4,5}\.HK)(?![A-Za-z0-9])/i);
-  if (explicit) return explicit[0].toUpperCase();
+  if (!s.trim()) return [];
+  const out = [];
+  const add = (value) => {
+    const up = String(value == null ? "" : value).trim().toUpperCase();
+    if (up && !out.includes(up)) out.push(up);
+  };
+  const explicitRe = /(?<![A-Za-z0-9])(?:\d{6}\.(?:SH|SZ|BJ)|\d{4,5}\.HK)(?![A-Za-z0-9])/ig;
+  let m;
+  while ((m = explicitRe.exec(s))) add(m[0]);
+  if (out.length) return out;
   const upper = s.match(/(?<![A-Za-z0-9])[A-Z][A-Z0-9]{1,14}(?![A-Za-z0-9])/g) || [];
-  for (const token of upper) {
-    if (!SYMBOL_STOPWORDS.has(token.toUpperCase())) return token.toUpperCase();
+  const upperValid = upper.filter((token) => !SYMBOL_STOPWORDS.has(token.toUpperCase()));
+  if (upperValid.length) {
+    for (const token of upperValid) add(token);
+    return out;
   }
   const any = s.match(/(?<![A-Za-z0-9])[A-Za-z][A-Za-z0-9]{1,14}(?![A-Za-z0-9])/g) || [];
   for (const token of any) {
     const up = token.toUpperCase();
-    if (!SYMBOL_STOPWORDS.has(up)) return up;
+    if (!SYMBOL_STOPWORDS.has(up)) add(up);
+  }
+  return out;
+}
+
+// 命中多个不同 ticker 候选时拒绝（返回 null），除非 opts.topicLabel/preferred 能唯一规整到其中一个。
+function extractSymbol(text, opts = {}) {
+  const candidates = collectSymbolCandidates(text);
+  if (!candidates.length) return null;
+  if (candidates.length === 1) return candidates[0];
+  const preferredText = opts && typeof opts === "object" ? opts.preferred || opts.topicLabel || null : null;
+  if (preferredText) {
+    const preferred = collectSymbolCandidates(preferredText);
+    if (preferred.length === 1 && candidates.includes(preferred[0])) return preferred[0];
   }
   return null;
 }
@@ -340,10 +367,14 @@ function validateReuse(candidate, opts = {}) {
   }
 
   if (policy.kind === "trade") {
-    const curSymbol = (symbol ? String(symbol).trim().toUpperCase() : "") || extractSymbol(instruction) || extractSymbol(topicLabel);
+    const curSymbol =
+      (symbol ? String(symbol).trim().toUpperCase() : "") ||
+      extractSymbol(instruction, { topicLabel }) ||
+      extractSymbol(topicLabel, { topicLabel });
+    const candTopic = candidate.topicLabel || candidate.topic || candidate.title || "";
     const candSymbol =
       (candidate.symbol ? String(candidate.symbol).trim().toUpperCase() : "") ||
-      extractSymbol(candidate.topicLabel || candidate.topic || candidate.title || "");
+      extractSymbol(candTopic, { topicLabel: candTopic });
     if (!curSymbol) return reject("no_symbol");
     if (!candSymbol || candSymbol !== curSymbol) return reject("symbol_mismatch");
     if (nowMs - lastMs > policy.windowMs) return rollover("window_exceeded");
@@ -479,9 +510,13 @@ function applyRouteSuccess(store, { routeMeta = {}, chatId = null, bot = null, l
   const keywords = normalizeKeywords(meta.keywords);
   const snippet = String(meta.lastSnippet != null ? meta.lastSnippet : subject || "").slice(0, 200);
   const chatKey = chatId == null ? "" : String(chatId).trim();
+  const reuseChatId = meta.reuseChatId == null ? "" : String(meta.reuseChatId).trim();
+  const staleFallback = Boolean(
+    deliveryAction === "reuse" && launched && reuseChatId && chatKey && chatKey !== reuseChatId
+  );
   let proposal = null;
 
-  if (deliveryAction === "reuse" && chatKey) {
+  if (deliveryAction === "reuse" && chatKey && !staleFallback) {
     let entry = store.topics.find((t) => String(t.chatId) === chatKey && String(t.bot || "") === finalBot);
     if (!entry) entry = store.topics.find((t) => String(t.chatId) === chatKey);
     if (entry) {
@@ -494,7 +529,12 @@ function applyRouteSuccess(store, { routeMeta = {}, chatId = null, bot = null, l
       if (label && !entry.topicLabel) entry.topicLabel = label;
       if (policy.kind === "weekly") entry.periodKey = meetingPeriodKey(nowMs);
       if (meta.symbol || (policy.kind === "trade" && !entry.symbol)) {
-        entry.symbol = String(meta.symbol || extractSymbol(label || subject || "") || "").toUpperCase() || null;
+        entry.symbol =
+          String(
+            meta.symbol ||
+              extractSymbol(label || subject || "", { topicLabel: label }) ||
+              ""
+          ).toUpperCase() || null;
       }
       if (!entry.title && title) entry.title = String(title);
     } else {
@@ -509,14 +549,22 @@ function applyRouteSuccess(store, { routeMeta = {}, chatId = null, bot = null, l
         lastUsedAt: nowIso,
         periodKey: policy.kind === "weekly" ? meetingPeriodKey(nowMs) : null,
         lastSnippet: snippet,
-        symbol: policy.kind === "trade" ? meta.symbol || extractSymbol(label || subject || "") || null : null,
+        symbol:
+          policy.kind === "trade"
+            ? meta.symbol || extractSymbol(label || subject || "", { topicLabel: label }) || null
+            : null,
         title: title ? String(title) : "",
       });
       store.topics.push(entry);
     }
   } else if (launched && chatKey && mode !== "entry") {
+    // 复用会话已 stale → 新 launch 成功：清掉死 reuseChatId，避免下次还命中死会话。
+    if (staleFallback) {
+      store.topics = store.topics.filter((t) => String(t.chatId || "") !== reuseChatId);
+    }
     // entry 通道是固定入口会话，不进话题索引；只记录真正的新话题会话。
-    const shouldRecord = Boolean(label) || deliveryAction === "new" || deliveryAction === "egg_bot";
+    const shouldRecord =
+      staleFallback || Boolean(label) || deliveryAction === "new" || deliveryAction === "egg_bot";
     if (shouldRecord) {
       let entry = store.topics.find((t) => String(t.chatId) === chatKey);
       if (entry) {
@@ -541,9 +589,12 @@ function applyRouteSuccess(store, { routeMeta = {}, chatId = null, bot = null, l
           lastUsedAt: nowIso,
           periodKey: policy.kind === "weekly" ? meetingPeriodKey(nowMs) : null,
           lastSnippet: snippet,
-          symbol: policy.kind === "trade" ? meta.symbol || extractSymbol(label || subject || "") || null : null,
+          symbol:
+          policy.kind === "trade"
+            ? meta.symbol || extractSymbol(label || subject || "", { topicLabel: label }) || null
+            : null,
           title: title ? String(title) : "",
-          priorChatId: meta.priorChatId || null,
+          priorChatId: meta.priorChatId || (staleFallback ? reuseChatId : null),
         });
         store.topics.push(entry);
       }
@@ -582,6 +633,7 @@ module.exports = {
   localDayString,
   policyForBot,
   extractSymbol,
+  collectSymbolCandidates,
   validateReuse,
   topicKey,
   evaluateProposal,

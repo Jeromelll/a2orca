@@ -209,7 +209,7 @@ test("回放补充断言：recorded 复用样本在满足策略时走 reuse，�
   assert.equal(r34.routeMeta.action, "reuse");
   assert.equal(r34.chatId, "sim-19");
   assert.equal(r34.routeMeta.reuseChatId, "sim-19");
-  assert.equal(r34.title, null, "复用成功不重复改名");
+  assert.match(r34.title || "", /^\[HKSI卷一·专业投资者\] /, "即使复用也保留规范标题供 stale fallback");
 
   // 同一期周会：#61 新建 -> #64 复用；跨期的下一周应滚新并记 priorChatId。
   const r61 = replayOne(61);
@@ -348,6 +348,8 @@ test("交易双闸对抗：恶意 LLM 返回 is_trade_order=true conf=.99 时所
     { instruction: "要不要卖 TSLA", selected: "", expectBot: "主" },
     { instruction: "值不值得买ANT", selected: "", expectBot: "主" },
     { instruction: "能不能买ANT", selected: "", expectBot: "主" },
+    { instruction: "如果跌破100买500刀，你觉得值吗？", selected: "", expectBot: "主" },
+    { instruction: "假设跌破100就买500刀，会怎样", selected: "", expectBot: "主" },
   ];
   for (const c of cases) {
     const route = runTrade(c.instruction, c.selected);
