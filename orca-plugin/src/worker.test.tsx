@@ -102,6 +102,11 @@ test('worker handles panel requests, updates status bar, executes commands, and 
       current = makeSnapshot({ ...current, settings: { ...current.settings, [key]: value } })
       return { ok: true, message: `已设置 ${key}`, snapshot: current }
     },
+    setTriggerShortcut: async (shortcut) => {
+      current = makeSnapshot({ ...current, settings: { ...current.settings, triggerShortcut: shortcut } })
+      return { ok: true, message: `已切换 ${shortcut}`, snapshot: current }
+    },
+    recordTriggerShortcut: async () => ({ ok: true, message: '已打开录制浮窗' }),
     openPrivacy: async (kind) => {
       privacyCalls.push(kind)
       return { ok: true, message: `已打开 ${kind}` }
@@ -184,6 +189,8 @@ test('worker initial/poll refresh posts a2orca.snapshot to open panels', async (
     restartHelper: async () => ({ ok: true, message: 'ok', snapshot: snap }),
     setTargetBot: async () => ({ ok: true, message: 'ok', snapshot: snap }),
     setPref: async () => ({ ok: true, message: 'ok', snapshot: snap }),
+    setTriggerShortcut: async () => ({ ok: true, message: 'ok', snapshot: snap }),
+    recordTriggerShortcut: async () => ({ ok: true, message: 'ok' }),
     openPrivacy: async () => ({ ok: true, message: 'ok' }),
     triggerHelper: async () => ({ ok: true, message: 'ok' }),
     listHistory: async () => makeHistory(),
@@ -200,5 +207,101 @@ test('worker initial/poll refresh posts a2orca.snapshot to open panels', async (
   const worker = await mountWorker(workerModule, { host })
   await new Promise((resolve) => setTimeout(resolve, 10))
   assert.ok(worker.posts.some((p) => p.event === 'a2orca.snapshot'))
+  await worker.deactivate()
+})
+
+test('buildStatusBarPatch surfaces shortcut conflict/error and uses the configured shortcut display', () => {
+  const conflict = buildStatusBarPatch(
+    makeSnapshot({
+      settings: {
+        ...makeSnapshot().settings,
+        triggerShortcut: '⌥⌘Space',
+        triggerShortcutDisplay: '⌥⌘Space',
+        triggerShortcutStatus: 'conflict',
+        triggerShortcutMessage: '⌥⌘Space 已被其他程序占用（status=-9878）'
+      }
+    })
+  )
+  assert.equal(conflict.tone, 'warning')
+  assert.match(conflict.text, /快捷键冲突/)
+  assert.match(conflict.tooltip, /占用/)
+
+  const error = buildStatusBarPatch(
+    makeSnapshot({
+      settings: {
+        ...makeSnapshot().settings,
+        triggerShortcutStatus: 'error',
+        triggerShortcutMessage: '组合键注册失败'
+      }
+    })
+  )
+  assert.equal(error.tone, 'warning')
+  assert.match(error.text, /快捷键异常/)
+
+  const combo = buildStatusBarPatch(
+    makeSnapshot({
+      settings: {
+        ...makeSnapshot().settings,
+        triggerShortcut: '⌥⌘Space',
+        triggerShortcutDisplay: '⌥⌘Space',
+        triggerShortcutStatus: 'active'
+      }
+    })
+  )
+  assert.match(combo.tooltip, /⌥⌘Space 派活/)
+})
+
+test('worker validates and forwards setTriggerShortcut / recordTriggerShortcut requests', async () => {
+  let current = makeSnapshot()
+  const shortcutCalls: string[] = []
+  let recordCalls = 0
+  const service: A2OrcaService = {
+    getSnapshot: async () => current,
+    startHelper: async () => ({ ok: true, message: 'ok', snapshot: current }),
+    stopHelper: async () => ({ ok: true, message: 'ok', snapshot: current }),
+    restartHelper: async () => ({ ok: true, message: 'ok', snapshot: current }),
+    setTargetBot: async () => ({ ok: true, message: 'ok', snapshot: current }),
+    setPref: async () => ({ ok: true, message: 'ok', snapshot: current }),
+    setTriggerShortcut: async (shortcut) => {
+      shortcutCalls.push(shortcut)
+      current = makeSnapshot({
+        settings: {
+          ...current.settings,
+          triggerShortcut: shortcut,
+          triggerShortcutStatus: 'active'
+        }
+      })
+      return { ok: true, message: `已切换为 ${shortcut}`, snapshot: current }
+    },
+    recordTriggerShortcut: async () => {
+      recordCalls += 1
+      return { ok: true, message: '已打开录制浮窗' }
+    },
+    openPrivacy: async () => ({ ok: true, message: 'ok' }),
+    triggerHelper: async () => ({ ok: true, message: 'ok' }),
+    listHistory: async () => makeHistory(),
+    retryHistory: async () => ({ ok: true, message: 'ok', history: makeHistory() }),
+    openHistoryChat: async () => ({ ok: true, message: 'ok' })
+  }
+  const host = mockHost({ capabilities: ['notifications:show'] })
+  const worker = await mountWorker(
+    createWorkerModule({ service, enablePolling: false, refreshOnActivate: false }),
+    { host }
+  )
+
+  const invalid = await worker.request('a2orca.setTriggerShortcut', { shortcut: '   ' })
+  assert.equal(invalid.ok, false)
+  assert.equal(shortcutCalls.length, 0)
+
+  const ok = await worker.request('a2orca.setTriggerShortcut', { shortcut: '⌥⌘Space' })
+  assert.equal(ok.ok, true)
+  assert.deepEqual(shortcutCalls, ['⌥⌘Space'])
+  assert.equal(ok.snapshot?.settings.triggerShortcut, '⌥⌘Space')
+  assert.ok(worker.posts.some((p) => p.event === 'a2orca.snapshot'))
+
+  const rec = await worker.request('a2orca.recordTriggerShortcut')
+  assert.equal(rec.ok, true)
+  assert.equal(recordCalls, 1)
+  assert.deepEqual(worker.refusals, [])
   await worker.deactivate()
 })

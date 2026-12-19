@@ -1,6 +1,6 @@
 import type { Disposable, OrcaWorkerApi } from 'orca/worker'
 import { createA2OrcaService, type A2OrcaService } from './a2orcaService.ts'
-import type { A2OrcaSnapshot } from './protocol.ts'
+import { resolveTriggerShortcutDisplay, type A2OrcaSnapshot } from './protocol.ts'
 
 export const STATUS_BAR_ITEM_ID = 'a2orca-status'
 export const DEFAULT_POLL_INTERVAL_MS = 15_000
@@ -15,13 +15,24 @@ export type StatusBarPatch = {
 
 export function buildStatusBarPatch(snapshot: A2OrcaSnapshot): StatusBarPatch {
   if (snapshot.helperRunning) {
+    const shortcutDisplay = resolveTriggerShortcutDisplay(snapshot.settings)
+    if (snapshot.settings.triggerShortcutStatus === 'conflict' || snapshot.settings.triggerShortcutStatus === 'error') {
+      const conflict = snapshot.settings.triggerShortcutStatus === 'conflict'
+      return {
+        id: STATUS_BAR_ITEM_ID,
+        text: conflict ? 'A2Orca · 快捷键冲突' : 'A2Orca · 快捷键异常',
+        icon: 'warning',
+        tone: 'warning',
+        tooltip: snapshot.settings.triggerShortcutMessage || `唤起快捷键 ${shortcutDisplay} 未生效（点击查看摘要）`
+      }
+    }
     if (snapshot.accessibilityTrusted === true && snapshot.screenCaptureGranted === true) {
       return {
         id: STATUS_BAR_ITEM_ID,
         text: 'A2Orca',
         icon: 'check',
         tone: 'success',
-        tooltip: `A2Orca ${snapshot.version ?? ''} 运行中 · 双击 ⌥ 派活（点击查看摘要）`.trim()
+        tooltip: `A2Orca ${snapshot.version ?? ''} 运行中 · ${shortcutDisplay} 派活（点击查看摘要）`.trim()
       }
     }
     if (snapshot.accessibilityTrusted === false || snapshot.screenCaptureGranted === false) {
@@ -199,6 +210,22 @@ export function createWorkerModule(options: WorkerFactoryOptions = {}) {
           orca.panels.post('a2orca.snapshot', res.snapshot)
         }
         return res
+      }),
+
+      orca.panels.handle('a2orca.setTriggerShortcut', async (input) => {
+        if (!input || typeof input.shortcut !== 'string' || !input.shortcut.trim()) {
+          return { ok: false, message: '缺少唤起快捷键参数。' }
+        }
+        const res = await service.setTriggerShortcut(input.shortcut)
+        if (res.snapshot) {
+          await pushStatusBar(res.snapshot)
+          orca.panels.post('a2orca.snapshot', res.snapshot)
+        }
+        return res
+      }),
+
+      orca.panels.handle('a2orca.recordTriggerShortcut', async () => {
+        return service.recordTriggerShortcut()
       }),
 
       orca.panels.handle('a2orca.openPrivacy', async (input) => {

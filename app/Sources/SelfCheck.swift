@@ -78,6 +78,63 @@ enum SelfCheck {
             && !blockedDet.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 11.18)
             && blockedDet.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 11.26)
         check("双击 ⌥ 检测器：resetForBlocked 解除阻塞后正常双击两下即触发", afterBlockedOK)
+
+        // 3.5.0 唤起快捷键：泛化双击修饰键 / 解析格式化 / 设置回退 / 状态映射 / 录制映射
+        var modifierDoubleOK = true
+        for modifier in DoubleTapModifier.allCases {
+            var det = DoubleTapModifierDetector(modifier: modifier)
+            let down = modifier.flag
+            let leftFired = !det.handleFlagsChanged(keyCode: modifier.leftKeyCode, modifierFlags: down, timestamp: 1.0)
+                && !det.handleFlagsChanged(keyCode: modifier.leftKeyCode, modifierFlags: [], timestamp: 1.08)
+                && !det.handleFlagsChanged(keyCode: modifier.leftKeyCode, modifierFlags: down, timestamp: 1.16)
+                && det.handleFlagsChanged(keyCode: modifier.leftKeyCode, modifierFlags: [], timestamp: 1.24)
+            let rightFired = !det.handleFlagsChanged(keyCode: modifier.rightKeyCode, modifierFlags: down, timestamp: 2.0)
+                && !det.handleFlagsChanged(keyCode: modifier.rightKeyCode, modifierFlags: [], timestamp: 2.08)
+                && !det.handleFlagsChanged(keyCode: modifier.rightKeyCode, modifierFlags: down, timestamp: 2.16)
+                && det.handleFlagsChanged(keyCode: modifier.rightKeyCode, modifierFlags: [], timestamp: 2.24)
+            if !leftFired || !rightFired { modifierDoubleOK = false }
+        }
+        check("双击修饰键泛化（⌥/⌘/⌃/⇧ 左右键都识别）", modifierDoubleOK)
+
+        var commandDet = DoubleTapModifierDetector(modifier: .command)
+        let nonTargetOK = !commandDet.handleFlagsChanged(keyCode: 55, modifierFlags: [.command], timestamp: 1.0)
+            && !commandDet.handleFlagsChanged(keyCode: 58, modifierFlags: [.command, .option], timestamp: 1.05)
+            && !commandDet.handleFlagsChanged(keyCode: 58, modifierFlags: [.command], timestamp: 1.10)
+            && !commandDet.handleFlagsChanged(keyCode: 55, modifierFlags: [], timestamp: 1.15)
+            && !commandDet.handleFlagsChanged(keyCode: 55, modifierFlags: [.command], timestamp: 1.25)
+            && !commandDet.handleFlagsChanged(keyCode: 55, modifierFlags: [], timestamp: 1.32)
+        check("双击修饰键遇到非目标修饰键重置（不误触 ⌥⌘ 等组合键）", nonTargetOK)
+
+        let canonicalSpace = TriggerShortcut.parse("option+command+space")
+        check("TriggerShortcut 组合键规范写法 ⌥⌘Space（无多余空格且往返稳定）",
+              canonicalSpace?.storageValue == "⌥⌘Space"
+                && TriggerShortcut.parse(canonicalSpace?.storageValue ?? "") == canonicalSpace
+                && HotKeySpec.format(HotKeySpec.parse("⌥⌘Space")!) == "⌥⌘Space")
+        check("TriggerShortcut 双击修饰键与非法值回退默认",
+              TriggerShortcut.parse("double-option") == .doubleModifier(.option)
+                && TriggerShortcut.parse("double-command") == .doubleModifier(.command)
+                && TriggerShortcut.parse("double-control") == .doubleModifier(.control)
+                && TriggerShortcut.parse("double-shift") == .doubleModifier(.shift)
+                && TriggerShortcut.parse("A") == nil
+                && TriggerShortcut.parse("Space") == nil
+                && TriggerShortcut.resolve("hyper+O") == .defaultShortcut)
+
+        let regSpec = HotKeySpec.parse("⌥⌘Space")!
+        let conflictStatus = TriggerShortcutStatus.fromHotKeyRegistration(
+            spec: regSpec,
+            result: .conflict(OSStatus(eventHotKeyExistsErr))
+        )
+        check("快捷键注册结果映射 active / conflict / error 且带中文提示",
+              TriggerShortcutStatus.fromHotKeyRegistration(spec: regSpec, result: .registered).state == .active
+                && conflictStatus.state == .conflict
+                && conflictStatus.message.contains("占用")
+                && TriggerShortcutStatus.fromHotKeyRegistration(spec: regSpec, result: .failed(-50)).state == .error
+                && TriggerShortcutStatus.forDoubleModifier(.option, accessibilityTrusted: false).state == .error)
+        check("录制映射：⌥⌘Space 与 F6 生成规范 HotKeySpec，裸字母被拒绝",
+              ShortcutRecorderMapping.hotKeySpec(keyCode: UInt16(kVK_Space), modifierFlags: [.option, .command])
+                == HotKeySpec.parse("⌥⌘Space")
+                && ShortcutRecorderMapping.hotKeySpec(keyCode: UInt16(kVK_F6), modifierFlags: []) == HotKeySpec.parse("F6")
+                && ShortcutRecorderMapping.hotKeySpec(keyCode: UInt16(kVK_ANSI_A), modifierFlags: []) == nil)
         print("")
 
         // 2. 发送 argv 拼装
@@ -622,7 +679,13 @@ enum SelfCheck {
                 && (parsedSettings?["autoAppShot"] as? Bool) == true
                 && (parsedSettings?["launchAtLogin"] as? Bool) == false
                 && parsedSettings?.keys.contains("targetBot") == true
+                && (parsedSettings?["triggerShortcut"] as? String) == "double-option"
+                && (parsedSettings?["triggerShortcutDisplay"] as? String) == "双击 ⌥"
+                && (parsedSettings?["triggerShortcutStatus"] as? String) == "inactive"
+                && (parsedSettings?["triggerShortcutMessage"] as? String) != nil
             check("3.0.0 Settings.showInDock 默认 false 且 --status-json 从匹配 PID 的状态文件读真实权限", defaultDockIsFalse && statusOK, statusLine)
+            check("3.5.0 Settings.triggerShortcut 默认 double-option 且 --status-json 输出快捷键字段",
+                  defaultDockIsFalse && (parsedSettings?["triggerShortcut"] as? String) == "double-option", statusLine)
 
             let missingFileStatus = HelperCLI.execute(
                 command: .statusJSON,
@@ -668,6 +731,20 @@ enum SelfCheck {
                 command: .openPrivacy(kindRaw: "accessibility"),
                 dependencies: mockDeps
             )
+            let shortcutSet = HelperCLI.execute(
+                command: .setPref(keyRaw: "triggerShortcut", valueRaw: "option+command+space"),
+                options: HelperCLIOptions(
+                    defaultsSuite: scSuite,
+                    launchAgentDir: tmpDir.appendingPathComponent("LaunchAgents").path,
+                    notifyNameOverride: "com.onorca.entry.selfcheck.prefs"
+                ),
+                dependencies: mockDeps
+            )
+            let shortcutBad = HelperCLI.execute(
+                command: .setPref(keyRaw: "triggerShortcut", valueRaw: "hyper+O"),
+                options: HelperCLIOptions(defaultsSuite: scSuite, launchAgentDir: tmpDir.appendingPathComponent("LaunchAgents").path),
+                dependencies: mockDeps
+            )
             check(
                 "3.0.0 HelperCLI --set-pref（携带 key=value 通知负载）/ --trigger / --open-privacy 校验与错误码正确",
                 badKey.exitCode != 0
@@ -676,12 +753,18 @@ enum SelfCheck {
                     && scDefaults.bool(forKey: "showInDock") == true
                     && trigOK.exitCode == 0
                     && privOK.exitCode == 0
-                    && postedNotifications.count == 2
+                    && postedNotifications.count == 3
                     && postedNotifications[0].name == "com.onorca.entry.selfcheck.prefs"
                     && postedNotifications[0].object == "showInDock=true"
                     && postedNotifications[1].name == "com.onorca.entry.selfcheck.shot"
+                    && postedNotifications[2].name == "com.onorca.entry.selfcheck.prefs"
+                    && postedNotifications[2].object == "triggerShortcut=⌥⌘Space"
                     && openedPrivacy == [true]
             )
+            check("3.5.0 HelperCLI --set-pref triggerShortcut 规范化保存并拒绝非法值",
+                  shortcutSet.exitCode == 0
+                    && scDefaults.string(forKey: "triggerShortcut") == "⌥⌘Space"
+                    && shortcutBad.exitCode != 0)
         } else {
             check("3.0.0 HelperCLI 隔离自检", false, "无法创建临时 UserDefaults suite")
         }

@@ -4226,6 +4226,425 @@ do {
           "footer=\(layoutController.testFooterInfoMaxWidth) status=\(layoutController.testStatusPreferredMaxLayoutWidth)")
 }
 
+
+// =========================================================================
+// [9] 3.5.0 唤起快捷键：修饰键泛化 / 解析格式化 / 设置回退 / 状态映射 / 即时切换 / 面板与 CLI
+// =========================================================================
+print("")
+print("[9] 3.5.0 唤起快捷键配置（双击修饰键泛化 / 组合键 / 冲突回退 / 状态上报）")
+
+// 9.1 双击修饰键泛化：⌥ / ⌘ / ⌃ / ⇧ 左右键都识别，非目标修饰键不误触
+do {
+    for modifier in DoubleTapModifier.allCases {
+        var det = DoubleTapModifierDetector(modifier: modifier)
+        let left = modifier.leftKeyCode
+        let right = modifier.rightKeyCode
+        let down = modifier.flag
+        let leftOK = !det.handleFlagsChanged(keyCode: left, modifierFlags: down, timestamp: 1.00)
+            && !det.handleFlagsChanged(keyCode: left, modifierFlags: [], timestamp: 1.10)
+            && !det.handleFlagsChanged(keyCode: left, modifierFlags: down, timestamp: 1.20)
+            && det.handleFlagsChanged(keyCode: left, modifierFlags: [], timestamp: 1.28)
+        let rightOK = !det.handleFlagsChanged(keyCode: right, modifierFlags: down, timestamp: 2.00)
+            && !det.handleFlagsChanged(keyCode: right, modifierFlags: [], timestamp: 2.08)
+            && !det.handleFlagsChanged(keyCode: right, modifierFlags: down, timestamp: 2.16)
+            && det.handleFlagsChanged(keyCode: right, modifierFlags: [], timestamp: 2.24)
+        check("\(modifier.displayText) 左键/右键双击均触发（含冷却后右键）", leftOK && rightOK)
+    }
+
+    // 默认初始化仍为双击 ⌥
+    var defaultDet = DoubleTapOptionDetector()
+    let defaultOK = !defaultDet.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 1.00)
+        && !defaultDet.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 1.08)
+        && !defaultDet.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 1.16)
+        && defaultDet.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 1.24)
+    check("DoubleTapOptionDetector 默认仍是双击 ⌥（兼容旧入口）", defaultOK)
+
+    // ⌘ 双击过程中按下 ⌥：重置不误触发
+    var commandDet = DoubleTapModifierDetector(modifier: .command)
+    let leftCmd: UInt16 = 55
+    let leftOpt: UInt16 = 58
+    let cmdResetOK = !commandDet.handleFlagsChanged(keyCode: leftCmd, modifierFlags: [.command], timestamp: 3.00)
+        && !commandDet.handleFlagsChanged(keyCode: leftOpt, modifierFlags: [.command, .option], timestamp: 3.05)
+        && !commandDet.handleFlagsChanged(keyCode: leftOpt, modifierFlags: [.command], timestamp: 3.10)
+        && !commandDet.handleFlagsChanged(keyCode: leftCmd, modifierFlags: [], timestamp: 3.15)
+        && !commandDet.handleFlagsChanged(keyCode: leftCmd, modifierFlags: [.command], timestamp: 3.25)
+        && !commandDet.handleFlagsChanged(keyCode: leftCmd, modifierFlags: [], timestamp: 3.32)
+    check("双击 ⌘ 过程中夹杂 ⌥（⌥⌘ 组合键）：重置状态机绝不误触发", cmdResetOK)
+
+    // ⌃ 双击过程中普通 keyDown / 鼠标按下重置
+    var controlDet = DoubleTapModifierDetector(modifier: .control)
+    let leftCtrl: UInt16 = 59
+    _ = controlDet.handleFlagsChanged(keyCode: leftCtrl, modifierFlags: [.control], timestamp: 4.00)
+    controlDet.handleKeyDown()
+    _ = controlDet.handleFlagsChanged(keyCode: leftCtrl, modifierFlags: [], timestamp: 4.08)
+    _ = controlDet.handleFlagsChanged(keyCode: leftCtrl, modifierFlags: [.control], timestamp: 4.16)
+    let ctrlKeyOK = !controlDet.handleFlagsChanged(keyCode: leftCtrl, modifierFlags: [], timestamp: 4.24)
+    var shiftDet = DoubleTapModifierDetector(modifier: .shift)
+    let leftShift: UInt16 = 56
+    _ = shiftDet.handleFlagsChanged(keyCode: leftShift, modifierFlags: [.shift], timestamp: 5.00)
+    shiftDet.handleMouseDown()
+    _ = shiftDet.handleFlagsChanged(keyCode: leftShift, modifierFlags: [], timestamp: 5.08)
+    _ = shiftDet.handleFlagsChanged(keyCode: leftShift, modifierFlags: [.shift], timestamp: 5.16)
+    let shiftMouseOK = !shiftDet.handleFlagsChanged(keyCode: leftShift, modifierFlags: [], timestamp: 5.24)
+    check("双击 ⌃ / ⇧ 夹杂 keyDown 或鼠标按下均重置不误触", ctrlKeyOK && shiftMouseOK)
+}
+
+// 9.2 TriggerShortcut 解析 / 规范写法 / 非法值回退 / Settings 兼容旧偏好
+do {
+    check("TriggerShortcut.parse 支持四类双击修饰键", TriggerShortcut.parse("double-option") == .doubleModifier(.option)
+        && TriggerShortcut.parse("double-command") == .doubleModifier(.command)
+        && TriggerShortcut.parse("double-control") == .doubleModifier(.control)
+        && TriggerShortcut.parse("double-shift") == .doubleModifier(.shift))
+    let spaceA = TriggerShortcut.parse("⌥⌘Space")
+    let spaceB = TriggerShortcut.parse("option+command+space")
+    check("组合键长写法与规范写法同值且规范写法无多余空格",
+          spaceA != nil && spaceA == spaceB && spaceA?.storageValue == "⌥⌘Space" && spaceA?.displayText == "⌥⌘Space",
+          spaceA?.storageValue ?? "nil")
+    check("F6 组合键规范写法为 F6", TriggerShortcut.parse("F6")?.storageValue == "F6")
+    check("HotKeySpec.parse(\"⌥⌘Space\").display == \"⌥⌘Space\"", HotKeySpec.parse("⌥⌘Space")?.display == "⌥⌘Space")
+    check("拒绝裸字母、裸空格、未知修饰键与仅修饰键",
+          TriggerShortcut.parse("A") == nil
+            && TriggerShortcut.parse("Space") == nil
+            && TriggerShortcut.parse("hyper+O") == nil
+            && TriggerShortcut.parse("⌘") == nil)
+    check("非法值 resolve 回退默认双击 ⌥", TriggerShortcut.resolve("hyper+O") == .defaultShortcut
+        && TriggerShortcut.resolve(nil) == .defaultShortcut)
+    check("双击修饰键需要辅助功能权限，组合键不需要",
+          TriggerShortcut.doubleModifier(.option).requiresAccessibility == true
+            && TriggerShortcut.hotKey(HotKeySpec.parse("⌥⌘Space")!).requiresAccessibility == false)
+
+    testDefaults.removeObject(forKey: "triggerShortcut")
+    check("Settings.triggerShortcut 缺省（旧偏好无该键）为 double-option", Settings.triggerShortcut == "double-option"
+        && Settings.triggerShortcutResolved == .defaultShortcut)
+    Settings.triggerShortcut = "double-control"
+    check("Settings.triggerShortcut 持久化双击修饰键", Settings.triggerShortcut == "double-control")
+    testDefaults.set("hyper+O", forKey: "triggerShortcut")
+    check("Settings.triggerShortcut 遇到非法存储值回退 double-option",
+          Settings.triggerShortcut == "double-option" && Settings.triggerShortcutDisplay == "双击 ⌥")
+    Settings.triggerShortcut = "option+command+space"
+    check("Settings.triggerShortcut 存储组合键规范写法", Settings.triggerShortcut == "⌥⌘Space"
+        && Settings.triggerShortcutDisplay == "⌥⌘Space")
+    testDefaults.removeObject(forKey: "triggerShortcut")
+}
+
+// 9.3 冲突/失败状态映射、录制映射、监听器即时切换与回退
+do {
+    let spec = HotKeySpec.parse("⌥⌘Space")!
+    let registered = TriggerShortcutStatus.fromHotKeyRegistration(spec: spec, result: .registered)
+    let conflict = TriggerShortcutStatus.fromHotKeyRegistration(spec: spec, result: .conflict(OSStatus(eventHotKeyExistsErr)))
+    let handlerFail = TriggerShortcutStatus.fromHotKeyRegistration(spec: spec, result: .handlerInstallFailed(-50))
+    let failed = TriggerShortcutStatus.fromHotKeyRegistration(spec: spec, result: .failed(-1))
+    check("热键注册成功映射 active 中文提示", registered.state == .active && registered.message.contains("已生效"))
+    check("热键冲突映射 conflict 中文提示（含被占用与 status）",
+          conflict.state == .conflict && conflict.message.contains("占用") && conflict.message.contains("-9878"))
+    check("热键处理器失败/注册失败映射 error 中文提示",
+          handlerFail.state == .error && handlerFail.message.contains("处理器")
+            && failed.state == .error && failed.message.contains("注册失败"))
+    let doubleUntrusted = TriggerShortcutStatus.forDoubleModifier(.option, accessibilityTrusted: false)
+    check("双击修饰键未授辅助功能映射 error 中文提示",
+          doubleUntrusted.state == .error && doubleUntrusted.message.contains("辅助功能"))
+
+    let recordedSpace = ShortcutRecorderMapping.hotKeySpec(keyCode: UInt16(kVK_Space), modifierFlags: [.option, .command])
+    let recordedF6 = ShortcutRecorderMapping.hotKeySpec(keyCode: UInt16(kVK_F6), modifierFlags: [])
+    check("录制映射：⌥⌘Space / F6 生成规范 HotKeySpec",
+          recordedSpace == HotKeySpec.parse("⌥⌘Space") && recordedF6 == HotKeySpec.parse("F6"))
+    check("录制映射拒绝无修饰键普通字母与修饰键本身",
+          ShortcutRecorderMapping.hotKeySpec(keyCode: UInt16(kVK_ANSI_A), modifierFlags: []) == nil
+            && ShortcutRecorderMapping.hotKeySpec(keyCode: 58, modifierFlags: [.option]) == nil)
+
+    var resultForSpec: (HotKeySpec) -> HotKeyRegistrationResult = { _ in .registered }
+    var registeredSpecs: [HotKeySpec] = []
+    var trusted = true
+    let monitor = ShortcutTriggerMonitor(
+        isBlocked: { false },
+        onTrigger: {},
+        isAccessibilityTrusted: { trusted },
+        registerHotKey: { _, spec, _ in
+            registeredSpecs.append(spec)
+            return resultForSpec(spec)
+        },
+        unregisterHotKey: { _ in },
+        canInstallEventMonitors: { false },
+        permissionPollingEnabled: false
+    )
+    let startOutcome = monitor.start(shortcut: .doubleModifier(.option))
+    check("监听器启动默认双击 ⌥ 为 active", startOutcome.succeeded && startOutcome.status.state == .active)
+
+    let combo = TriggerShortcut.hotKey(spec)
+    let switchOK = monitor.switchShortcut(to: combo)
+    check("监听器即时切换到组合键成功并注册 HotKeySpec",
+          switchOK.succeeded && switchOK.active == combo && registeredSpecs.last == spec)
+
+    let blockedSpec = HotKeySpec.parse("⌥⌘O")!
+    resultForSpec = { candidate in
+        candidate.display == "⌥⌘O" ? .conflict(OSStatus(eventHotKeyExistsErr)) : .registered
+    }
+    let conflictOutcome = monitor.switchShortcut(to: .hotKey(blockedSpec))
+    check("组合键冲突时回退并保留上一个可用快捷键（active 仍为 ⌥⌘Space）",
+          conflictOutcome.reverted && !conflictOutcome.succeeded
+            && conflictOutcome.active == combo
+            && conflictOutcome.status.state == .conflict
+            && conflictOutcome.status.message.contains("占用")
+            && conflictOutcome.status.message.contains("保留上一个可用快捷键"))
+
+    let failSpec = HotKeySpec.parse("F6")!
+    resultForSpec = { candidate in candidate.display == "F6" ? .failed(-50) : .registered }
+    let failOutcome = monitor.switchShortcut(to: .hotKey(failSpec))
+    check("组合键注册失败时回退并给出 error 原因",
+          failOutcome.reverted && failOutcome.active == combo
+            && failOutcome.status.state == .error && failOutcome.status.message.contains("-50"))
+
+    trusted = false
+    resultForSpec = { _ in .registered }
+    let axOutcome = monitor.switchShortcut(to: .doubleModifier(.command))
+    check("切到双击修饰键但未授辅助功能时回退到上一个可用组合键并提示授权",
+          axOutcome.reverted && axOutcome.active == combo
+            && axOutcome.status.state == .error && axOutcome.status.message.contains("辅助功能"))
+    monitor.stop()
+
+    // 启动时持久化的组合键冲突：自动回退默认双击 ⌥，并把冲突原因写进状态
+    let startTrusted = true
+    let fallbackMonitor = ShortcutTriggerMonitor(
+        isBlocked: { false },
+        onTrigger: {},
+        isAccessibilityTrusted: { startTrusted },
+        registerHotKey: { _, candidate, _ in
+            candidate.display == "⌥⌘Space" ? .conflict(OSStatus(eventHotKeyExistsErr)) : .registered
+        },
+        unregisterHotKey: { _ in },
+        canInstallEventMonitors: { false },
+        permissionPollingEnabled: false
+    )
+    let fallbackOutcome = fallbackMonitor.start(shortcut: combo)
+    check("启动时组合键冲突自动回退默认双击 ⌥，状态保留冲突提示",
+          fallbackOutcome.reverted && fallbackOutcome.active == .defaultShortcut
+            && fallbackOutcome.status.state == .conflict
+            && fallbackOutcome.status.message.contains("回退到默认快捷键"))
+    _ = startTrusted
+    fallbackMonitor.stop()
+}
+
+// 9.4 触发策略热键路径：组合键不需要辅助功能权限；文案跟随当前快捷键
+do {
+    testDefaults.set("⌥⌘Space", forKey: "triggerShortcut")
+    let hotNotice = TextTriggerPolicy.decideBeforeReading(
+        source: .hotKey,
+        accessibilityTrusted: false,
+        screenCaptureGranted: false,
+        autoAppShot: true
+    )
+    if case .openPanel(_, _, let notice) = hotNotice {
+        check("组合键无辅助功能/录屏权限仍可开手输面板，提示跟随当前快捷键且不写死双击 ⌥",
+              notice?.contains("⌥⌘Space") == true && notice?.contains("双击 ⌥") == false)
+    } else {
+        check("组合键无辅助功能/录屏权限仍可开手输面板", false, "\(String(describing: hotNotice))")
+    }
+    let hotTrustedAhead = TextTriggerPolicy.decideBeforeReading(
+        source: .hotKey,
+        accessibilityTrusted: false,
+        screenCaptureGranted: true,
+        autoAppShot: true
+    )
+    check("组合键 + 有录屏权限：继续后台截窗口（不因无辅助功能拦截）", hotTrustedAhead == nil)
+
+    let hotShot = TextTriggerPolicy.decideAfterCapture(
+        source: .hotKey,
+        text: nil,
+        appShot: nil,
+        autoAppShot: true,
+        screenCaptureGranted: false,
+        accessibilityTrusted: true
+    )
+    if case .openPanel(_, _, let notice) = hotShot {
+        check("组合键抓到空上下文仍允许手输面板（不静默失效）", notice?.contains("手输") == true)
+    } else {
+        check("组合键抓到空上下文仍允许手输面板", false, "\(String(describing: hotShot))")
+    }
+    testDefaults.removeObject(forKey: "triggerShortcut")
+}
+
+// 9.5 Dashboard 文案跟随当前快捷键（默认仍为双击 ⌥）
+do {
+    let dashDir = v22TmpDir.appendingPathComponent("dash-shortcut")
+    try? fm.createDirectory(at: dashDir, withIntermediateDirectories: true)
+    let shortcutDash = DashboardWindowController(
+        historyStore: HistoryStore(directory: dashDir.appendingPathComponent("outbox")),
+        launchAgentManager: LaunchAgentManager(agentsDirectory: dashDir.appendingPathComponent("LaunchAgents")),
+        configURL: dashDir.appendingPathComponent("config.json"),
+        botsProvider: { [] },
+        accessibilityProvider: { true },
+        screenCaptureProvider: { true },
+        sweepHandler: { completion in
+            completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
+        },
+        historyLoadQueue: nil
+    )
+    shortcutDash.prepareOffscreenForTesting()
+
+    testDefaults.set("double-command", forKey: "triggerShortcut")
+    shortcutDash.refreshAll()
+    check("Dashboard 双击 ⌘ 配置：状态条与提示跟随显示双击 ⌘",
+          shortcutDash.testStatusBannerText.contains("双击 ⌘")
+            && shortcutDash.testShortcutHintText.contains("双击 ⌘")
+            && shortcutDash.testAutoAppShotNoteText.contains("双击 ⌘"),
+          shortcutDash.testStatusBannerText)
+
+    testDefaults.set("⌥⌘Space", forKey: "triggerShortcut")
+    shortcutDash.refreshAll()
+    check("Dashboard 组合键配置：状态条与提示跟随显示 ⌥⌘Space，并说明不需要辅助功能",
+          shortcutDash.testStatusBannerText.contains("⌥⌘Space")
+            && shortcutDash.testStatusBannerText.contains("全局热键")
+            && shortcutDash.testShortcutHintText.contains("⌥⌘Space")
+            && shortcutDash.testPermissionNoteText.contains("不需要辅助功能"),
+          shortcutDash.testStatusBannerText)
+    testDefaults.removeObject(forKey: "triggerShortcut")
+    shortcutDash.refreshAll()
+}
+
+// 9.6 HelperCLI --status-json 快捷键与注册状态、--set-pref triggerShortcut 校验/通知、热更新观察者
+do {
+    let scShortcutSuite = "com.onorca.a2orca.test.shortcut.\(ProcessInfo.processInfo.processIdentifier).\(UUID().uuidString)"
+    let scDefaults = UserDefaults(suiteName: scShortcutSuite)!
+    scDefaults.removePersistentDomain(forName: scShortcutSuite)
+    let tmpDir = fm.temporaryDirectory.appendingPathComponent("a2orca-sc-shortcut-\(UUID().uuidString)")
+    try? fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+    defer {
+        scDefaults.removePersistentDomain(forName: scShortcutSuite)
+        try? fm.removeItem(at: tmpDir)
+    }
+    let statusFile = tmpDir.appendingPathComponent("helper-status.json")
+    var posted: [(name: String, object: String?)] = []
+    let fixed = Date(timeIntervalSince1970: 1_800_000_000)
+    let deps = HelperCLIDependencies(
+        versionProvider: { "3.5.0" },
+        bundleIdentifierProvider: { "com.onorca.entry" },
+        runningPidsProvider: { _ in [4242] },
+        nowProvider: { fixed },
+        postDistributedNotification: { name, obj in posted.append((name, obj)) },
+        openPrivacyPane: { _ in }
+    )
+    let opts = HelperCLIOptions(
+        defaultsSuite: scShortcutSuite,
+        configPath: tmpDir.appendingPathComponent("config.json").path,
+        launchAgentDir: tmpDir.appendingPathComponent("LaunchAgents").path,
+        statusFilePath: statusFile.path
+    )
+
+    func statusSettings() -> [String: Any]? {
+        let res = HelperCLI.execute(command: .statusJSON, options: opts, dependencies: deps)
+        let line = res.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        let obj = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any]
+        return obj?["settings"] as? [String: Any]
+    }
+
+    try? HelperStatusStore.writeLiveSnapshot(
+        pid: 4242,
+        version: "3.5.0",
+        bundleIdentifier: "com.onorca.entry",
+        accessibilityTrusted: true,
+        screenCaptureGranted: true,
+        triggerShortcut: "⌥⌘Space",
+        triggerShortcutStatus: "active",
+        triggerShortcutMessage: "⌥⌘Space 已生效（Carbon 全局热键，无需辅助功能权限）。",
+        now: fixed,
+        to: statusFile
+    )
+    let activeSet = statusSettings()
+    check("--status-json settings 输出当前快捷键及 active 状态与中文提示",
+          activeSet?["triggerShortcut"] as? String == "⌥⌘Space"
+            && activeSet?["triggerShortcutDisplay"] as? String == "⌥⌘Space"
+            && activeSet?["triggerShortcutStatus"] as? String == "active"
+            && (activeSet?["triggerShortcutMessage"] as? String)?.contains("已生效") == true)
+
+    try? HelperStatusStore.writeLiveSnapshot(
+        pid: 4242,
+        version: "3.5.0",
+        bundleIdentifier: "com.onorca.entry",
+        accessibilityTrusted: true,
+        screenCaptureGranted: true,
+        triggerShortcut: "double-option",
+        triggerShortcutStatus: "conflict",
+        triggerShortcutMessage: "⌥⌘O 已被其他程序占用；已回退并保留上一个可用快捷键：双击 ⌥。",
+        now: fixed,
+        to: statusFile
+    )
+    let conflictSet = statusSettings()
+    check("--status-json settings 输出 conflict 状态与回退提示",
+          conflictSet?["triggerShortcutStatus"] as? String == "conflict"
+            && (conflictSet?["triggerShortcutMessage"] as? String)?.contains("占用") == true)
+
+    try? HelperStatusStore.writeLiveSnapshot(
+        pid: 4242,
+        version: "3.5.0",
+        bundleIdentifier: "com.onorca.entry",
+        accessibilityTrusted: false,
+        screenCaptureGranted: true,
+        triggerShortcut: "double-option",
+        triggerShortcutStatus: "error",
+        triggerShortcutMessage: "双击 ⌥ 需要辅助功能权限。",
+        now: fixed,
+        to: statusFile
+    )
+    let errorSet = statusSettings()
+    check("--status-json settings 输出 error 状态与提示",
+          errorSet?["triggerShortcutStatus"] as? String == "error"
+            && (errorSet?["triggerShortcutMessage"] as? String)?.contains("辅助功能") == true)
+
+    let notifyOpts = HelperCLIOptions(
+        defaultsSuite: scShortcutSuite,
+        launchAgentDir: tmpDir.appendingPathComponent("LaunchAgents").path,
+        notifyNameOverride: "com.onorca.a2orca.test.shortcut.prefs"
+    )
+    let setShortcut = HelperCLI.execute(
+        command: .setPref(keyRaw: "triggerShortcut", valueRaw: "option+command+space"),
+        options: notifyOpts,
+        dependencies: deps
+    )
+    check("--set-pref triggerShortcut 持久化规范写法并广播 triggerShortcut=⌥⌘Space",
+          setShortcut.exitCode == 0
+            && scDefaults.string(forKey: "triggerShortcut") == "⌥⌘Space"
+            && posted.last?.object == "triggerShortcut=⌥⌘Space",
+          "\(setShortcut.exitCode) \(String(describing: posted.last))")
+    let badShortcut = HelperCLI.execute(
+        command: .setPref(keyRaw: "triggerShortcut", valueRaw: "hyper+O"),
+        options: opts,
+        dependencies: deps
+    )
+    let missingShortcut = HelperCLI.execute(
+        command: .setPref(keyRaw: "triggerShortcut", valueRaw: nil),
+        options: opts,
+        dependencies: deps
+    )
+    check("--set-pref triggerShortcut 拒绝非法值与缺参数",
+          badShortcut.exitCode != 0 && !badShortcut.stderr.isEmpty
+            && missingShortcut.exitCode != 0 && !missingShortcut.stderr.isEmpty)
+
+    // HelperPrefsSyncObserver 热更新 triggerShortcut 字符串
+    let hotName = "com.onorca.a2orca.test.shortcut.observer.\(ProcessInfo.processInfo.processIdentifier).\(UUID().uuidString)"
+    scDefaults.set("double-option", forKey: "triggerShortcut")
+    scDefaults.synchronize()
+    var observedChanges = 0
+    let observer = HelperPrefsSyncObserver(
+        notificationName: hotName,
+        defaultsProvider: { scDefaults },
+        onPrefsChanged: { _ in observedChanges += 1 }
+    )
+    DistributedNotificationCenter.default().postNotificationName(
+        Notification.Name(hotName),
+        object: "triggerShortcut=double-command",
+        userInfo: nil,
+        deliverImmediately: true
+    )
+    let deadline = Date().addingTimeInterval(1.0)
+    while observedChanges == 0 && Date() < deadline {
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+    }
+    observer.stop()
+    check("HelperPrefsSyncObserver 收到 triggerShortcut 字符串通知后热更新设置",
+          observedChanges == 1 && scDefaults.string(forKey: "triggerShortcut") == "double-command",
+          "changes=\(observedChanges) stored=\(String(describing: scDefaults.string(forKey: "triggerShortcut")))")
+}
+
 cleanupV22Tmp()
 
 print("")

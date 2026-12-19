@@ -7,9 +7,11 @@ import {
   EmptyState,
   Heading,
   IconButton,
+  Input,
   List,
   ListItem,
   plugin,
+  RadioGroup,
   read,
   Row,
   Select,
@@ -23,14 +25,21 @@ import {
   type Tone
 } from 'orca'
 import {
+  DEFAULT_TRIGGER_SHORTCUT,
+  DOUBLE_TAP_SHORTCUT_OPTIONS,
+  TRIGGER_SHORTCUT_PRESETS,
   formatLocalDateTime,
+  formatTriggerShortcutDisplay,
+  isDoubleTapShortcut,
+  normalizeTriggerShortcutInput,
   resolveDefaultBotName,
   type A2OrcaSnapshot,
   type HelperPrefKey,
   type HistoryEntryItem,
   type HistoryResult,
   type PrivacyKind,
-  type TriggerKind
+  type TriggerKind,
+  type TriggerShortcutStatus
 } from './protocol.ts'
 
 type FeedbackState = { tone: Tone; text: string } | null
@@ -41,6 +50,9 @@ const loadingAtom = atom<boolean>(true)
 const busyActionAtom = atom<string | null>(null)
 const feedbackAtom = atom<FeedbackState>(null)
 const historyFeedbackAtom = atom<FeedbackState>(null)
+const shortcutModeOverrideAtom = atom<'double' | 'combo' | null>(null)
+const shortcutDraftAtom = atom<string>('')
+const lastKnownShortcutAtom = atom<string>('')
 
 function formatStatusBadge(snapshot: A2OrcaSnapshot): { label: string; tone: Tone } {
   if (!snapshot.installed) return { label: '未安装', tone: 'warning' }
@@ -90,11 +102,21 @@ function clipSingleLine(text: string, maxChars = 60): string {
   return `${flat.slice(0, maxChars)}…`
 }
 
+function applySnapshot(next: A2OrcaSnapshot): void {
+  set(snapshotAtom, next)
+  const current = next.settings.triggerShortcut ?? DEFAULT_TRIGGER_SHORTCUT
+  if (read(lastKnownShortcutAtom) !== current) {
+    set(lastKnownShortcutAtom, current)
+    set(shortcutModeOverrideAtom, null)
+    set(shortcutDraftAtom, isDoubleTapShortcut(current) ? '' : current)
+  }
+}
+
 async function refreshSnapshot(signal?: AbortSignal): Promise<void> {
   try {
     const snap = await plugin.request('a2orca.getSnapshot', { refresh: true }, { signal })
     if (signal?.aborted) return
-    set(snapshotAtom, snap)
+    applySnapshot(snap)
   } catch (err) {
     if (signal?.aborted) return
     set(feedbackAtom, { tone: 'danger', text: `获取状态失败：${(err as Error).message}` })
@@ -132,7 +154,7 @@ async function runAction(
   set(feedbackAtom, null)
   try {
     const res = await fn()
-    if (res.snapshot) set(snapshotAtom, res.snapshot)
+    if (res.snapshot) applySnapshot(res.snapshot)
     set(feedbackAtom, { tone: res.ok ? 'success' : 'danger', text: res.message })
   } catch (err) {
     set(feedbackAtom, { tone: 'danger', text: (err as Error).message || '操作失败' })
@@ -168,6 +190,23 @@ async function onTargetBotChange(bot: string): Promise<void> {
 
 async function onPrefChange(key: HelperPrefKey, value: boolean): Promise<void> {
   await runAction(`pref:${key}`, () => plugin.request('a2orca.setPref', { key, value }))
+}
+
+async function onShortcutSave(raw: string): Promise<void> {
+  const canonical = normalizeTriggerShortcutInput(raw)
+  if (!canonical) {
+    set(feedbackAtom, {
+      tone: 'danger',
+      text: `非法唤起快捷键：${raw || '（空）'}；请输入 double-option 等双击修饰键，或 ⌥⌘Space、F6 这类组合键。`
+    })
+    return
+  }
+  await runAction('shortcut', () => plugin.request('a2orca.setTriggerShortcut', { shortcut: canonical }))
+  set(shortcutModeOverrideAtom, null)
+}
+
+async function onRecordShortcut(): Promise<void> {
+  await runAction('shortcut:record', () => plugin.request('a2orca.recordTriggerShortcut'))
 }
 
 async function onRetryHistory(id?: string): Promise<void> {
@@ -212,7 +251,7 @@ async function onOpenHistoryChat(entry: HistoryEntryItem): Promise<void> {
 export function setup(ctx: PanelContext): void {
   ctx.subscriptions.push(
     plugin.on('a2orca.snapshot', (nextSnapshot) => {
-      set(snapshotAtom, nextSnapshot)
+      applySnapshot(nextSnapshot)
     }),
     plugin.on('a2orca.historyChanged', (nextHistory) => {
       set(historyAtom, nextHistory)
@@ -257,7 +296,11 @@ export default function A2OrcaControlPanel() {
       showInDock: false,
       launchAtLogin: false,
       visionWindowText: false,
-      targetBot: null
+      targetBot: null,
+      triggerShortcut: DEFAULT_TRIGGER_SHORTCUT,
+      triggerShortcutDisplay: '双击 ⌥',
+      triggerShortcutStatus: 'inactive',
+      triggerShortcutMessage: '后台 Helper 未运行，唤起快捷键尚未注册。'
     },
     bots: [],
     targetBot: null,
@@ -274,6 +317,30 @@ export default function A2OrcaControlPanel() {
     snap.helperRunning &&
     snap.cliSupported &&
     (snap.accessibilityTrusted === null || snap.screenCaptureGranted === null)
+
+  const currentShortcut = snap.settings.triggerShortcut ?? DEFAULT_TRIGGER_SHORTCUT
+  const currentShortcutDisplay =
+    snap.settings.triggerShortcutDisplay ?? formatTriggerShortcutDisplay(currentShortcut)
+  const shortcutStatus: TriggerShortcutStatus = snap.settings.triggerShortcutStatus ?? 'inactive'
+  const shortcutMessage = snap.settings.triggerShortcutMessage ?? ''
+  const shortcutMode =
+    read(shortcutModeOverrideAtom) ?? (isDoubleTapShortcut(currentShortcut) ? 'double' : 'combo')
+  const shortcutStatusView: { label: string; tone: Tone } =
+    shortcutStatus === 'active'
+      ? { label: '已生效', tone: 'success' }
+      : shortcutStatus === 'conflict'
+        ? { label: '冲突', tone: 'warning' }
+        : shortcutStatus === 'error'
+          ? { label: '异常', tone: 'danger' }
+          : { label: '未生效', tone: 'neutral' }
+  const presetValue =
+    !isDoubleTapShortcut(currentShortcut) && TRIGGER_SHORTCUT_PRESETS.includes(currentShortcut)
+      ? currentShortcut
+      : '__custom__'
+  const doubleValue =
+    isDoubleTapShortcut(currentShortcut) && shortcutMode === 'double'
+      ? currentShortcut
+      : DEFAULT_TRIGGER_SHORTCUT
 
   const botOptions =
     snap.bots.length > 0
@@ -334,13 +401,13 @@ export default function A2OrcaControlPanel() {
 
       <Card
         title="状态与快捷控制"
-        description={`${versionLabel} · ${pidLabel} · 主操作：双击 ⌥ 派活`}
+        description={`${versionLabel} · ${pidLabel} · 唤起快捷键：${currentShortcutDisplay}`}
       >
         <Stack gap="sm">
           <Text size="xs" muted>
             {snap.settings.autoAppShot
-              ? '双击 ⌥ 默认附带前台窗口截图（AppShot）并并行附带选中文字重点强调。'
-              : '双击 ⌥ 当前为经典模式：有选字发文字，无选字自动进入框选截图。'}
+              ? `${currentShortcutDisplay} 默认附带前台窗口截图（AppShot）并并行附带选中文字重点强调。`
+              : `${currentShortcutDisplay} 当前为经典模式：有选字发文字，无选字自动进入框选截图。`}
           </Text>
           <Row gap="xs" wrap>
             {snap.helperRunning ? (
@@ -449,6 +516,94 @@ export default function A2OrcaControlPanel() {
       <Card title="常规设置" description="修改实时同步至后台 Helper，无需重启">
         <Stack gap="sm">
           <Stack gap="xs">
+            <Row justify="between" align="center" gap="xs">
+              <Text size="sm" weight="medium">唤起快捷键</Text>
+              <Row gap="xs" align="center">
+                <Text size="xs" muted>当前生效：{currentShortcutDisplay}</Text>
+                <Badge tone={shortcutStatusView.tone}>{shortcutStatusView.label}</Badge>
+              </Row>
+            </Row>
+            {shortcutStatus === 'conflict' || shortcutStatus === 'error' ? (
+              <Callout
+                tone={shortcutStatus === 'conflict' ? 'warning' : 'danger'}
+                title={shortcutStatus === 'conflict' ? '快捷键冲突' : '快捷键异常'}
+                icon={shortcutStatus === 'conflict' ? 'warning' : 'error'}
+              >
+                <Text size="xs">{shortcutMessage || `${currentShortcutDisplay} 未生效。`}</Text>
+              </Callout>
+            ) : shortcutMessage ? (
+              <Text size="xs" muted>{shortcutMessage}</Text>
+            ) : null}
+            <RadioGroup
+              label="唤起方式"
+              value={shortcutMode}
+              options={[
+                { value: 'double', label: '双击修饰键', description: '沿用辅助功能权限，左或右键都识别' },
+                { value: 'combo', label: '组合键', description: 'Carbon 全局热键，不需要辅助功能权限' }
+              ]}
+              orientation="horizontal"
+              disabled={!canControlHelper || busy}
+              onChange={(value) => set(shortcutModeOverrideAtom, value === 'combo' ? 'combo' : 'double')}
+            />
+            {shortcutMode === 'double' ? (
+              <Select
+                label="双击修饰键"
+                value={doubleValue}
+                options={DOUBLE_TAP_SHORTCUT_OPTIONS.map((option) => ({
+                  value: option.value,
+                  label: option.label
+                }))}
+                disabled={!canControlHelper || busy}
+                onChange={(value) => void onShortcutSave(value)}
+              />
+            ) : (
+              <Stack gap="xs">
+                <Select
+                  label="组合键预设"
+                  value={presetValue}
+                  options={[
+                    { value: '__custom__', label: '自定义 / 直接录制', disabled: true },
+                    ...TRIGGER_SHORTCUT_PRESETS.map((preset) => ({ value: preset, label: preset }))
+                  ]}
+                  disabled={!canControlHelper || busy}
+                  onChange={(value) => {
+                    if (value !== '__custom__') void onShortcutSave(value)
+                  }}
+                />
+                <Input
+                  label="组合键"
+                  value={read(shortcutDraftAtom)}
+                  placeholder="点「直接按下录制」，或手动输入如 ⌥⌘Space / F6"
+                  disabled={!canControlHelper || busy}
+                  onChange={(value) => set(shortcutDraftAtom, value)}
+                  onSubmit={(value) => void onShortcutSave(value)}
+                />
+                <Row gap="xs" wrap>
+                  <Button
+                    size="sm"
+                    tone="accent"
+                    icon="play"
+                    disabled={!canControlHelper || busy}
+                    onPress={() => void onRecordShortcut()}
+                  >
+                    直接按下录制
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!canControlHelper || busy}
+                    onPress={() => void onShortcutSave(read(shortcutDraftAtom))}
+                  >
+                    应用组合键
+                  </Button>
+                </Row>
+              </Stack>
+            )}
+            <Text size="xs" muted>
+              双击修饰键沿用辅助功能权限；组合键走 Carbon 全局热键，不需要辅助功能权限。冲突或失败时会显示原因并保留上一个可用快捷键。
+            </Text>
+          </Stack>
+          <Stack gap="xs">
             <Select
               label="默认目标 Bot"
               value={selectedBot}
@@ -531,7 +686,7 @@ export default function A2OrcaControlPanel() {
           {visibleEntries.length === 0 ? (
             <EmptyState
               title="暂无发送记录"
-              description="通过双击 ⌥ 或快捷派活发送任务后，历史台账会展示在这里。"
+              description={`通过${currentShortcutDisplay}或快捷派活发送任务后，历史台账会展示在这里。`}
               icon="file-text"
             />
           ) : (

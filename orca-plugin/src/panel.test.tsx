@@ -296,3 +296,76 @@ test('renders null permission states truthfully when helper is stopped or awaiti
   assert.deepEqual(view.warnings, [])
   assert.deepEqual(view.refusals, [])
 })
+
+test('renders configurable shortcut status, switches double modifier / combo presets / typed combo, and triggers recording', async () => {
+  let snap = makeSnapshot({
+    settings: {
+      ...makeSnapshot().settings,
+      triggerShortcut: '⌥⌘Space',
+      triggerShortcutDisplay: '⌥⌘Space',
+      triggerShortcutStatus: 'conflict',
+      triggerShortcutMessage: '⌥⌘Space 已被其他程序占用（status=-9878）；已回退并保留上一个可用快捷键：双击 ⌥。'
+    }
+  })
+  const shortcutWrites: string[] = []
+  let recordCalls = 0
+
+  const host = mockHost({
+    requests: {
+      'a2orca.getSnapshot': () => snap,
+      'a2orca.listHistory': () => ({
+        entries: [],
+        stats: { total: 0, sent: 0, failed: 0, pending: 0 },
+        inspectedFiles: 0,
+        outboxDir: '/tmp/outbox'
+      }),
+      'a2orca.setTriggerShortcut': ({ shortcut }) => {
+        shortcutWrites.push(shortcut)
+        const isDouble = shortcut.startsWith('double-')
+        snap = makeSnapshot({
+          settings: {
+            ...snap.settings,
+            triggerShortcut: shortcut,
+            triggerShortcutDisplay: isDouble ? '双击 ⌘' : shortcut,
+            triggerShortcutStatus: 'active',
+            triggerShortcutMessage: `${shortcut} 已生效。`
+          }
+        })
+        return { ok: true, message: `已切换为 ${shortcut}`, snapshot: snap }
+      },
+      'a2orca.recordTriggerShortcut': () => {
+        recordCalls += 1
+        return { ok: true, message: '已弹出快捷键录制浮窗：请在浮窗里直接按下组合键，保存后自动生效。' }
+      }
+    }
+  })
+
+  view = await mount(panel, { host })
+  assert.ok(view.find({ text: '唤起快捷键' }))
+  assert.ok(view.find({ text: /当前生效/ }))
+  assert.ok(view.find({ text: /⌥⌘Space/ }))
+  assert.ok(view.find({ text: /已被其他程序占用/ }))
+  assert.ok(view.find({ text: /保留上一个可用快捷键/ }))
+
+  // 组合键冲突状态下切到双击修饰键并选择 ⌘
+  await view.select({ label: '唤起方式' }, 'double')
+  await view.select({ label: '双击修饰键' }, 'double-command')
+  assert.deepEqual(shortcutWrites, ['double-command'])
+
+  // 再切到组合键预设 F6
+  await view.select({ label: '唤起方式' }, 'combo')
+  await view.select({ label: '组合键预设' }, 'F6')
+  assert.deepEqual(shortcutWrites, ['double-command', 'F6'])
+
+  // 手动输入并应用组合键
+  await view.type({ label: '组合键' }, 'option+command+space', { replace: true })
+  await view.press({ role: 'button', text: '应用组合键' })
+  assert.deepEqual(shortcutWrites, ['double-command', 'F6', '⌥⌘Space'])
+
+  // 直接按下录制按钮调用 helper 的录制浮窗
+  await view.press({ role: 'button', text: '直接按下录制' })
+  assert.equal(recordCalls, 1)
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.warnings, [])
+  assert.deepEqual(view.refusals, [])
+})

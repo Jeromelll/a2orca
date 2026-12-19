@@ -16,7 +16,11 @@ const baseSnapshot: A2OrcaSnapshot = {
     autoAppShot: true,
     showInDock: false,
     launchAtLogin: true,
-    targetBot: '主'
+    targetBot: '主',
+    triggerShortcut: 'double-option',
+    triggerShortcutDisplay: '双击 ⌥',
+    triggerShortcutStatus: 'active',
+    triggerShortcutMessage: '双击 ⌥ 已生效。'
   },
   bots: ['主', '开发', '投研｜周会'],
   targetBot: '主',
@@ -107,6 +111,21 @@ export default defineCheck({
       'a2orca.listHistory': emptyHistory
     }
   },
+  shortcutConflict: {
+    requests: {
+      'a2orca.getSnapshot': {
+        ...baseSnapshot,
+        settings: {
+          ...baseSnapshot.settings,
+          triggerShortcut: '⌥⌘Space',
+          triggerShortcutDisplay: '⌥⌘Space',
+          triggerShortcutStatus: 'conflict',
+          triggerShortcutMessage: '⌥⌘Space 已被其他程序占用（status=-9878）；已回退并保留上一个可用快捷键：双击 ⌥。'
+        }
+      },
+      'a2orca.listHistory': emptyHistory
+    }
+  },
   withFailedHistory: {
     requests: {
       'a2orca.getSnapshot': baseSnapshot,
@@ -144,7 +163,11 @@ export default defineCheck({
           autoAppShot: true,
           showInDock: false,
           launchAtLogin: false,
-          targetBot: null
+          targetBot: null,
+          triggerShortcut: 'double-option',
+          triggerShortcutDisplay: '双击 ⌥',
+          triggerShortcutStatus: 'inactive',
+          triggerShortcutMessage: '后台 Helper 未运行，唤起快捷键尚未注册。'
         },
         bots: [],
         targetBot: null

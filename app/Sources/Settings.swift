@@ -164,6 +164,36 @@ enum Settings {
         }
     }
 
+    /// 唤起快捷键：默认双击 ⌥（"double-option"）；双击修饰键存 "double-option" / "double-command" /
+    /// "double-control" / "double-shift"，组合键存 HotKeySpec 规范写法（如 "⌥⌘Space"、"F6"）。
+    /// 缺失该键的旧偏好与非法值一律回退默认双击 ⌥。
+    static var triggerShortcut: String {
+        get {
+            let raw = storage.string(forKey: "triggerShortcut")
+            return TriggerShortcut.parse(raw)?.storageValue ?? TriggerShortcut.defaultShortcut.storageValue
+        }
+        set {
+            let canonical = TriggerShortcut.parse(newValue)?.storageValue
+                ?? TriggerShortcut.defaultShortcut.storageValue
+            storage.set(canonical, forKey: "triggerShortcut")
+        }
+    }
+
+    /// 当前持久化的唤起快捷键（已解析、非法值已回退默认）。
+    static var triggerShortcutResolved: TriggerShortcut {
+        TriggerShortcut.parse(storage.string(forKey: "triggerShortcut")) ?? .defaultShortcut
+    }
+
+    /// 当前唤起快捷键的展示名（如「双击 ⌥」或「⌥⌘Space」）。
+    static var triggerShortcutDisplay: String {
+        triggerShortcutResolved.displayText
+    }
+
+    /// 纯判定：缺失或非法值回退默认 double-option。
+    static func resolveTriggerShortcut(_ raw: String?) -> TriggerShortcut {
+        TriggerShortcut.resolve(raw)
+    }
+
     /// 可选：用本机 Magpie 网关视觉模型补充窗口文字（默认关闭，推荐默认关）。
     /// 环境变量 `A2ORCA_VISION_WINDOW_TEXT=1/false` 优先于 UserDefaults，`A2ORCA_VISION_MODEL` 可指定模型。
     static var useVisionWindowText: Bool {

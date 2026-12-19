@@ -3,6 +3,9 @@ export type HelperPrefKey = 'defaultNewChat' | 'autoAppShot' | 'showInDock' | 'l
 export type PrivacyKind = 'accessibility' | 'screen'
 export type TriggerKind = 'compose' | 'shot'
 
+export type TriggerShortcutStatus = 'active' | 'conflict' | 'error' | 'inactive'
+export type DoubleTapShortcut = 'double-option' | 'double-command' | 'double-control' | 'double-shift'
+
 export type HelperSettings = {
   defaultNewChat: boolean
   autoAppShot: boolean
@@ -10,6 +13,136 @@ export type HelperSettings = {
   launchAtLogin: boolean
   visionWindowText?: boolean
   targetBot: string | null
+  /** 规范存储值：double-option 等，或 HotKeySpec 写法如 ⌥⌘Space、F6。 */
+  triggerShortcut?: string
+  triggerShortcutDisplay?: string
+  triggerShortcutStatus?: TriggerShortcutStatus
+  triggerShortcutMessage?: string
+}
+
+export const DEFAULT_TRIGGER_SHORTCUT: DoubleTapShortcut = 'double-option'
+
+export const DOUBLE_TAP_SHORTCUT_OPTIONS: readonly { value: DoubleTapShortcut; label: string; display: string }[] = [
+  { value: 'double-option', label: '双击 ⌥（Option，左或右）', display: '双击 ⌥' },
+  { value: 'double-command', label: '双击 ⌘（Command，左或右）', display: '双击 ⌘' },
+  { value: 'double-control', label: '双击 ⌃（Control，左或右）', display: '双击 ⌃' },
+  { value: 'double-shift', label: '双击 ⇧（Shift，左或右）', display: '双击 ⇧' }
+]
+
+export const TRIGGER_SHORTCUT_PRESETS: readonly string[] = [
+  '⌥⌘Space',
+  '⌥⌘O',
+  '⌃⌥O',
+  'F6',
+  'F7',
+  '⌥⇧⌘S'
+]
+
+const DOUBLE_TAP_DISPLAY: Record<string, string> = {
+  'double-option': '双击 ⌥',
+  'double-command': '双击 ⌘',
+  'double-control': '双击 ⌃',
+  'double-shift': '双击 ⇧'
+}
+
+const MODIFIER_ALIASES: Record<string, string> = {
+  cmd: '⌘',
+  command: '⌘',
+  '⌘': '⌘',
+  opt: '⌥',
+  option: '⌥',
+  alt: '⌥',
+  '⌥': '⌥',
+  shift: '⇧',
+  '⇧': '⇧',
+  ctrl: '⌃',
+  control: '⌃',
+  '⌃': '⌃'
+}
+
+const MODIFIER_ORDER = ['⌃', '⌥', '⇧', '⌘'] as const
+
+const KEY_NAMES: Record<string, string> = (() => {
+  const names: Record<string, string> = {}
+  for (let i = 0; i < 26; i += 1) {
+    const letter = String.fromCharCode(65 + i)
+    names[letter] = letter
+  }
+  for (let i = 0; i <= 9; i += 1) names[String(i)] = String(i)
+  for (let i = 1; i <= 12; i += 1) names[`F${i}`] = `F${i}`
+  names.SPACE = 'Space'
+  names.TAB = 'Tab'
+  names.RETURN = 'Return'
+  names.ESC = 'Esc'
+  return names
+})()
+
+export function isDoubleTapShortcut(value: unknown): value is DoubleTapShortcut {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(DOUBLE_TAP_DISPLAY, value)
+}
+
+export function formatTriggerShortcutDisplay(value: unknown): string {
+  if (typeof value !== 'string') return DOUBLE_TAP_DISPLAY[DEFAULT_TRIGGER_SHORTCUT]
+  const trimmed = value.trim()
+  if (!trimmed) return DOUBLE_TAP_DISPLAY[DEFAULT_TRIGGER_SHORTCUT]
+  return DOUBLE_TAP_DISPLAY[trimmed] ?? trimmed
+}
+
+/**
+ * 规范化用户输入的唤起快捷键，与 Swift TriggerShortcut / HotKeySpec 的规范写法对齐：
+ * 双击修饰键返回 double-option 等；组合键返回 ⌃⌥⇧⌘ 顺序 + 键名（如 ⌥⌘Space、⌥⌘F6、F6）。
+ * 非法输入（纯字母/空格无修饰键、未知键名）返回 null。
+ */
+export function normalizeTriggerShortcutInput(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const text = raw.trim()
+  if (!text) return null
+  const lower = text.toLowerCase()
+  if (Object.prototype.hasOwnProperty.call(DOUBLE_TAP_DISPLAY, lower)) return lower
+
+  const mods = new Set<string>()
+  let keyPart = ''
+  if (text.includes('+')) {
+    const tokens = text
+      .split('+')
+      .map((token) => token.trim())
+      .filter((token) => token.length > 0)
+    if (tokens.length === 0) return null
+    for (let i = 0; i < tokens.length; i += 1) {
+      const token = tokens[i]
+      const alias = MODIFIER_ALIASES[token.toLowerCase()]
+      if (alias) {
+        mods.add(alias)
+      } else if (i === tokens.length - 1) {
+        keyPart = token
+      } else {
+        return null
+      }
+    }
+    if (!keyPart) return null
+  } else {
+    for (const character of text) {
+      if (character === '⌃' || character === '⌥' || character === '⇧' || character === '⌘') {
+        mods.add(character)
+      } else {
+        keyPart += character
+      }
+    }
+  }
+
+  const keyName = KEY_NAMES[keyPart.trim().toUpperCase()]
+  if (!keyName) return null
+  const isFunctionKey = /^F([1-9]|1[0-2])$/.test(keyName)
+  if (mods.size === 0 && !isFunctionKey) return null
+  const prefix = MODIFIER_ORDER.filter((mod) => mods.has(mod)).join('')
+  return `${prefix}${keyName}`
+}
+
+export function resolveTriggerShortcutDisplay(settings: Partial<HelperSettings> | undefined | null): string {
+  if (typeof settings?.triggerShortcutDisplay === 'string' && settings.triggerShortcutDisplay.trim()) {
+    return settings.triggerShortcutDisplay.trim()
+  }
+  return formatTriggerShortcutDisplay(settings?.triggerShortcut)
 }
 
 export type A2OrcaSnapshot = {
@@ -141,6 +274,8 @@ declare module 'orca' {
     'a2orca.restartHelper': { output: ActionResult }
     'a2orca.setTargetBot': { input: { bot: string }; output: ActionResult }
     'a2orca.setPref': { input: { key: HelperPrefKey; value: boolean }; output: ActionResult }
+    'a2orca.setTriggerShortcut': { input: { shortcut: string }; output: ActionResult }
+    'a2orca.recordTriggerShortcut': { output: ActionResult }
     'a2orca.openPrivacy': { input: { kind: PrivacyKind }; output: ActionResult }
     'a2orca.triggerHelper': { input: { kind: TriggerKind }; output: ActionResult }
     'a2orca.listHistory': { input?: { limit?: number }; output: HistoryResult }

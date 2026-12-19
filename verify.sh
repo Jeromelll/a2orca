@@ -554,6 +554,8 @@ if [ -x "$APP_BIN" ]; then
     if (j.helperRunning !== false || !Array.isArray(j.helperPids)) process.exit(4);
     if (j.accessibilityTrusted !== null || j.screenCaptureGranted !== null) process.exit(5);
     if (j.settings.showInDock !== false || j.settings.defaultNewChat !== true || j.settings.autoAppShot !== true || j.settings.launchAtLogin !== false || j.settings.targetBot !== "主") process.exit(6);
+    if (j.settings.triggerShortcut !== "double-option" || j.settings.triggerShortcutDisplay !== "双击 ⌥") process.exit(7);
+    if (typeof j.settings.triggerShortcutStatus !== "string" || typeof j.settings.triggerShortcutMessage !== "string") process.exit(8);
   ' "$CLI_STATUS_OUT" "$APP_EXPECTED_VERSION"; then
     ok "A2Orca --status-json 输出单行合法 JSON（version=${APP_EXPECTED_VERSION}，未运行权限为 null，showInDock 默认 false）"
   else
@@ -681,6 +683,7 @@ if [ -f "$OFFSCREEN_HARNESS_SRC" ]; then
     "$ROOT/app/Sources/WindowEnrichment.swift" \
     "$ROOT/app/Sources/AppShotCapture.swift" \
     "$ROOT/app/Sources/HotKey.swift" \
+    "$ROOT/app/Sources/TriggerShortcut.swift" \
     "$ROOT/app/Sources/AppMainMenu.swift" \
     "$ROOT/app/Sources/ComposePanel.swift" \
     "$ROOT/app/Sources/DoubleTapOptionDetector.swift" \

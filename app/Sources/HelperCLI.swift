@@ -1,13 +1,14 @@
 import AppKit
 import Foundation
 
-/// Helper CLI 支持读写的布尔设置键。
+/// Helper CLI 支持读写的设置键（triggerShortcut 为字符串快捷键，其余为布尔开关）。
 enum HelperPrefKey: String, CaseIterable, Equatable {
     case defaultNewChat
     case autoAppShot
     case showInDock
     case launchAtLogin
     case visionWindowText
+    case triggerShortcut
 }
 
 /// `--open-privacy` 支持的系统隐私设置页。
@@ -16,10 +17,16 @@ enum HelperPrivacyKind: String, Equatable {
     case screen
 }
 
+enum HelperPrefNotificationValue: Equatable {
+    case bool(Bool)
+    case text(String)
+}
+
 /// `--trigger` 支持的远程触发动作。
 enum HelperTriggerKind: String, Equatable {
     case compose
     case shot
+    case recordShortcut
 }
 
 /// 运行中的 Helper 本体原子落盘的真实状态记录。
@@ -31,6 +38,10 @@ struct HelperStatusRecord: Codable, Equatable {
     let accessibilityTrusted: Bool
     let screenCaptureGranted: Bool
     let updatedAt: String
+    /// 3.5.0 起：当前生效唤起快捷键（规范存储值）及注册状态（active / conflict / error / inactive）。
+    let triggerShortcut: String?
+    let triggerShortcutStatus: String?
+    let triggerShortcutMessage: String?
 }
 
 /// 原子读写 `~/Library/Application Support/a2orca/helper-status.json`（支持 `A2ORCA_HELPER_STATUS_PATH` 注入隔离测试路径）。
@@ -122,6 +133,9 @@ enum HelperStatusStore {
         bundleIdentifier: String = Bundle.main.bundleIdentifier ?? AppInfo.bundleIdentifier,
         accessibilityTrusted: Bool = Permissions.accessibilityTrusted,
         screenCaptureGranted: Bool = Permissions.screenCaptureGranted,
+        triggerShortcut: String? = nil,
+        triggerShortcutStatus: String? = nil,
+        triggerShortcutMessage: String? = nil,
         now: Date = Date(),
         to url: URL = statusURL()
     ) throws {
@@ -131,7 +145,10 @@ enum HelperStatusStore {
             bundleIdentifier: bundleIdentifier,
             accessibilityTrusted: accessibilityTrusted,
             screenCaptureGranted: screenCaptureGranted,
-            updatedAt: formatISO8601(now)
+            updatedAt: formatISO8601(now),
+            triggerShortcut: triggerShortcut,
+            triggerShortcutStatus: triggerShortcutStatus,
+            triggerShortcutMessage: triggerShortcutMessage
         )
         try writeAtomic(record, to: url)
     }
@@ -173,6 +190,10 @@ struct HelperSettingsPayload: Encodable, Equatable {
     let launchAtLogin: Bool
     let visionWindowText: Bool
     let targetBot: String?
+    let triggerShortcut: String
+    let triggerShortcutDisplay: String
+    let triggerShortcutStatus: String
+    let triggerShortcutMessage: String
 
     enum CodingKeys: String, CodingKey {
         case defaultNewChat
@@ -181,6 +202,10 @@ struct HelperSettingsPayload: Encodable, Equatable {
         case launchAtLogin
         case visionWindowText
         case targetBot
+        case triggerShortcut
+        case triggerShortcutDisplay
+        case triggerShortcutStatus
+        case triggerShortcutMessage
     }
 
     func encode(to encoder: Encoder) throws {
@@ -191,6 +216,10 @@ struct HelperSettingsPayload: Encodable, Equatable {
         try container.encode(launchAtLogin, forKey: .launchAtLogin)
         try container.encode(visionWindowText, forKey: .visionWindowText)
         try container.encode(targetBot, forKey: .targetBot)
+        try container.encode(triggerShortcut, forKey: .triggerShortcut)
+        try container.encode(triggerShortcutDisplay, forKey: .triggerShortcutDisplay)
+        try container.encode(triggerShortcutStatus, forKey: .triggerShortcutStatus)
+        try container.encode(triggerShortcutMessage, forKey: .triggerShortcutMessage)
     }
 }
 
@@ -296,12 +325,19 @@ final class HelperPrefsSyncObserver {
         ) { [weak self] note in
             guard let self else { return }
             let defaults = self.defaultsProvider()
-            if let payload = HelperCLI.parsePrefNotificationObject(note.object as? String) {
-                switch payload.key {
-                case .defaultNewChat, .autoAppShot, .showInDock, .visionWindowText:
-                    defaults.set(payload.value, forKey: payload.key.rawValue)
-                case .launchAtLogin:
-                    break
+            if let payload = HelperCLI.parsePrefNotification(note.object as? String) {
+                switch payload.value {
+                case .bool(let value):
+                    switch payload.key {
+                    case .defaultNewChat, .autoAppShot, .showInDock, .visionWindowText:
+                        defaults.set(value, forKey: payload.key.rawValue)
+                    case .launchAtLogin, .triggerShortcut:
+                        break
+                    }
+                case .text(let value):
+                    if payload.key == .triggerShortcut {
+                        defaults.set(value, forKey: payload.key.rawValue)
+                    }
                 }
             }
             defaults.synchronize()
@@ -441,14 +477,55 @@ enum HelperCLI {
         "\(key.rawValue)=\(value ? "true" : "false")"
     }
 
+    static func formatTextPrefNotificationObject(key: HelperPrefKey, value: String) -> String {
+        "\(key.rawValue)=\(value)"
+    }
+
     static func parsePrefNotificationObject(_ raw: String?) -> (key: HelperPrefKey, value: Bool)? {
+        guard let parsed = parsePrefNotification(raw),
+              case .bool(let value) = parsed.value else { return nil }
+        return (parsed.key, value)
+    }
+
+    static func parsePrefNotification(
+        _ raw: String?
+    ) -> (key: HelperPrefKey, value: HelperPrefNotificationValue)? {
         guard let raw else { return nil }
-        let parts = raw.split(separator: "=", maxSplits: 1).map(String.init)
+        let parts = raw.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
         guard parts.count == 2,
-              let key = HelperPrefKey(rawValue: parts[0]),
-              let value = parseStrictBool(parts[1])
+              let key = HelperPrefKey(rawValue: parts[0])
         else { return nil }
-        return (key, value)
+        if key == .triggerShortcut {
+            let text = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let parsed = TriggerShortcut.parse(text) else { return nil }
+            return (key, .text(parsed.storageValue))
+        }
+        guard let value = parseStrictBool(parts[1]) else { return nil }
+        return (key, .bool(value))
+    }
+
+    private static func waitForShortcutApply(
+        statusURL: URL,
+        runningPids: [Int32],
+        before: HelperStatusRecord?,
+        timeout: TimeInterval = 2.5
+    ) -> HelperStatusRecord? {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            usleep(25_000)
+            guard let record = HelperStatusStore.read(from: statusURL),
+                  runningPids.contains(record.pid),
+                  record.triggerShortcutStatus != nil
+            else { continue }
+            let changed = record.updatedAt != before?.updatedAt
+                || record.triggerShortcut != before?.triggerShortcut
+                || record.triggerShortcutStatus != before?.triggerShortcutStatus
+                || record.triggerShortcutMessage != before?.triggerShortcutMessage
+            if changed || before == nil {
+                return record
+            }
+        }
+        return nil
     }
 
     /// 执行纯 CLI 子命令（不会初始化 NSApplication，不会自调 TCC API，也不会弹任何窗口）。
@@ -502,6 +579,26 @@ enum HelperCLI {
                 return record
             }()
 
+            let configuredShortcut = TriggerShortcut.resolve(Settings.triggerShortcut)
+            let shortcutPayload: (shortcut: TriggerShortcut, status: String, message: String) = {
+                guard running, let record = verifiedRecord, let rawShortcut = record.triggerShortcut,
+                      let shortcut = TriggerShortcut.parse(rawShortcut)
+                else {
+                    if !running {
+                        return (configuredShortcut, "inactive", "后台 Helper 未运行，唤起快捷键尚未注册。")
+                    }
+                    if verifiedRecord != nil {
+                        return (configuredShortcut, "inactive", "运行中的 Helper 尚未上报快捷键注册状态，请重启或刷新 Helper。")
+                    }
+                    return (configuredShortcut, "inactive", "等待 Helper 上报唤起快捷键注册状态。")
+                }
+                let stateRaw = record.triggerShortcutStatus ?? "inactive"
+                let state = TriggerShortcutRegistrationState(rawValue: stateRaw)
+                let message = record.triggerShortcutMessage
+                    ?? (state == .active ? "\(shortcut.displayText) 已生效。" : "唤起快捷键状态未知。")
+                return (shortcut, (state ?? .inactive).rawValue, message)
+            }()
+
             let payload = HelperStatusPayload(
                 version: dependencies.versionProvider(),
                 bundleIdentifier: bundleID,
@@ -515,7 +612,11 @@ enum HelperCLI {
                     showInDock: Settings.showInDock,
                     launchAtLogin: launchAgentManager.isEnabled,
                     visionWindowText: Settings.useVisionWindowText,
-                    targetBot: BotCatalog.configuredTargetBot(configURL: configURL, env: env)
+                    targetBot: BotCatalog.configuredTargetBot(configURL: configURL, env: env),
+                    triggerShortcut: shortcutPayload.shortcut.storageValue,
+                    triggerShortcutDisplay: shortcutPayload.shortcut.displayText,
+                    triggerShortcutStatus: shortcutPayload.status,
+                    triggerShortcutMessage: shortcutPayload.message
                 )
             )
             let encoder = JSONEncoder()
@@ -536,7 +637,81 @@ enum HelperCLI {
                     stderr: "非法设置项：\(keyRaw ?? "(空)")；仅支持：\(allowed)\n"
                 )
             }
-            guard let boolValue = parseStrictBool(valueRaw) else {
+
+            if key == .triggerShortcut {
+                guard let rawShortcut = valueRaw,
+                      let parsedShortcut = TriggerShortcut.parse(rawShortcut)
+                else {
+                    return HelperCLIResult(
+                        exitCode: 2,
+                        stdout: "",
+                        stderr: "非法唤起快捷键：\(valueRaw ?? "(空)")；支持 double-option / double-command / double-control / double-shift，或组合键如 ⌥⌘Space、F6\n"
+                    )
+                }
+                let canonical = parsedShortcut.storageValue
+                let statusURL = HelperStatusStore.statusURL(overridePath: options.statusFilePath, env: env)
+                let beforeRecord = HelperStatusStore.read(from: statusURL)
+                Settings.triggerShortcut = canonical
+                Settings.storage.synchronize()
+
+                let payloadObject = formatTextPrefNotificationObject(key: key, value: canonical)
+                var shouldWaitForHelper = false
+                if let customName = options.notifyNameOverride {
+                    dependencies.postDistributedNotification(customName, payloadObject)
+                } else if !options.isIsolated {
+                    dependencies.postDistributedNotification(A2OrcaNotification.prefsChanged, payloadObject)
+                    shouldWaitForHelper = true
+                }
+
+                if shouldWaitForHelper {
+                    let runningPids = dependencies.runningPidsProvider(bundleID)
+                    if !runningPids.isEmpty {
+                        guard let record = waitForShortcutApply(
+                            statusURL: statusURL,
+                            runningPids: runningPids,
+                            before: beforeRecord
+                        ) else {
+                            return HelperCLIResult(
+                                exitCode: 1,
+                                stdout: "",
+                                stderr: "唤起快捷键切换未确认生效：运行中的 A2Orca Helper 没有上报新的快捷键状态，请稍后重试。\n"
+                            )
+                        }
+                        let state = record.triggerShortcutStatus ?? "inactive"
+                        if state == "conflict" || state == "error" {
+                            Settings.storage.synchronize()
+                            let message = record.triggerShortcutMessage ?? "唤起快捷键切换失败。"
+                            return HelperCLIResult(exitCode: 1, stdout: "", stderr: "\(message)\n")
+                        }
+                        if state == "active" {
+                            if let storedRaw = record.triggerShortcut, let stored = TriggerShortcut.parse(storedRaw) {
+                                Settings.triggerShortcut = stored.storageValue
+                                Settings.storage.synchronize()
+                                return HelperCLIResult(
+                                    exitCode: 0,
+                                    stdout: "{\"ok\":true,\"key\":\"triggerShortcut\",\"value\":\"\(stored.storageValue)\"}\n",
+                                    stderr: ""
+                                )
+                            }
+                            return HelperCLIResult(
+                                exitCode: 0,
+                                stdout: "{\"ok\":true,\"key\":\"triggerShortcut\",\"value\":\"\(canonical)\"}\n",
+                                stderr: ""
+                            )
+                        }
+                        let message = record.triggerShortcutMessage ?? "唤起快捷键尚未生效。"
+                        return HelperCLIResult(exitCode: 1, stdout: "", stderr: "\(message)\n")
+                    }
+                }
+
+                return HelperCLIResult(
+                    exitCode: 0,
+                    stdout: "{\"ok\":true,\"key\":\"triggerShortcut\",\"value\":\"\(canonical)\"}\n",
+                    stderr: ""
+                )
+            }
+
+            guard let valueRaw, let boolValue = parseStrictBool(valueRaw) else {
                 return HelperCLIResult(
                     exitCode: 2,
                     stdout: "",
@@ -567,6 +742,8 @@ enum HelperCLI {
             case .visionWindowText:
                 Settings.useVisionWindowText = boolValue
                 Settings.storage.synchronize()
+            case .triggerShortcut:
+                break
             }
 
             // 测试隔离模式下默认不向生产通知名广播，避免惊动真机运行中的 /Applications/A2Orca.app；
@@ -600,7 +777,7 @@ enum HelperCLI {
                 return HelperCLIResult(
                     exitCode: 2,
                     stdout: "",
-                    stderr: "非法触发动作：\(kindRaw ?? "(空)")；仅支持 compose 或 shot\n"
+                    stderr: "非法触发动作：\(kindRaw ?? "(空)")；仅支持 compose、shot 或 recordShortcut\n"
                 )
             }
             let pids = dependencies.runningPidsProvider(bundleID)
@@ -611,9 +788,13 @@ enum HelperCLI {
                     stderr: "A2Orca 后台 Helper 未运行，请先启动 A2Orca 后再触发。\n"
                 )
             }
-            let notificationName = options.notifyNameOverride ?? (
-                kind == .compose ? A2OrcaNotification.triggerCompose : A2OrcaNotification.triggerShot
-            )
+            let defaultNotificationName: String
+            switch kind {
+            case .compose: defaultNotificationName = A2OrcaNotification.triggerCompose
+            case .shot: defaultNotificationName = A2OrcaNotification.triggerShot
+            case .recordShortcut: defaultNotificationName = A2OrcaNotification.recordShortcut
+            }
+            let notificationName = options.notifyNameOverride ?? defaultNotificationName
             dependencies.postDistributedNotification(notificationName, nil)
             return HelperCLIResult(exitCode: 0, stdout: "", stderr: "")
         }

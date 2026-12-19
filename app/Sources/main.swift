@@ -1,6 +1,6 @@
 import AppKit
 
-// A2Orca —— 「双击 ⌥ 一键通吃：有选字直接发文字，没选字直接框选截图」，配控制台主窗口与 Dock 常驻图标。
+// A2Orca —— 「唤起快捷键一键通吃（默认双击 ⌥，可在 Orca 面板改为双击其他修饰键或组合键）：有选字直接发文字，没选字直接框选截图」，配控制台主窗口与 Dock 常驻图标。
 // v1（Chrome 扩展 + bridge/ + Automator 服务）保持不动；这个 App 只是它的另一个入口。
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ComposePanelDelegate {
@@ -13,15 +13,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
     private var prefsSyncObserver: HelperPrefsSyncObserver?
     private var triggerComposeObserver: NSObjectProtocol?
     private var triggerShotObserver: NSObjectProtocol?
+    private var recordShortcutObserver: NSObjectProtocol?
     private var workspaceActivationObserver: NSObjectProtocol?
-    private var optionMonitor: OptionDoubleTapMonitor?
+    private var shortcutMonitor: ShortcutTriggerMonitor?
+    private var recorder: ShortcutRecorderController?
     private var statusSyncTimer: Timer?
     /// 持续追踪最近激活的非本 App 外部前台应用，供控制台内「试着派活 / 框选截图」关闭后还原焦点。
     private lazy var externalAppTracker: ExternalAppTracker<NSRunningApplication> = ExternalAppTracker(
         isSelf: { [weak self] app in self?.isSelfApplication(app) ?? false },
         isTerminated: { $0.isTerminated }
     )
-    /// 后台读选区与「双击 ⌥ 一键通吃」编排器（含 SelectionReadGate 超时看门狗，防 reading 状态卡死）。
+    /// 后台读选区与唤起快捷键一键通吃编排器（含 SelectionReadGate 超时看门狗，防 reading 状态卡死）。
     private lazy var triggerCoordinator: TextTriggerCoordinator = makeTriggerCoordinator()
     /// 正在后台跑 screencapture 期间阻止重入。
     private var capturingScreenshot = false
@@ -45,10 +47,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         AppMainMenu.install()
         Screenshot.sweepStale()
         setupStatusItem()
-        // v2.1.0+ 改用双击 ⌥ 一键通吃，默认不再注册 ⌥⌘O / ⌥⇧⌘S 复杂 Carbon 热键。
+        // v2.1.0+ 默认双击 ⌥ 一键通吃；3.5.0 起可在 Orca 面板选择双击其他修饰键或组合键。
         HotKeyCenter.shared.unregisterAll()
         startExternalAppTracking()
-        startOptionMonitor()
+        startShortcutMonitor()
         observeShowRequests()
         publishHelperStatus()
         startStatusSyncTimer()
@@ -67,8 +69,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
     func applicationWillTerminate(_ notification: Notification) {
         statusSyncTimer?.invalidate()
         statusSyncTimer = nil
-        optionMonitor?.stop()
-        optionMonitor = nil
+        shortcutMonitor?.stop()
+        shortcutMonitor = nil
+        recorder?.close()
+        recorder = nil
         HotKeyCenter.shared.unregisterAll()
         if let showObserver {
             DistributedNotificationCenter.default().removeObserver(showObserver)
@@ -81,6 +85,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         if let triggerShotObserver {
             DistributedNotificationCenter.default().removeObserver(triggerShotObserver)
         }
+        if let recordShortcutObserver {
+            DistributedNotificationCenter.default().removeObserver(recordShortcutObserver)
+        }
         if let workspaceActivationObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(workspaceActivationObserver)
         }
@@ -92,27 +99,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         }
     }
 
-    /// 关闭控制台窗口（点红叉或按 ⌘W）仅隐藏窗口，绝不退出进程，后台继续监听双击 ⌥。
+    /// 关闭控制台窗口（点红叉或按 ⌘W）仅隐藏窗口，绝不退出进程，后台继续监听唤起快捷键。
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
     }
 
     /// 点击 Dock 图标 / Spotlight / `open -a A2Orca` 走这里：拉起并前置控制台主窗口。
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        optionMonitor?.refreshPermissionAndReinstallIfNeeded()
+        refreshShortcutMonitor()
         showDashboard(reason: .requested)
         return true
     }
 
     /// 每次 App 激活时同步刷新辅助功能授权状态（覆盖运行中被撤销或新授予权限的场景）。
     func applicationDidBecomeActive(_ notification: Notification) {
-        optionMonitor?.refreshPermissionAndReinstallIfNeeded()
+        refreshShortcutMonitor()
         publishHelperStatus()
     }
 
     private func publishHelperStatus() {
         guard !AppProcessGuard.isProhibited else { return }
-        try? HelperStatusStore.writeLiveSnapshot()
+        let active = shortcutMonitor?.activeShortcut ?? Settings.triggerShortcutResolved
+        let status = shortcutMonitor?.status
+        try? HelperStatusStore.writeLiveSnapshot(
+            triggerShortcut: active.storageValue,
+            triggerShortcutStatus: status?.rawState ?? TriggerShortcutRegistrationState.inactive.rawValue,
+            triggerShortcutMessage: status?.message ?? "唤起快捷键尚未初始化。"
+        )
     }
 
     private func startStatusSyncTimer() {
@@ -120,7 +133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         statusSyncTimer?.invalidate()
         statusSyncTimer = Timer.scheduledTimer(withTimeInterval: 15.0, repeats: true) { [weak self] _ in
             guard let self else { return }
-            self.optionMonitor?.refreshPermissionAndReinstallIfNeeded()
+            self.refreshShortcutMonitor()
             self.publishHelperStatus()
         }
     }
@@ -142,21 +155,94 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         }
     }
 
-    private func startOptionMonitor() {
-        let monitor = OptionDoubleTapMonitor(
+    private var activeTriggerSource: TextTriggerSource {
+        if let shortcut = shortcutMonitor?.activeShortcut {
+            return shortcut.isDoubleModifier ? .doubleTapOption : .hotKey
+        }
+        return Settings.triggerShortcutResolved.isDoubleModifier ? .doubleTapOption : .hotKey
+    }
+
+    private var currentShortcutDisplay: String {
+        shortcutMonitor?.activeShortcut.displayText ?? Settings.triggerShortcutDisplay
+    }
+
+    private func startShortcutMonitor() {
+        let monitor = ShortcutTriggerMonitor(
             isBlocked: { [weak self] in
                 guard let self else { return true }
                 return self.isBlocked() || self.triggerCoordinator.isReading
             },
             onTrigger: { [weak self] in
-                self?.triggerUnified(source: .doubleTapOption)
+                guard let self else { return }
+                self.triggerUnified(source: self.activeTriggerSource)
             },
-            onPermissionRefreshed: { [weak self] in
-                self?.publishHelperStatus()
+            isAccessibilityTrusted: { Permissions.accessibilityTrusted },
+            onStatusChanged: { [weak self] _ in
+                guard let self else { return }
+                self.updateStatusItemToolTip()
+                self.dashboard?.refreshStatusAndPermissions()
+                self.dashboard?.refreshSettingsControls()
+                self.publishHelperStatus()
             }
         )
-        monitor.start()
-        optionMonitor = monitor
+        shortcutMonitor = monitor
+        let outcome = monitor.start(shortcut: Settings.triggerShortcutResolved)
+        if outcome.reverted {
+            Settings.triggerShortcut = outcome.active.storageValue
+        }
+        updateStatusItemToolTip()
+        publishHelperStatus()
+    }
+
+    private func refreshShortcutMonitor() {
+        shortcutMonitor?.refreshPermissionAndReinstallIfNeeded()
+        updateStatusItemToolTip()
+    }
+
+    /// 把持久化里的唤起快捷键同步到运行中的监听器；切换失败时回退并保留上一个可用快捷键。
+    private func syncTriggerShortcutFromSettings() {
+        guard let monitor = shortcutMonitor else { return }
+        let desired = Settings.triggerShortcutResolved
+        guard desired != monitor.activeShortcut || !monitor.status.isActive else { return }
+        let outcome = monitor.switchShortcut(to: desired)
+        Settings.triggerShortcut = outcome.active.storageValue
+        if !outcome.succeeded {
+            NSLog("A2Orca trigger shortcut switch failed: %@", outcome.status.message)
+        }
+    }
+
+    private func updateStatusItemToolTip() {
+        let mode = Settings.autoAppShot ? "默认附带窗口截图 + 选中内容强调" : "有选字发文字 / 无选字框选截图"
+        statusItem?.button?.toolTip = "A2Orca：\(currentShortcutDisplay)派活（\(mode)）"
+    }
+
+    private func presentShortcutRecorder() {
+        recorder?.close()
+        let controller = ShortcutRecorderController(
+            onRecorded: { [weak self] spec in
+                self?.applyRecordedShortcut(spec) ?? "A2Orca 内部错误，未能保存快捷键。"
+            },
+            onCancel: { [weak self] in
+                self?.recorder = nil
+            }
+        )
+        recorder = controller
+        controller.show()
+    }
+
+    private func applyRecordedShortcut(_ spec: HotKeySpec) -> String? {
+        guard let monitor = shortcutMonitor else { return "A2Orca 监听器尚未就绪。" }
+        let candidate = TriggerShortcut.hotKey(spec)
+        let outcome = monitor.switchShortcut(to: candidate)
+        Settings.triggerShortcut = outcome.active.storageValue
+        updateStatusItemToolTip()
+        dashboard?.refreshStatusAndPermissions()
+        dashboard?.refreshSettingsControls()
+        publishHelperStatus()
+        if outcome.succeeded {
+            return nil
+        }
+        return outcome.status.message
     }
 
     private func observeShowRequests() {
@@ -166,13 +252,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.optionMonitor?.refreshPermissionAndReinstallIfNeeded()
+            self?.refreshShortcutMonitor()
             self?.showDashboard(reason: .requested)
         }
 
         prefsSyncObserver = HelperPrefsSyncObserver(center: center) { [weak self] showInDock in
             guard let self else { return }
             self.applyDockVisibilityPolicy(showInDock: showInDock)
+            self.syncTriggerShortcutFromSettings()
+            self.updateStatusItemToolTip()
             self.dashboard?.refreshStatusAndPermissions()
             self.dashboard?.refreshSettingsControls()
             self.publishHelperStatus()
@@ -193,6 +281,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         ) { [weak self] _ in
             self?.triggerManualShot()
         }
+
+        recordShortcutObserver = center.addObserver(
+            forName: Notification.Name(A2OrcaNotification.recordShortcut),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.presentShortcutRecorder()
+        }
     }
 
     private func setupStatusItem() {
@@ -202,7 +298,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
             button.image = StatusIcon.make(size: 16)
             button.imagePosition = .imageOnly
             button.imageScaling = .scaleProportionallyDown
-            button.toolTip = "A2Orca：双击 ⌥ 派活（默认附带窗口截图 + 选中内容强调）"
+            button.toolTip = "A2Orca：\(currentShortcutDisplay)派活（默认附带窗口截图 + 选中内容强调）"
         }
         let menu = NSMenu()
         menu.delegate = self
@@ -226,7 +322,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
             self?.applyDockVisibilityPolicy(showInDock: showInDock)
         }
         controller.onRefresh = { [weak self] in
-            self?.optionMonitor?.refreshPermissionAndReinstallIfNeeded()
+            self?.refreshShortcutMonitor()
         }
         dashboard = controller
         return controller
@@ -239,13 +335,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
     }
 
     func menuWillOpen(_ menu: NSMenu) {
-        optionMonitor?.refreshPermissionAndReinstallIfNeeded()
+        refreshShortcutMonitor()
         menu.removeAllItems()
 
+        let shortcut = currentShortcutDisplay
         let hintItem = NSMenuItem(
             title: Settings.autoAppShot
-                ? "主操作：双击 ⌥（默认窗口截图 + 选中内容强调）"
-                : "主操作：双击 ⌥（有选字发文字 / 无选字框选截图）",
+                ? "主操作：\(shortcut)（默认窗口截图 + 选中内容强调）"
+                : "主操作：\(shortcut)（有选字发文字 / 无选字框选截图）",
             action: nil,
             keyEquivalent: ""
         )
@@ -307,6 +404,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         if composePanel?.isVisible == true { return true }
         if overlay != nil { return true }
         if capturingScreenshot { return true }
+        if recorder != nil { return true }
         return false
     }
 
@@ -330,6 +428,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
             isAccessibilityTrusted: { Permissions.accessibilityTrusted },
             isScreenCaptureGranted: { Permissions.screenCaptureGranted },
             isAutoAppShotEnabled: { Settings.autoAppShot },
+            shortcutDisplayProvider: { [weak self] in self?.currentShortcutDisplay ?? Settings.triggerShortcutDisplay },
             promptAccessibility: { Permissions.promptAccessibilityIfNeeded() },
             readSelection: { _, pid, cancellation in
                 SelectionReader.readCurrentSelection(frontmostPID: pid, cancellation: cancellation)
@@ -374,7 +473,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
                 if let notice, !notice.isEmpty {
                     SystemNotifier.post(title: "A2Orca", message: notice)
                 }
-                // 由双击 ⌥ 无选字自动切入：刚确认无选字，不再重读 AX，零竞态秒开遮罩。
+                // 由唤起快捷键无选字自动切入：刚确认无选字，不再重读 AX，零竞态秒开遮罩。
                 self.beginScreenshotCapture(
                     sourceApp: sourceApp ?? restoreTarget,
                     restoreApp: restoreTarget ?? self.externalRestoreApp(sourceApp),

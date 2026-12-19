@@ -2,10 +2,12 @@ import AppKit
 import Foundation
 
 /// 触发「派活」的来源。
-/// - `doubleTapOption`：双击 ⌥（默认自动附带当前窗口截图 AppShot，有选字一并附带强调；关闭默认 AppShot 时回退「有选字发文字、无选字框选截图」）；
+/// - `doubleTapOption`：双击修饰键（默认 ⌥；默认自动附带当前窗口截图 AppShot，有选字一并附带强调；关闭默认 AppShot 时回退「有选字发文字、无选字框选截图」）；
+/// - `hotKey`：组合键（Carbon 全局热键，不需要辅助功能权限；抓选字仍需要辅助功能权限）；
 /// - `manual`：主动手动入口（控制台「试着派活」/ 菜单点击），允许打开手输面板。
 enum TextTriggerSource: Equatable {
     case doubleTapOption
+    case hotKey
     case manual
 }
 
@@ -21,7 +23,7 @@ enum TextTriggerAction: Equatable {
     case ignore(reason: String)
 }
 
-/// 纯策略：决定「双击 ⌥」或手动入口在不同权限、开关与抓取结果下的唯一动作。
+/// 纯策略：决定「唤起快捷键」或手动入口在不同权限、开关与抓取结果下的唯一动作。
 enum TextTriggerPolicy {
     static func isValidSelection(_ text: String?) -> Bool {
         SelectionReader.isValidSelection(text)
@@ -32,29 +34,40 @@ enum TextTriggerPolicy {
         source: TextTriggerSource,
         accessibilityTrusted: Bool,
         screenCaptureGranted: Bool,
-        autoAppShot: Bool = true
+        autoAppShot: Bool = true,
+        shortcutDisplay: String = Settings.triggerShortcutDisplay
     ) -> TextTriggerAction? {
-        if accessibilityTrusted { return nil }
         switch source {
         case .doubleTapOption:
+            if accessibilityTrusted { return nil }
             if screenCaptureGranted {
                 if autoAppShot {
                     // 已授录屏且开启默认 AppShot：允许继续后台抓 AppShot（跳过 AX 选字），绝不阻塞。
                     return nil
                 }
                 return .startScreenshot(
-                    notice: "未授辅助功能权限，已切入框选截图；外部 App 响应双击 ⌥ 与抓取选中文字需先开启「辅助功能」。"
+                    notice: "未授辅助功能权限，已切入框选截图；外部 App 响应\(shortcutDisplay)与抓取选中文字需先开启「辅助功能」。"
                 )
             }
             return .notifyOnly(
                 title: "A2Orca 需要系统权限",
-                message: "外部 App 响应双击 ⌥ 与读取选中文字需开启「辅助功能」，默认附带窗口截图需开启「屏幕录制」（系统设置 → 隐私与安全性）。"
+                message: "外部 App 响应\(shortcutDisplay)与读取选中文字需开启「辅助功能」，默认附带窗口截图需开启「屏幕录制」（系统设置 → 隐私与安全性）。"
             )
-        case .manual:
+        case .hotKey:
+            // 组合键走 Carbon RegisterEventHotKey，不需要辅助功能权限即可触发。
+            if accessibilityTrusted { return nil }
+            if screenCaptureGranted { return nil }
             return .openPanel(
                 text: "",
                 screenshot: nil,
-                notice: "还没有辅助功能权限：已弹出系统授权提示。授权后双击 ⌥ 即可自动抓选字；这里也可以直接手输。"
+                notice: "已触发 \(shortcutDisplay)；授予「辅助功能」后可读取选中文字，授予「屏幕录制」后可自动附带窗口截图，也可以直接手输内容。"
+            )
+        case .manual:
+            if accessibilityTrusted { return nil }
+            return .openPanel(
+                text: "",
+                screenshot: nil,
+                notice: "还没有辅助功能权限：已弹出系统授权提示。授权后\(shortcutDisplay)即可自动抓选字；这里也可以直接手输。"
             )
         }
     }
@@ -66,7 +79,8 @@ enum TextTriggerPolicy {
         appShot: AppShotResult?,
         autoAppShot: Bool,
         screenCaptureGranted: Bool,
-        accessibilityTrusted: Bool = true
+        accessibilityTrusted: Bool = true,
+        shortcutDisplay: String = Settings.triggerShortcutDisplay
     ) -> TextTriggerAction {
         let validText = (text != nil && isValidSelection(text)) ? text! : ""
         let hasText = !validText.isEmpty
@@ -83,6 +97,28 @@ enum TextTriggerPolicy {
                 notice: "没读到选中文字（这个 App 可能不暴露选区）。直接手输要发的内容就行。"
             )
 
+        case .hotKey:
+            if hasShot && hasText {
+                return .openPanel(text: validText, screenshot: appShot, notice: nil)
+            }
+            if hasShot {
+                let notice = accessibilityTrusted
+                    ? nil
+                    : "已附窗口截图；授予「辅助功能」后可在外部 App 用\(shortcutDisplay)触发时附带选中文字。"
+                return .openPanel(text: "", screenshot: appShot, notice: notice)
+            }
+            if hasText {
+                let notice = screenCaptureGranted
+                    ? nil
+                    : "未授屏幕录制权限，本次仅发送选中文字（开启屏幕录制后\(shortcutDisplay)会默认附带窗口截图）。"
+                return .openPanel(text: validText, screenshot: nil, notice: notice)
+            }
+            return .openPanel(
+                text: "",
+                screenshot: nil,
+                notice: "未检测到选中文字，窗口截图也未成功；可以直接手输要发的内容。"
+            )
+
         case .doubleTapOption:
             if autoAppShot {
                 if hasShot && hasText {
@@ -91,7 +127,7 @@ enum TextTriggerPolicy {
                 if hasShot {
                     let notice = accessibilityTrusted
                         ? nil
-                        : "已附窗口截图；授予「辅助功能」后可在外部 App 响应双击 ⌥ 并附带选中文字。"
+                        : "已附窗口截图；授予「辅助功能」后可在外部 App 响应\(shortcutDisplay)并附带选中文字。"
                     return .openPanel(text: "", screenshot: appShot, notice: notice)
                 }
                 if hasText {
@@ -104,7 +140,7 @@ enum TextTriggerPolicy {
                     title: "A2Orca 未获取到窗口截图或选中文字",
                     message: screenCaptureGranted
                         ? "未检测到选中文字，窗口截图也未成功；请重试或从菜单栏点「框选截图」。"
-                        : "未检测到选中文字；请到「系统设置 → 隐私与安全性 → 屏幕录制」勾选 A2Orca 并退出重开，双击 ⌥ 将默认附带窗口截图。"
+                        : "未检测到选中文字；请到「系统设置 → 隐私与安全性 → 屏幕录制」勾选 A2Orca 并退出重开，\(shortcutDisplay)将默认附带窗口截图。"
                 )
             }
 
@@ -117,7 +153,7 @@ enum TextTriggerPolicy {
             }
             return .notifyOnly(
                 title: "A2Orca 未检测到选中文字",
-                message: "未检测到选中文字；如需双击 ⌥ 自动框选截图，请到「系统设置 → 隐私与安全性 → 屏幕录制」勾选 A2Orca 并退出重开。"
+                message: "未检测到选中文字；如需\(shortcutDisplay)自动框选截图，请到「系统设置 → 隐私与安全性 → 屏幕录制」勾选 A2Orca 并退出重开。"
             )
         }
     }
@@ -224,7 +260,7 @@ private final class ParallelCaptureBox {
     }
 }
 
-/// 编排「双击 ⌥（默认并行 AppShot + 选字强调）」与手动派活流程（依赖全部可注入，供离屏测试无副作用验证）。
+/// 编排「唤起快捷键（默认双击 ⌥，默认并行 AppShot + 选字强调）」与手动派活流程（依赖全部可注入，供离屏测试无副作用验证）。
 final class TextTriggerCoordinator {
     /// 默认看门狗超时严格大于 AppShot 3.0s 总预算，避免提前掐死正常回退中的截图。
     static let defaultReadTimeout: TimeInterval = 4.0
@@ -234,6 +270,7 @@ final class TextTriggerCoordinator {
     private let isAccessibilityTrusted: () -> Bool
     private let isScreenCaptureGranted: () -> Bool
     private let isAutoAppShotEnabled: () -> Bool
+    private let shortcutDisplayProvider: () -> String
     private let promptAccessibility: () -> Void
     private let readSelection: (TextTriggerSource, pid_t?, ReadCancellationToken) -> String?
     private let captureAppShot: (pid_t?, ReadCancellationToken) -> AppShotResult?
@@ -251,6 +288,7 @@ final class TextTriggerCoordinator {
         isAccessibilityTrusted: @escaping () -> Bool,
         isScreenCaptureGranted: @escaping () -> Bool,
         isAutoAppShotEnabled: @escaping () -> Bool = { false },
+        shortcutDisplayProvider: @escaping () -> String = { Settings.triggerShortcutDisplay },
         promptAccessibility: @escaping () -> Void,
         readSelection: @escaping (TextTriggerSource, pid_t?, ReadCancellationToken) -> String?,
         captureAppShot: @escaping (pid_t?, ReadCancellationToken) -> AppShotResult? = { _, _ in nil },
@@ -266,6 +304,7 @@ final class TextTriggerCoordinator {
         self.isAccessibilityTrusted = isAccessibilityTrusted
         self.isScreenCaptureGranted = isScreenCaptureGranted
         self.isAutoAppShotEnabled = isAutoAppShotEnabled
+        self.shortcutDisplayProvider = shortcutDisplayProvider
         self.promptAccessibility = promptAccessibility
         self.readSelection = readSelection
         self.captureAppShot = captureAppShot
@@ -286,7 +325,8 @@ final class TextTriggerCoordinator {
         let trusted = isAccessibilityTrusted()
         let screenGranted = isScreenCaptureGranted()
         let autoShot = isAutoAppShotEnabled()
-        if !trusted {
+        let shortcutDisplay = shortcutDisplayProvider()
+        if !trusted && source != .hotKey {
             promptAccessibility()
         }
 
@@ -294,19 +334,20 @@ final class TextTriggerCoordinator {
             source: source,
             accessibilityTrusted: trusted,
             screenCaptureGranted: screenGranted,
-            autoAppShot: autoShot
+            autoAppShot: autoShot,
+            shortcutDisplay: shortcutDisplay
         ) {
             apply(earlyAction, shouldRestoreFocus: !isFrontmostSelf)
             return
         }
 
-        // 手动从控制台点「试着派活」时，前台就是本 App：别在自己身上模拟 ⌘C，直接开手输面板。
-        if source == .manual && isFrontmostSelf {
-            openPanel("", nil, "直接手输要发的内容就行，也可以在其他 App 里双击 ⌥ 派活。", false)
+        // 手动从控制台点「试着派活」或组合键在本 App 前台触发时：别在自己身上模拟 ⌘C，直接开手输面板。
+        if (source == .manual || source == .hotKey) && isFrontmostSelf {
+            openPanel("", nil, "直接手输要发的内容就行，也可以在其他 App 里用\(shortcutDisplay)派活。", false)
             return
         }
 
-        // 双击 ⌥ 时若前台是本 App 自己：不截自己也不对自己发 ⌘C，有录屏进框选截图，无录屏发提示。
+        // 双击修饰键时若前台是本 App 自己：不截自己也不对自己发 ⌘C，有录屏进框选截图，无录屏发提示。
         if source == .doubleTapOption && isFrontmostSelf {
             let action = TextTriggerPolicy.decideAfterCapture(
                 source: .doubleTapOption,
@@ -314,7 +355,8 @@ final class TextTriggerCoordinator {
                 appShot: nil,
                 autoAppShot: false,
                 screenCaptureGranted: screenGranted,
-                accessibilityTrusted: trusted
+                accessibilityTrusted: trusted,
+                shortcutDisplay: shortcutDisplay
             )
             apply(action, shouldRestoreFocus: false)
             return
@@ -324,8 +366,8 @@ final class TextTriggerCoordinator {
             guard let self else { return }
             NSLog("A2Orca capture/selection timed out after %.2fs; cancellation signaled & reading gate reset", self.readTimeout)
             switch source {
-            case .doubleTapOption:
-                self.notify("A2Orca 抓取上下文超时", "目标应用响应过慢，请重试或稍后再双击 ⌥。")
+            case .doubleTapOption, .hotKey:
+                self.notify("A2Orca 抓取上下文超时", "目标应用响应过慢，请重试或稍后再按\(shortcutDisplay)。")
             case .manual:
                 self.openPanel("", nil, "读取选中文字超时，可以直接手输内容发送。", !isFrontmostSelf)
             }
@@ -334,7 +376,7 @@ final class TextTriggerCoordinator {
         }
 
         let shouldReadSelection = trusted
-        let shouldCaptureShot = (source == .doubleTapOption) && autoShot && screenGranted
+        let shouldCaptureShot = (source == .doubleTapOption || source == .hotKey) && autoShot && screenGranted
         let box = ParallelCaptureBox()
         let group = DispatchGroup()
 
@@ -372,7 +414,8 @@ final class TextTriggerCoordinator {
                 appShot: result.shot,
                 autoAppShot: autoShot,
                 screenCaptureGranted: self.isScreenCaptureGranted(),
-                accessibilityTrusted: trusted
+                accessibilityTrusted: trusted,
+                shortcutDisplay: self.shortcutDisplayProvider()
             )
             self.apply(action, shouldRestoreFocus: !isFrontmostSelf)
         }

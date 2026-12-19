@@ -4,7 +4,10 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import {
   compareBotCodePoints,
+  DEFAULT_TRIGGER_SHORTCUT,
   formatLocalDateTime,
+  formatTriggerShortcutDisplay,
+  normalizeTriggerShortcutInput,
   resolveDefaultBotName,
   trimBotName,
   type A2OrcaSnapshot,
@@ -16,10 +19,18 @@ import {
   type HistoryResult,
   type PrivacyKind,
   type RetryHistoryResult,
-  type TriggerKind
+  type TriggerKind,
+  type TriggerShortcutStatus
 } from './protocol.ts'
 
-export { formatLocalDateTime, resolveDefaultBotName, compareBotCodePoints, trimBotName }
+export {
+  formatLocalDateTime,
+  resolveDefaultBotName,
+  compareBotCodePoints,
+  trimBotName,
+  normalizeTriggerShortcutInput,
+  formatTriggerShortcutDisplay
+}
 
 export const DEFAULT_APP_PATH = '/Applications/A2Orca.app'
 export const DEFAULT_ORCA_BIN_PATH = '/Applications/Orca.app/Contents/Resources/bin/orca'
@@ -79,6 +90,8 @@ export type A2OrcaService = {
   restartHelper(): Promise<ActionResult>
   setTargetBot(bot: string): Promise<ActionResult>
   setPref(key: HelperPrefKey, value: boolean): Promise<ActionResult>
+  setTriggerShortcut(shortcut: string): Promise<ActionResult>
+  recordTriggerShortcut(): Promise<ActionResult>
   openPrivacy(kind: PrivacyKind): Promise<ActionResult>
   triggerHelper(kind: TriggerKind): Promise<ActionResult>
   listHistory(limit?: number): Promise<HistoryResult>
@@ -182,6 +195,19 @@ function defaultSleep(ms: number): Promise<void> {
   })
 }
 
+const TRIGGER_SHORTCUT_STATUSES: ReadonlySet<TriggerShortcutStatus> = new Set([
+  'active',
+  'conflict',
+  'error',
+  'inactive'
+])
+
+function normalizeShortcutStatus(raw: unknown): TriggerShortcutStatus | null {
+  return typeof raw === 'string' && TRIGGER_SHORTCUT_STATUSES.has(raw as TriggerShortcutStatus)
+    ? (raw as TriggerShortcutStatus)
+    : null
+}
+
 function defaultSettings(targetBot: string | null = null): HelperSettings {
   return {
     defaultNewChat: true,
@@ -189,7 +215,11 @@ function defaultSettings(targetBot: string | null = null): HelperSettings {
     showInDock: false,
     launchAtLogin: false,
     visionWindowText: false,
-    targetBot
+    targetBot,
+    triggerShortcut: DEFAULT_TRIGGER_SHORTCUT,
+    triggerShortcutDisplay: formatTriggerShortcutDisplay(DEFAULT_TRIGGER_SHORTCUT),
+    triggerShortcutStatus: 'inactive',
+    triggerShortcutMessage: '后台 Helper 未运行，唤起快捷键尚未注册。'
   }
 }
 
@@ -286,6 +316,45 @@ function parseOutboxJson(filename: string, rawText: string): HistoryEntryItem | 
     chatId,
     messageId,
     error
+  }
+}
+
+function parseTriggerShortcutSettings(
+  rawSettings: Record<string, unknown>,
+  helperRunning: boolean
+): Pick<HelperSettings, 'triggerShortcut' | 'triggerShortcutDisplay' | 'triggerShortcutStatus' | 'triggerShortcutMessage'> {
+  const hasShortcut = typeof rawSettings.triggerShortcut === 'string' && rawSettings.triggerShortcut.trim().length > 0
+  const normalized = hasShortcut ? normalizeTriggerShortcutInput(rawSettings.triggerShortcut) : null
+  const triggerShortcut = normalized ?? DEFAULT_TRIGGER_SHORTCUT
+  const display =
+    typeof rawSettings.triggerShortcutDisplay === 'string' && rawSettings.triggerShortcutDisplay.trim()
+      ? rawSettings.triggerShortcutDisplay.trim()
+      : formatTriggerShortcutDisplay(triggerShortcut)
+  const parsedStatus = normalizeShortcutStatus(rawSettings.triggerShortcutStatus)
+  let status: TriggerShortcutStatus = parsedStatus ?? 'inactive'
+  let message = typeof rawSettings.triggerShortcutMessage === 'string' ? rawSettings.triggerShortcutMessage.trim() : ''
+  if (!hasShortcut) {
+    status = 'inactive'
+    message = helperRunning
+      ? '运行中的 Helper 尚未上报唤起快捷键注册状态，请升级或重启 Helper。'
+      : '后台 Helper 未运行，唤起快捷键尚未注册。'
+  } else if (!parsedStatus) {
+    status = 'inactive'
+    message = message || '等待 Helper 上报唤起快捷键注册状态。'
+  } else if (!message) {
+    message = status === 'active'
+      ? `${display} 已生效。`
+      : status === 'conflict'
+        ? `${display} 已被其他程序占用。`
+        : status === 'error'
+          ? `${display} 注册失败。`
+          : '后台 Helper 未运行，唤起快捷键尚未注册。'
+  }
+  return {
+    triggerShortcut,
+    triggerShortcutDisplay: display,
+    triggerShortcutStatus: status,
+    triggerShortcutMessage: message
   }
 }
 
@@ -526,7 +595,8 @@ export function createA2OrcaService(deps: A2OrcaServiceDeps = {}): A2OrcaService
             typeof rawSettings.launchAtLogin === 'boolean' ? rawSettings.launchAtLogin : false,
           visionWindowText:
             typeof rawSettings.visionWindowText === 'boolean' ? rawSettings.visionWindowText : false,
-          targetBot: mergedTargetBot
+          targetBot: mergedTargetBot,
+          ...parseTriggerShortcutSettings(rawSettings, helperRunning)
         },
         bots,
         targetBot: mergedTargetBot,
@@ -790,6 +860,74 @@ export function createA2OrcaService(deps: A2OrcaServiceDeps = {}): A2OrcaService
     return { ok: true, message: `已更新设置 ${key}。`, snapshot }
   }
 
+  async function setTriggerShortcut(shortcut: string): Promise<ActionResult> {
+    const canonical = normalizeTriggerShortcutInput(shortcut)
+    if (!canonical) {
+      return {
+        ok: false,
+        message: `非法唤起快捷键：${String(shortcut)}；支持双击修饰键（double-option/double-command/double-control/double-shift）或组合键（如 ⌥⌘Space、F6）。`
+      }
+    }
+    const installInfo = await readInstalledVersion()
+    if (!installInfo.installed) {
+      return { ok: false, message: `未找到 ${appPath}，无法修改唤起快捷键。` }
+    }
+    if (!installInfo.cliSupported) {
+      return {
+        ok: false,
+        message: `当前 A2Orca 版本（${installInfo.version ?? '未知'}）不支持 --set-pref triggerShortcut，请先升级 A2Orca。`
+      }
+    }
+    const res = await execFile(helperBinPath, ['--set-pref', 'triggerShortcut', canonical], {
+      timeoutMs: 8000,
+      env: cleanEnv()
+    })
+    const snapshot = await getSnapshot()
+    if (res.code !== 0) {
+      const detail =
+        res.stderr.trim() ||
+        res.stdout.trim() ||
+        (res.timedOut ? '切换唤起快捷键超时' : `exit ${res.code}`)
+      return { ok: false, message: detail, snapshot }
+    }
+    if (snapshot.settings.triggerShortcutStatus === 'conflict' || snapshot.settings.triggerShortcutStatus === 'error') {
+      return {
+        ok: false,
+        message: snapshot.settings.triggerShortcutMessage || `${formatTriggerShortcutDisplay(canonical)} 注册失败。`,
+        snapshot
+      }
+    }
+    const active = snapshot.settings.triggerShortcut ?? canonical
+    return {
+      ok: true,
+      message: snapshot.helperRunning
+        ? `唤起快捷键已切换为 ${formatTriggerShortcutDisplay(active)}，立即生效。`
+        : `已保存唤起快捷键 ${formatTriggerShortcutDisplay(active)}，后台 Helper 启动后生效。`,
+      snapshot
+    }
+  }
+
+  async function recordTriggerShortcut(): Promise<ActionResult> {
+    const installInfo = await readInstalledVersion()
+    if (!installInfo.installed || !installInfo.cliSupported) {
+      return { ok: false, message: '需要已安装 A2Orca 3.0.0 以上版本才能录制唤起快捷键。' }
+    }
+    const res = await execFile(helperBinPath, ['--trigger', 'recordShortcut'], {
+      timeoutMs: 5000,
+      env: cleanEnv()
+    })
+    if (res.code !== 0) {
+      return {
+        ok: false,
+        message: res.stderr.trim() || res.stdout.trim() || `打开快捷键录制浮窗失败（exit ${res.code}）`
+      }
+    }
+    return {
+      ok: true,
+      message: '已弹出快捷键录制浮窗：请在浮窗里直接按下组合键，保存后自动生效。'
+    }
+  }
+
   async function openPrivacy(kind: PrivacyKind): Promise<ActionResult> {
     if (kind !== 'accessibility' && kind !== 'screen') {
       return { ok: false, message: `不支持的隐私页类型：${String(kind)}` }
@@ -985,6 +1123,8 @@ export function createA2OrcaService(deps: A2OrcaServiceDeps = {}): A2OrcaService
     restartHelper,
     setTargetBot,
     setPref,
+    setTriggerShortcut,
+    recordTriggerShortcut,
     openPrivacy,
     triggerHelper,
     listHistory,

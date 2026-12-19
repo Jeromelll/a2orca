@@ -814,3 +814,159 @@ test('Bot 默认解析：唯一 Bot 为 NFD 名、config.targetBot 为 NFC 等�
   assert.equal(snap.targetBot, nfd)
   assert.notEqual(snap.targetBot, nfc)
 })
+
+test('getSnapshot parses triggerShortcut fields from --status-json and defaults missing fields to double-option inactive', async () => {
+  function makeSvc(settings: Record<string, unknown>) {
+    return createA2OrcaService({
+      homeDir: '/Users/tester',
+      isExecutable: async () => true,
+      readDir: async () => [],
+      readTextFile: async (p) => {
+        if (p.endsWith('Info.plist')) return PLIST_V3
+        throw new Error('ENOENT')
+      },
+      execFile: async (_file, args) => {
+        if (args[0] === '--status-json') {
+          return {
+            code: 0,
+            stdout: JSON.stringify({
+              version: '3.5.0',
+              bundleIdentifier: 'com.onorca.entry',
+              helperRunning: true,
+              helperPids: [1001],
+              accessibilityTrusted: true,
+              screenCaptureGranted: true,
+              settings
+            }),
+            stderr: '',
+            timedOut: false
+          }
+        }
+        return { code: 0, stdout: '', stderr: '', timedOut: false }
+      }
+    })
+  }
+
+  const active = await makeSvc({
+    defaultNewChat: true,
+    autoAppShot: true,
+    showInDock: false,
+    launchAtLogin: false,
+    targetBot: null,
+    triggerShortcut: '⌥⌘Space',
+    triggerShortcutDisplay: '⌥⌘Space',
+    triggerShortcutStatus: 'active',
+    triggerShortcutMessage: '⌥⌘Space 已生效（Carbon 全局热键，无需辅助功能权限）。'
+  }).getSnapshot()
+  assert.equal(active.settings.triggerShortcut, '⌥⌘Space')
+  assert.equal(active.settings.triggerShortcutDisplay, '⌥⌘Space')
+  assert.equal(active.settings.triggerShortcutStatus, 'active')
+  assert.match(active.settings.triggerShortcutMessage ?? '', /已生效/)
+
+  const conflict = await makeSvc({
+    defaultNewChat: true,
+    autoAppShot: true,
+    showInDock: false,
+    launchAtLogin: false,
+    targetBot: null,
+    triggerShortcut: 'double-option',
+    triggerShortcutDisplay: '双击 ⌥',
+    triggerShortcutStatus: 'conflict',
+    triggerShortcutMessage: '⌥⌘Space 已被其他程序占用；已回退并保留上一个可用快捷键：双击 ⌥。'
+  }).getSnapshot()
+  assert.equal(conflict.settings.triggerShortcutStatus, 'conflict')
+  assert.match(conflict.settings.triggerShortcutMessage ?? '', /占用/)
+
+  const legacy = await makeSvc({
+    defaultNewChat: true,
+    autoAppShot: true,
+    showInDock: false,
+    launchAtLogin: false,
+    targetBot: null
+  }).getSnapshot()
+  assert.equal(legacy.settings.triggerShortcut, 'double-option')
+  assert.equal(legacy.settings.triggerShortcutDisplay, '双击 ⌥')
+  assert.equal(legacy.settings.triggerShortcutStatus, 'inactive')
+  assert.match(legacy.settings.triggerShortcutMessage ?? '', /尚未上报/)
+})
+
+test('setTriggerShortcut validates, canonicalizes args, maps conflict exit to failure, and recordTriggerShortcut triggers helper', async () => {
+  const calls: { args: readonly string[] }[] = []
+  let failWithConflict = false
+  let statusShortcut = 'double-option'
+  let statusStatus = 'active'
+  let statusMessage = '双击 ⌥ 已生效。'
+  const svc = createA2OrcaService({
+    homeDir: '/Users/tester',
+    isExecutable: async () => true,
+    readDir: async () => [],
+    readTextFile: async (p) => {
+      if (p.endsWith('Info.plist')) return PLIST_V3
+      throw new Error('ENOENT')
+    },
+    execFile: async (_file, args) => {
+      calls.push({ args })
+      if (args[0] === '--set-pref' && args[1] === 'triggerShortcut') {
+        if (failWithConflict) {
+          statusStatus = 'conflict'
+          statusMessage = '⌥⌘Space 已被其他程序占用（status=-9878）；已回退并保留上一个可用快捷键：双击 ⌥。'
+          return { code: 1, stdout: '', stderr: statusMessage, timedOut: false }
+        }
+        statusShortcut = args[2]
+        statusStatus = 'active'
+        statusMessage = `${args[2]} 已生效。`
+        return { code: 0, stdout: JSON.stringify({ ok: true, key: 'triggerShortcut', value: args[2] }), stderr: '', timedOut: false }
+      }
+      if (args[0] === '--status-json') {
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            version: '3.5.0',
+            bundleIdentifier: 'com.onorca.entry',
+            helperRunning: true,
+            helperPids: [1001],
+            accessibilityTrusted: true,
+            screenCaptureGranted: true,
+            settings: {
+              defaultNewChat: true,
+              autoAppShot: true,
+              showInDock: false,
+              launchAtLogin: false,
+              targetBot: null,
+              triggerShortcut: statusShortcut,
+              triggerShortcutDisplay: statusShortcut === 'double-option' ? '双击 ⌥' : statusShortcut,
+              triggerShortcutStatus: statusStatus,
+              triggerShortcutMessage: statusMessage
+            }
+          }),
+          stderr: '',
+          timedOut: false
+        }
+      }
+      if (args[0] === '--trigger') {
+        return { code: 0, stdout: '', stderr: '', timedOut: false }
+      }
+      return { code: 0, stdout: '', stderr: '', timedOut: false }
+    }
+  })
+
+  const bad = await svc.setTriggerShortcut('hyper+O')
+  assert.equal(bad.ok, false)
+  assert.match(bad.message, /非法唤起快捷键/)
+  assert.equal(calls.length, 0)
+
+  const ok = await svc.setTriggerShortcut('option+command+space')
+  assert.equal(ok.ok, true)
+  assert.equal(ok.snapshot?.settings.triggerShortcut, '⌥⌘Space')
+  assert.ok(calls.some((c) => c.args.join(' ') === '--set-pref triggerShortcut ⌥⌘Space'))
+
+  failWithConflict = true
+  const conflict = await svc.setTriggerShortcut('⌥⌘Space')
+  assert.equal(conflict.ok, false)
+  assert.match(conflict.message, /占用/)
+  assert.equal(conflict.snapshot?.settings.triggerShortcutStatus, 'conflict')
+
+  const rec = await svc.recordTriggerShortcut()
+  assert.equal(rec.ok, true)
+  assert.ok(calls.some((c) => c.args.join(' ') === '--trigger recordShortcut'))
+})

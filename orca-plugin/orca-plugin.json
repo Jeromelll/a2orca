@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "a2orca-control",
   "name": "A2Orca",
-  "version": "3.1.0",
+  "version": "3.2.0",
   "description": "A2Orca 原生控制台：管理 macOS 后台 Helper、系统权限、默认投递设置与 outbox 历史运行台账。",
   "engines": {
     "orca": ">=1.4.248"

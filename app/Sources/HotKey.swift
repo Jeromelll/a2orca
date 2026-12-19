@@ -42,6 +42,22 @@ extension HotKeySpec {
         return out
     }()
 
+    private static let functionKeyCodes: Set<UInt32> = {
+        var out: Set<UInt32> = []
+        for n in 1...12 {
+            if let code = keyCodes["F\(n)"] { out.insert(UInt32(code)) }
+        }
+        return out
+    }()
+
+    static func keyName(forKeyCode keyCode: UInt16) -> String? {
+        keyNames[UInt32(keyCode)]
+    }
+
+    static func isFunctionKey(_ spec: HotKeySpec) -> Bool {
+        functionKeyCodes.contains(spec.keyCode)
+    }
+
     // MARK: 解析
 
     /// 接受 `option+command+O`、`⌥⌘O`、`F6` 三种写法，修饰键顺序任意。
@@ -93,10 +109,7 @@ extension HotKeySpec {
         if spec.carbonModifiers & UInt32(shiftKey) != 0 { out += "⇧" }
         if spec.carbonModifiers & UInt32(cmdKey) != 0 { out += "⌘" }
         let name = keyNames[spec.keyCode] ?? "VK\(spec.keyCode)"
-        // 单字符键紧跟修饰符（⌥⌘O）；F 键这类多字符键隔一个空格便于读（⌥⌘ F6）。
-        if name.count > 1 && !out.isEmpty {
-            out += " "
-        }
+        // 规范写法不插空格：⌥⌘O、⌥⌘Space、⌥⌘F6，parse → format → parse 稳定。
         out += name
         return out
     }

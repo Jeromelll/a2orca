@@ -6,6 +6,7 @@ enum A2OrcaNotification {
     static let prefsChanged = "com.onorca.entry.prefsChanged"
     static let triggerCompose = "com.onorca.entry.triggerCompose"
     static let triggerShot = "com.onorca.entry.triggerShot"
+    static let recordShortcut = "com.onorca.entry.recordShortcut"
 }
 
 /// 控制台/引导窗口打开原因（用于日志排查）。
@@ -89,6 +90,9 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
     private let dockSwitch = NSSwitch()
     private let launchSwitch = NSSwitch()
     private let settingsFeedbackLabel = NSTextField(labelWithString: "")
+    private let permNoteLabel = NSTextField(wrappingLabelWithString: "")
+    private let autoAppShotNoteLabel = NSTextField(wrappingLabelWithString: "")
+    private let shortcutHintLabel = NSTextField(wrappingLabelWithString: "")
     private var bots: [BotInfo] = []
     private var lastSavedBot: String?
     private var botSaveGeneration: UInt64 = 0
@@ -119,6 +123,9 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
     }
     var testSelectedBotTitle: String { botPopup.titleOfSelectedItem ?? "" }
     var testSettingsFeedbackText: String { settingsFeedbackLabel.stringValue }
+    var testShortcutHintText: String { shortcutHintLabel.stringValue }
+    var testPermissionNoteText: String { permNoteLabel.stringValue }
+    var testAutoAppShotNoteText: String { autoAppShotNoteLabel.stringValue }
     var testHistoryRowCount: Int { historyEntries.count }
     var testHistoryStatsText: String { historyStatsLabel.stringValue }
     var testHistoryFeedbackText: String { historyFeedbackLabel.stringValue }
@@ -367,10 +374,11 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
         scrRow.alignment = .centerY
         scrRow.spacing = 10
 
-        let permNote = NSTextField(wrappingLabelWithString: "「辅助功能」是外部 App 响应全局双击 ⌥ 和读取选中文字的前提（授权后自动重挂监听即时生效）；「屏幕录制」首次授权后需退出重开 A2Orca 生效。若系统设置里有旧包残留条目，先点「−」删掉再用上方按钮重新添加。")
+        let permNote = permNoteLabel
         permNote.font = NSFont.systemFont(ofSize: 11)
         permNote.textColor = .secondaryLabelColor
         permNote.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        permNote.stringValue = permissionNoteText(shortcut: Settings.triggerShortcutResolved)
 
         permStack.addArrangedSubview(accRow)
         permStack.addArrangedSubview(scrRow)
@@ -417,9 +425,14 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
         launchSwitch.target = self
         launchSwitch.action = #selector(launchSwitchChanged)
 
+        let autoAppShotNote = autoAppShotNoteLabel
+        autoAppShotNote.font = NSFont.systemFont(ofSize: 11)
+        autoAppShotNote.textColor = .secondaryLabelColor
+        autoAppShotNote.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        autoAppShotNote.stringValue = autoAppShotNoteText(shortcut: Settings.triggerShortcutDisplay)
         let autoAppShotRowControl = NSStackView(views: [
             autoAppShotSwitch,
-            makeMutedNote("默认开启：双击 ⌥ 自动附带当前窗口截图（AppShot），有选字一并附带强调；关闭后无选字时进入手动框选"),
+            autoAppShotNote,
         ])
         autoAppShotRowControl.orientation = .horizontal
         autoAppShotRowControl.alignment = .centerY
@@ -463,10 +476,11 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
         settingsStack.addArrangedSubview(makeSettingRow(label: "在 Dock 显示图标", control: dockRowControl))
         settingsStack.addArrangedSubview(makeSettingRow(label: "开机自动启动", control: launchRowControl))
 
-        let shortcutHint = NSTextField(wrappingLabelWithString: "唤起提示：双击 ⌥（左或右 Option）— 默认自动附带当前窗口截图（AppShot），有选字一并附带强调；面板可点「框选」替换或「×」移除；Enter 新建（自动路由）、⌘Enter 固定入口、⇧Enter 换行、Esc 取消。点红叉或按 ⌘W 仅关闭窗口，后台持续监听。")
+        let shortcutHint = shortcutHintLabel
         shortcutHint.font = NSFont.systemFont(ofSize: 11)
         shortcutHint.textColor = .secondaryLabelColor
         shortcutHint.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        shortcutHint.stringValue = shortcutHintText(shortcut: Settings.triggerShortcutResolved)
         settingsStack.addArrangedSubview(shortcutHint)
 
         settingsFeedbackLabel.font = NSFont.systemFont(ofSize: 11)
@@ -674,19 +688,33 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
         let accessibility = accessibilityProvider()
         let screen = screenCaptureProvider()
 
-        statusDot.textColor = accessibility ? .systemGreen : .systemOrange
+        let shortcut = Settings.triggerShortcutResolved
+        let shortcutDisplay = shortcut.displayText
+        let requiresAccessibility = shortcut.requiresAccessibility
+        statusDot.textColor = (accessibility || !requiresAccessibility) ? .systemGreen : .systemOrange
         let modeText = Settings.autoAppShot
             ? "默认附带窗口截图，有选字一并强调"
             : "有选字发文字，没选字进框选截图"
-        statusLineLabel.stringValue = accessibility
-            ? "运行中 · 双击 ⌥ 监听已激活（\(modeText)）"
-            : "运行中 · 需授予辅助功能权限后双击 ⌥ 才会生效"
+        if requiresAccessibility {
+            statusLineLabel.stringValue = accessibility
+                ? "运行中 · \(shortcutDisplay) 监听已激活（\(modeText)）"
+                : "运行中 · 需授予辅助功能权限后\(shortcutDisplay)才会生效"
+        } else {
+            statusLineLabel.stringValue = "运行中 · \(shortcutDisplay) 全局热键监听已激活（\(modeText)）"
+        }
 
-        accessibilityLabel.stringValue = accessibility
-            ? "✅ 辅助功能：已授权（外部 App 双击 ⌥ 与抓选字均可用）"
-            : "⚠️ 辅助功能：未授权（外部 App 响应双击 ⌥ 与抓选字必须先开启）"
-        accessibilityLabel.textColor = accessibility ? .labelColor : .systemOrange
+        if requiresAccessibility {
+            accessibilityLabel.stringValue = accessibility
+                ? "✅ 辅助功能：已授权（外部 App \(shortcutDisplay)与抓选字均可用）"
+                : "⚠️ 辅助功能：未授权（外部 App 响应\(shortcutDisplay)与抓选字必须先开启）"
+        } else {
+            accessibilityLabel.stringValue = accessibility
+                ? "✅ 辅助功能：已授权（组合键触发不依赖辅助功能；外部 App 抓选字仍需要）"
+                : "⚠️ 辅助功能：未授权（\(shortcutDisplay) 组合键仍可触发；外部 App 抓选字需要开启）"
+        }
+        accessibilityLabel.textColor = accessibility ? .labelColor : (requiresAccessibility ? .systemOrange : .secondaryLabelColor)
         accessibilityButton.title = accessibility ? "打开设置" : "去授权"
+        permNoteLabel.stringValue = permissionNoteText(shortcut: shortcut)
 
         screenCaptureLabel.stringValue = screen
             ? "✅ 屏幕录制：已授权（无选字时自动进入框选截图）"
@@ -728,6 +756,25 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
         visionWindowTextSwitch.state = Settings.useVisionWindowText ? .on : .off
         dockSwitch.state = Settings.showInDock ? .on : .off
         launchSwitch.state = launchAgentManager.isEnabled ? .on : .off
+        let shortcut = Settings.triggerShortcutResolved
+        shortcutHintLabel.stringValue = shortcutHintText(shortcut: shortcut)
+        autoAppShotNoteLabel.stringValue = autoAppShotNoteText(shortcut: shortcut.displayText)
+        permNoteLabel.stringValue = permissionNoteText(shortcut: shortcut)
+    }
+
+    private func permissionNoteText(shortcut: TriggerShortcut) -> String {
+        if shortcut.requiresAccessibility {
+            return "「辅助功能」是外部 App 响应全局\(shortcut.detailedDisplayText)和读取选中文字的前提（授权后自动重挂监听即时生效）；「屏幕录制」首次授权后需退出重开 A2Orca 生效。若系统设置里有旧包残留条目，先点「−」删掉再用上方按钮重新添加。"
+        }
+        return "当前快捷键「\(shortcut.displayText)」通过 Carbon 全局热键触发，不需要辅助功能权限；读取选中文字仍需要「辅助功能」，「屏幕录制」首次授权后需退出重开 A2Orca 生效。可在 Orca 右侧栏 A2Orca 面板修改唤起快捷键。"
+    }
+
+    private func autoAppShotNoteText(shortcut: String) -> String {
+        "默认开启：\(shortcut) 自动附带当前窗口截图（AppShot），有选字一并附带强调；关闭后无选字时进入手动框选"
+    }
+
+    private func shortcutHintText(shortcut: TriggerShortcut) -> String {
+        "唤起提示：\(shortcut.detailedDisplayText) — 可在 Orca 右侧栏 A2Orca 面板修改唤起快捷键；默认自动附带当前窗口截图（AppShot），有选字一并附带强调；面板可点「框选」替换或「×」移除；Enter 新建（自动路由）、⌘Enter 固定入口、⇧Enter 换行、Esc 取消。点红叉或按 ⌘W 仅关闭窗口，后台持续监听。"
     }
 
     func refreshHistory(completion: (() -> Void)? = nil) {
@@ -983,7 +1030,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
         let enabled = dockSwitch.state == .on
         Settings.showInDock = enabled
         onDockVisibilityChanged?(enabled)
-        showSettingsFeedback(enabled ? "已开启 Dock 图标显示。" : "已隐藏 Dock 图标（菜单栏图标与双击 ⌥ 照常运行）。", isError: false)
+        showSettingsFeedback(enabled ? "已开启 Dock 图标显示。" : "已隐藏 Dock 图标（菜单栏图标与\(Settings.triggerShortcutDisplay)照常运行）。", isError: false)
     }
 
     @objc private func launchSwitchChanged() {
