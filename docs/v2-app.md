@@ -1,4 +1,4 @@
-# v2 / v3：桌面常驻 Helper App（A2Orca 3.2.1）
+# v2 / v3：桌面常驻 Helper App（A2Orca 3.2.2）
 
 *最后更新：2026-12-18*
 
@@ -38,7 +38,7 @@ cd a2orca
 
 ### 安装 Orca 原生插件（`orca-plugin/`）
 
-3.0.1 配套的 Orca 原生插件位于仓库 `orca-plugin/`（`id: "a2orca-control"`，`execution: "trusted-worker"`，`capabilities: ["notifications:show"]`；历史台账按本机本地时区展示时间，点击记录直接在 Orca 内跳转到对应会话，失败记录支持行内重发）。安装与审批须由用户亲自核对权限与指纹后执行：
+3.0.2 配套的 Orca 原生插件位于仓库 `orca-plugin/`（`id: "a2orca-control"`，`execution: "trusted-worker"`，`capabilities: ["notifications:show"]`；历史台账按本机本地时区展示时间，点击记录直接在 Orca 内跳转到对应会话，失败记录支持行内重发）。安装与审批须由用户亲自核对权限与指纹后执行：
 
 ```sh
 # 1. 只读校验并查看贡献项、权限与摘要
@@ -192,7 +192,7 @@ h   = appKitH
 
 点 Dock 图标（仅开启 Dock 时）或菜单栏「打开控制台…」进入 `A2Orca 控制台`（约 `680×560`，可缩放，最小 `600×460`）：
 
-1. **顶部常驻状态条**：显示鲸鱼图标、`A2Orca 3.2.1` 与实时运行指示灯（辅助功能已授为绿灯，未授为橙灯），右侧提供「试着派活」「框选截图」「退出 A2Orca」。
+1. **顶部常驻状态条**：显示鲸鱼图标、`A2Orca 3.2.2` 与实时运行指示灯（辅助功能已授为绿灯，未授为橙灯），右侧提供「试着派活」「框选截图」「退出 A2Orca」。
 2. **标签页「状态与设置」**：
    - **系统权限区**：实时检查辅助功能与屏幕录制，提供「去授权」/「打开设置」按钮。
    - **默认目标 Bot（自动路由兜底 Bot，同时兼容 CLI / 旧入口）**：从 `~/.orca/bots/*/bot.json` 读取，修改后在后台调用 `a2orca target <bot>`（与发送桥共用同一 `config.json.lock` 目录锁写口，失败时自动回滚下拉选中并提示错误；直写工具函数同样持锁且遇到损坏 JSON 绝不覆盖），完整保留 `entryChats`、`defaultInstruction` 等已有字段。自动路由未命中专职 Bot、以及 CLI / 旧入口发送时使用这个默认 Bot；面板发送的 `--bot <默认 Bot>` 会被路由器视为自动路由基线，不算手动定向。
