@@ -7,8 +7,9 @@ function makeSnapshot(overrides: Partial<A2OrcaSnapshot> = {}): A2OrcaSnapshot {
   return {
     installed: true,
     cliSupported: true,
+    triggerShortcutSupported: true,
     appPath: '/Applications/A2Orca.app',
-    version: '3.0.0',
+    version: '3.5.0',
     bundleIdentifier: 'com.onorca.entry',
     helperRunning: true,
     helperPids: [4321],
@@ -215,10 +216,10 @@ test('buildStatusBarPatch surfaces shortcut conflict/error and uses the configur
     makeSnapshot({
       settings: {
         ...makeSnapshot().settings,
-        triggerShortcut: '⌥⌘Space',
-        triggerShortcutDisplay: '⌥⌘Space',
+        triggerShortcut: '⌥⌘J',
+        triggerShortcutDisplay: '⌥⌘J',
         triggerShortcutStatus: 'conflict',
-        triggerShortcutMessage: '⌥⌘Space 已被其他程序占用（status=-9878）'
+        triggerShortcutMessage: '⌥⌘J 已被其他程序占用（status=-9878）'
       }
     })
   )
@@ -242,13 +243,13 @@ test('buildStatusBarPatch surfaces shortcut conflict/error and uses the configur
     makeSnapshot({
       settings: {
         ...makeSnapshot().settings,
-        triggerShortcut: '⌥⌘Space',
-        triggerShortcutDisplay: '⌥⌘Space',
+        triggerShortcut: '⌥⌘J',
+        triggerShortcutDisplay: '⌥⌘J',
         triggerShortcutStatus: 'active'
       }
     })
   )
-  assert.match(combo.tooltip, /⌥⌘Space 派活/)
+  assert.match(combo.tooltip, /⌥⌘J 派活/)
 })
 
 test('worker validates and forwards setTriggerShortcut / recordTriggerShortcut requests', async () => {
@@ -293,10 +294,10 @@ test('worker validates and forwards setTriggerShortcut / recordTriggerShortcut r
   assert.equal(invalid.ok, false)
   assert.equal(shortcutCalls.length, 0)
 
-  const ok = await worker.request('a2orca.setTriggerShortcut', { shortcut: '⌥⌘Space' })
+  const ok = await worker.request('a2orca.setTriggerShortcut', { shortcut: '⌥⌘J' })
   assert.equal(ok.ok, true)
-  assert.deepEqual(shortcutCalls, ['⌥⌘Space'])
-  assert.equal(ok.snapshot?.settings.triggerShortcut, '⌥⌘Space')
+  assert.deepEqual(shortcutCalls, ['⌥⌘J'])
+  assert.equal(ok.snapshot?.settings.triggerShortcut, '⌥⌘J')
   assert.ok(worker.posts.some((p) => p.event === 'a2orca.snapshot'))
 
   const rec = await worker.request('a2orca.recordTriggerShortcut')

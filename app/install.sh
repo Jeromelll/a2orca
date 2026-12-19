@@ -132,20 +132,31 @@ echo "4/4 启动"
   exec open -g -a "$TARGET" --args --background
 )
 
-cat <<'TXT'
+# 文案按当前配置的唤起快捷键生成（不写死双击 ⌥）：读取 com.onorca.entry 的 triggerShortcut 偏好，缺省回退默认双击 ⌥。
+TRIGGER_SHORTCUT_RAW="$(defaults read com.onorca.entry triggerShortcut 2>/dev/null || true)"
+case "$TRIGGER_SHORTCUT_RAW" in
+  ""|double-option) TRIGGER_SHORTCUT_DISPLAY="双击 ⌥（连按两下 Option）" ;;
+  double-command) TRIGGER_SHORTCUT_DISPLAY="双击 ⌘（连按两下 Command）" ;;
+  double-control) TRIGGER_SHORTCUT_DISPLAY="双击 ⌃（连按两下 Control）" ;;
+  double-shift) TRIGGER_SHORTCUT_DISPLAY="双击 ⇧（连按两下 Shift）" ;;
+  *) TRIGGER_SHORTCUT_DISPLAY="$TRIGGER_SHORTCUT_RAW（可在 Orca 面板或控制台修改）" ;;
+esac
+
+cat <<TXT
 
 接下来要在系统里做两件事（App 自己不能代劳）：
 
-1. 辅助功能（全局监听双击 ⌥ 与读取选中文字）
+1. 辅助功能（读取选中文字与双击修饰键监听）
    在 Orca 右侧栏 A2Orca 插件面板或独立控制台点「去授权」，或系统设置 → 隐私与安全性 → 辅助功能 → 打开 A2Orca。
-   授权后自动重挂监听即时生效，不用重启 App，直接双击 ⌥ 即可。
+   授权后自动重挂监听即时生效，不用重启 App。
 
 2. 屏幕录制（AppShot 窗口截图与无选字框选截图）
    在 Orca 插件面板或控制台点「去授权」，或系统设置 → 隐私与安全性 → 屏幕录制 → 打开 A2Orca。
    这一项 macOS 要求退出并重新打开 App 才生效，不是 App 自己的行为。
 
+当前唤起快捷键：${TRIGGER_SHORTCUT_DISPLAY}
 主操作：
-  双击 ⌥（连按两下 Option）  默认附带当前窗口截图（AppShot），有选字一并附带强调
+  按下当前唤起快捷键派活；默认附带当前窗口截图（AppShot），有选字一并附带强调
   面板内可点「框选」替换或「×」移除；Enter 新建会话 · ⌘Enter 复用入口（可在插件/控制台切换） · ⇧Enter 换行 · Esc 取消
 
 3.0.0 默认无感后台驻留（--background，不弹主窗口、不抢焦点、默认不在 Dock 显示图标）：
@@ -153,7 +164,7 @@ cat <<'TXT'
   - 也随时可通过菜单栏图标，或在终端运行以下命令打开独立控制台窗口（可在设置里重新开启 Dock 图标）：
     - /Applications/A2Orca.app/Contents/MacOS/A2Orca --show
     - 或 open -a A2Orca
-关掉控制台窗口（红叉或 ⌘W）仅隐藏窗口，不退出进程，后台继续监听双击 ⌥。
+关掉控制台窗口（红叉或 ⌘W）仅隐藏窗口，不退出进程，后台继续监听当前唤起快捷键。
 
 Launchpad 里应该只有一个 A2Orca（就是 /Applications 这份）。
 仓库里不会再有 .app：构建副本在 app/.build/（点开头，不参与索引），装完就删。

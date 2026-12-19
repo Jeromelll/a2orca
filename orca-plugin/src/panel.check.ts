@@ -4,8 +4,9 @@ import type { A2OrcaSnapshot, HistoryResult } from './protocol.ts'
 const baseSnapshot: A2OrcaSnapshot = {
   installed: true,
   cliSupported: true,
+  triggerShortcutSupported: true,
   appPath: '/Applications/A2Orca.app',
-  version: '3.0.0',
+  version: '3.5.0',
   bundleIdentifier: 'com.onorca.entry',
   helperRunning: true,
   helperPids: [4102],
@@ -111,16 +112,33 @@ export default defineCheck({
       'a2orca.listHistory': emptyHistory
     }
   },
+  oldShortcutVersion: {
+    requests: {
+      'a2orca.getSnapshot': {
+        ...baseSnapshot,
+        version: '3.4.0',
+        triggerShortcutSupported: false,
+        settings: {
+          ...baseSnapshot.settings,
+          triggerShortcut: 'double-option',
+          triggerShortcutDisplay: '双击 ⌥',
+          triggerShortcutStatus: 'inactive',
+          triggerShortcutMessage: '当前 A2Orca 版本（v3.4.0）不支持自定义唤起快捷键，仍固定为双击 ⌥；请升级至 3.5.0。'
+        }
+      },
+      'a2orca.listHistory': emptyHistory
+    }
+  },
   shortcutConflict: {
     requests: {
       'a2orca.getSnapshot': {
         ...baseSnapshot,
         settings: {
           ...baseSnapshot.settings,
-          triggerShortcut: '⌥⌘Space',
-          triggerShortcutDisplay: '⌥⌘Space',
+          triggerShortcut: '⌥⌘J',
+          triggerShortcutDisplay: '⌥⌘J',
           triggerShortcutStatus: 'conflict',
-          triggerShortcutMessage: '⌥⌘Space 已被其他程序占用（status=-9878）；已回退并保留上一个可用快捷键：双击 ⌥。'
+          triggerShortcutMessage: '⌥⌘J 已被其他程序占用（status=-9878）；已回退并保留上一个可用快捷键：双击 ⌥。'
         }
       },
       'a2orca.listHistory': emptyHistory
@@ -137,6 +155,7 @@ export default defineCheck({
       'a2orca.getSnapshot': {
         ...baseSnapshot,
         cliSupported: false,
+        triggerShortcutSupported: false,
         version: '2.3.2',
         helperRunning: true,
         helperPids: [2320],
@@ -153,6 +172,7 @@ export default defineCheck({
         ...baseSnapshot,
         installed: false,
         cliSupported: false,
+        triggerShortcutSupported: false,
         version: null,
         helperRunning: false,
         helperPids: [],

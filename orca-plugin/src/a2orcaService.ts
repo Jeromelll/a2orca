@@ -7,9 +7,11 @@ import {
   DEFAULT_TRIGGER_SHORTCUT,
   formatLocalDateTime,
   formatTriggerShortcutDisplay,
+  isTriggerShortcutSupportedVersion,
   normalizeTriggerShortcutInput,
   resolveDefaultBotName,
   trimBotName,
+  triggerShortcutValidationError,
   type A2OrcaSnapshot,
   type ActionResult,
   type HelperPrefKey,
@@ -29,7 +31,9 @@ export {
   compareBotCodePoints,
   trimBotName,
   normalizeTriggerShortcutInput,
-  formatTriggerShortcutDisplay
+  formatTriggerShortcutDisplay,
+  triggerShortcutValidationError,
+  isTriggerShortcutSupportedVersion
 }
 
 export const DEFAULT_APP_PATH = '/Applications/A2Orca.app'
@@ -134,6 +138,8 @@ export function isCliSupportedVersion(version: string | null): boolean {
   if (!majorMatch) return false
   return Number.parseInt(majorMatch[1], 10) >= MIN_CLI_MAJOR_VERSION
 }
+
+export const MIN_TRIGGER_SHORTCUT_VERSION = '3.5.0'
 
 function defaultExecFile(
   file: string,
@@ -321,8 +327,18 @@ function parseOutboxJson(filename: string, rawText: string): HistoryEntryItem | 
 
 function parseTriggerShortcutSettings(
   rawSettings: Record<string, unknown>,
-  helperRunning: boolean
+  helperRunning: boolean,
+  triggerShortcutSupported: boolean,
+  version: string | null
 ): Pick<HelperSettings, 'triggerShortcut' | 'triggerShortcutDisplay' | 'triggerShortcutStatus' | 'triggerShortcutMessage'> {
+  if (!triggerShortcutSupported) {
+    return {
+      triggerShortcut: DEFAULT_TRIGGER_SHORTCUT,
+      triggerShortcutDisplay: formatTriggerShortcutDisplay(DEFAULT_TRIGGER_SHORTCUT),
+      triggerShortcutStatus: 'inactive',
+      triggerShortcutMessage: `当前 A2Orca 版本（v${version ?? '未知'}）不支持自定义唤起快捷键，仍固定为双击 ⌥；请升级至 ${MIN_TRIGGER_SHORTCUT_VERSION}。`
+    }
+  }
   const hasShortcut = typeof rawSettings.triggerShortcut === 'string' && rawSettings.triggerShortcut.trim().length > 0
   const normalized = hasShortcut ? normalizeTriggerShortcutInput(rawSettings.triggerShortcut) : null
   const triggerShortcut = normalized ?? DEFAULT_TRIGGER_SHORTCUT
@@ -443,17 +459,27 @@ export function createA2OrcaService(deps: A2OrcaServiceDeps = {}): A2OrcaService
     }
   }
 
-  async function readInstalledVersion(): Promise<{ installed: boolean; version: string | null; cliSupported: boolean }> {
+  async function readInstalledVersion(): Promise<{
+    installed: boolean
+    version: string | null
+    cliSupported: boolean
+    triggerShortcutSupported: boolean
+  }> {
     const installed = await isExecutable(helperBinPath)
     if (!installed) {
-      return { installed: false, version: null, cliSupported: false }
+      return { installed: false, version: null, cliSupported: false, triggerShortcutSupported: false }
     }
     try {
       const plist = await readTextFile(infoPlistPath)
       const version = parseBundleShortVersionFromPlist(plist)
-      return { installed: true, version, cliSupported: isCliSupportedVersion(version) }
+      return {
+        installed: true,
+        version,
+        cliSupported: isCliSupportedVersion(version),
+        triggerShortcutSupported: isTriggerShortcutSupportedVersion(version)
+      }
     } catch {
-      return { installed: true, version: null, cliSupported: false }
+      return { installed: true, version: null, cliSupported: false, triggerShortcutSupported: false }
     }
   }
 
@@ -493,6 +519,7 @@ export function createA2OrcaService(deps: A2OrcaServiceDeps = {}): A2OrcaService
       return {
         installed: false,
         cliSupported: false,
+        triggerShortcutSupported: false,
         appPath,
         version: null,
         bundleIdentifier: DEFAULT_BUNDLE_ID,
@@ -513,6 +540,7 @@ export function createA2OrcaService(deps: A2OrcaServiceDeps = {}): A2OrcaService
       return {
         installed: true,
         cliSupported: false,
+        triggerShortcutSupported: false,
         appPath,
         version: installInfo.version,
         bundleIdentifier: DEFAULT_BUNDLE_ID,
@@ -540,6 +568,7 @@ export function createA2OrcaService(deps: A2OrcaServiceDeps = {}): A2OrcaService
       return {
         installed: true,
         cliSupported: true,
+        triggerShortcutSupported: installInfo.triggerShortcutSupported,
         appPath,
         version: installInfo.version,
         bundleIdentifier: DEFAULT_BUNDLE_ID,
@@ -577,6 +606,7 @@ export function createA2OrcaService(deps: A2OrcaServiceDeps = {}): A2OrcaService
       return {
         installed: true,
         cliSupported: true,
+        triggerShortcutSupported: installInfo.triggerShortcutSupported,
         appPath,
         version: nonEmptyString(parsed.version) ?? installInfo.version,
         bundleIdentifier: nonEmptyString(parsed.bundleIdentifier) ?? DEFAULT_BUNDLE_ID,
@@ -596,7 +626,12 @@ export function createA2OrcaService(deps: A2OrcaServiceDeps = {}): A2OrcaService
           visionWindowText:
             typeof rawSettings.visionWindowText === 'boolean' ? rawSettings.visionWindowText : false,
           targetBot: mergedTargetBot,
-          ...parseTriggerShortcutSettings(rawSettings, helperRunning)
+          ...parseTriggerShortcutSettings(
+            rawSettings,
+            helperRunning,
+            installInfo.triggerShortcutSupported,
+            nonEmptyString(parsed.version) ?? installInfo.version
+          )
         },
         bots,
         targetBot: mergedTargetBot,
@@ -608,6 +643,7 @@ export function createA2OrcaService(deps: A2OrcaServiceDeps = {}): A2OrcaService
       return {
         installed: true,
         cliSupported: true,
+        triggerShortcutSupported: installInfo.triggerShortcutSupported,
         appPath,
         version: installInfo.version,
         bundleIdentifier: DEFAULT_BUNDLE_ID,
@@ -861,21 +897,25 @@ export function createA2OrcaService(deps: A2OrcaServiceDeps = {}): A2OrcaService
   }
 
   async function setTriggerShortcut(shortcut: string): Promise<ActionResult> {
+    const validationError = triggerShortcutValidationError(shortcut)
+    if (validationError) {
+      return { ok: false, message: validationError }
+    }
     const canonical = normalizeTriggerShortcutInput(shortcut)
     if (!canonical) {
       return {
         ok: false,
-        message: `非法唤起快捷键：${String(shortcut)}；支持双击修饰键（double-option/double-command/double-control/double-shift）或组合键（如 ⌥⌘Space、F6）。`
+        message: `非法唤起快捷键：${String(shortcut)}；支持双击修饰键（double-option/double-command/double-control/double-shift）或组合键（如 ⌥⌘J、F6）。`
       }
     }
     const installInfo = await readInstalledVersion()
     if (!installInfo.installed) {
       return { ok: false, message: `未找到 ${appPath}，无法修改唤起快捷键。` }
     }
-    if (!installInfo.cliSupported) {
+    if (!installInfo.triggerShortcutSupported) {
       return {
         ok: false,
-        message: `当前 A2Orca 版本（${installInfo.version ?? '未知'}）不支持 --set-pref triggerShortcut，请先升级 A2Orca。`
+        message: `当前 A2Orca 版本（v${installInfo.version ?? '未知'}）不支持自定义唤起快捷键，请先升级至 ${MIN_TRIGGER_SHORTCUT_VERSION}。`
       }
     }
     const res = await execFile(helperBinPath, ['--set-pref', 'triggerShortcut', canonical], {
@@ -909,8 +949,13 @@ export function createA2OrcaService(deps: A2OrcaServiceDeps = {}): A2OrcaService
 
   async function recordTriggerShortcut(): Promise<ActionResult> {
     const installInfo = await readInstalledVersion()
-    if (!installInfo.installed || !installInfo.cliSupported) {
-      return { ok: false, message: '需要已安装 A2Orca 3.0.0 以上版本才能录制唤起快捷键。' }
+    if (!installInfo.installed || !installInfo.triggerShortcutSupported) {
+      return {
+        ok: false,
+        message: installInfo.installed
+          ? `当前 A2Orca 版本（v${installInfo.version ?? '未知'}）不支持录制唤起快捷键，请先升级至 ${MIN_TRIGGER_SHORTCUT_VERSION}。`
+          : `未找到 ${appPath}，无法录制唤起快捷键。`
+      }
     }
     const res = await execFile(helperBinPath, ['--trigger', 'recordShortcut'], {
       timeoutMs: 5000,

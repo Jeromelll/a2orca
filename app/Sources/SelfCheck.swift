@@ -105,11 +105,18 @@ enum SelfCheck {
             && !commandDet.handleFlagsChanged(keyCode: 55, modifierFlags: [], timestamp: 1.32)
         check("双击修饰键遇到非目标修饰键重置（不误触 ⌥⌘ 等组合键）", nonTargetOK)
 
-        let canonicalSpace = TriggerShortcut.parse("option+command+space")
-        check("TriggerShortcut 组合键规范写法 ⌥⌘Space（无多余空格且往返稳定）",
-              canonicalSpace?.storageValue == "⌥⌘Space"
-                && TriggerShortcut.parse(canonicalSpace?.storageValue ?? "") == canonicalSpace
-                && HotKeySpec.format(HotKeySpec.parse("⌥⌘Space")!) == "⌥⌘Space")
+        let canonicalJ = TriggerShortcut.parse("option+command+j")
+        check("TriggerShortcut 组合键规范写法 ⌥⌘J（无多余空格且往返稳定）",
+              canonicalJ?.storageValue == "⌥⌘J"
+                && TriggerShortcut.parse(canonicalJ?.storageValue ?? "") == canonicalJ
+                && HotKeySpec.format(HotKeySpec.parse("⌥⌘J")!) == "⌥⌘J")
+        check("TriggerShortcut 拦截系统占用组合 ⌥⌘Space 并给出清晰原因",
+              TriggerShortcut.parse("⌥⌘Space") == nil
+                && TriggerShortcut.validationError(for: "⌥⌘Space")?.contains("系统占用") == true
+                && TriggerShortcut.validationError(for: "⌥⌘J") == nil
+                && TriggerShortcut.parse("control+command+tab")?.storageValue == "⌃⌘Tab"
+                && TriggerShortcut.parse("control+command+return")?.storageValue == "⌃⌘Return"
+                && TriggerShortcut.parse("control+command+esc")?.storageValue == "⌃⌘Esc")
         check("TriggerShortcut 双击修饰键与非法值回退默认",
               TriggerShortcut.parse("double-option") == .doubleModifier(.option)
                 && TriggerShortcut.parse("double-command") == .doubleModifier(.command)
@@ -119,7 +126,7 @@ enum SelfCheck {
                 && TriggerShortcut.parse("Space") == nil
                 && TriggerShortcut.resolve("hyper+O") == .defaultShortcut)
 
-        let regSpec = HotKeySpec.parse("⌥⌘Space")!
+        let regSpec = HotKeySpec.parse("⌥⌘J")!
         let conflictStatus = TriggerShortcutStatus.fromHotKeyRegistration(
             spec: regSpec,
             result: .conflict(OSStatus(eventHotKeyExistsErr))
@@ -130,11 +137,12 @@ enum SelfCheck {
                 && conflictStatus.message.contains("占用")
                 && TriggerShortcutStatus.fromHotKeyRegistration(spec: regSpec, result: .failed(-50)).state == .error
                 && TriggerShortcutStatus.forDoubleModifier(.option, accessibilityTrusted: false).state == .error)
-        check("录制映射：⌥⌘Space 与 F6 生成规范 HotKeySpec，裸字母被拒绝",
-              ShortcutRecorderMapping.hotKeySpec(keyCode: UInt16(kVK_Space), modifierFlags: [.option, .command])
-                == HotKeySpec.parse("⌥⌘Space")
+        check("录制映射：⌥⌘J 与 F6 生成规范 HotKeySpec，裸字母与系统占用组合被拒绝",
+              ShortcutRecorderMapping.hotKeySpec(keyCode: UInt16(kVK_ANSI_J), modifierFlags: [.option, .command])
+                == HotKeySpec.parse("⌥⌘J")
                 && ShortcutRecorderMapping.hotKeySpec(keyCode: UInt16(kVK_F6), modifierFlags: []) == HotKeySpec.parse("F6")
-                && ShortcutRecorderMapping.hotKeySpec(keyCode: UInt16(kVK_ANSI_A), modifierFlags: []) == nil)
+                && ShortcutRecorderMapping.hotKeySpec(keyCode: UInt16(kVK_ANSI_A), modifierFlags: []) == nil
+                && ShortcutRecorderMapping.hotKeySpec(keyCode: UInt16(kVK_Space), modifierFlags: [.option, .command]) == nil)
         print("")
 
         // 2. 发送 argv 拼装
@@ -732,7 +740,7 @@ enum SelfCheck {
                 dependencies: mockDeps
             )
             let shortcutSet = HelperCLI.execute(
-                command: .setPref(keyRaw: "triggerShortcut", valueRaw: "option+command+space"),
+                command: .setPref(keyRaw: "triggerShortcut", valueRaw: "option+command+j"),
                 options: HelperCLIOptions(
                     defaultsSuite: scSuite,
                     launchAgentDir: tmpDir.appendingPathComponent("LaunchAgents").path,
@@ -758,13 +766,21 @@ enum SelfCheck {
                     && postedNotifications[0].object == "showInDock=true"
                     && postedNotifications[1].name == "com.onorca.entry.selfcheck.shot"
                     && postedNotifications[2].name == "com.onorca.entry.selfcheck.prefs"
-                    && postedNotifications[2].object == "triggerShortcut=⌥⌘Space"
+                    && postedNotifications[2].object == "triggerShortcut=⌥⌘J"
                     && openedPrivacy == [true]
             )
-            check("3.5.0 HelperCLI --set-pref triggerShortcut 规范化保存并拒绝非法值",
+            let shortcutReserved = HelperCLI.execute(
+                command: .setPref(keyRaw: "triggerShortcut", valueRaw: "option+command+space"),
+                options: HelperCLIOptions(defaultsSuite: scSuite, launchAgentDir: tmpDir.appendingPathComponent("LaunchAgents").path),
+                dependencies: mockDeps
+            )
+            check("3.5.0 HelperCLI --set-pref triggerShortcut 规范化保存、拒绝非法值与系统占用组合",
                   shortcutSet.exitCode == 0
-                    && scDefaults.string(forKey: "triggerShortcut") == "⌥⌘Space"
-                    && shortcutBad.exitCode != 0)
+                    && scDefaults.string(forKey: "triggerShortcut") == "⌥⌘J"
+                    && shortcutBad.exitCode != 0
+                    && shortcutReserved.exitCode == 2
+                    && shortcutReserved.stderr.contains("系统占用")
+                    && scDefaults.string(forKey: "triggerShortcut") == "⌥⌘J")
         } else {
             check("3.0.0 HelperCLI 隔离自检", false, "无法创建临时 UserDefaults suite")
         }

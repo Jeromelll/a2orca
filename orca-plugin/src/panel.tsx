@@ -31,8 +31,10 @@ import {
   formatLocalDateTime,
   formatTriggerShortcutDisplay,
   isDoubleTapShortcut,
+  isTriggerShortcutSupportedVersion,
   normalizeTriggerShortcutInput,
   resolveDefaultBotName,
+  triggerShortcutValidationError,
   type A2OrcaSnapshot,
   type HelperPrefKey,
   type HistoryEntryItem,
@@ -193,11 +195,12 @@ async function onPrefChange(key: HelperPrefKey, value: boolean): Promise<void> {
 }
 
 async function onShortcutSave(raw: string): Promise<void> {
+  const validationError = triggerShortcutValidationError(raw)
   const canonical = normalizeTriggerShortcutInput(raw)
-  if (!canonical) {
+  if (validationError || !canonical) {
     set(feedbackAtom, {
       tone: 'danger',
-      text: `非法唤起快捷键：${raw || '（空）'}；请输入 double-option 等双击修饰键，或 ⌥⌘Space、F6 这类组合键。`
+      text: validationError ?? `非法唤起快捷键：${raw || '（空）'}；请输入 double-option 等双击修饰键，或 ⌥⌘J、F6 这类组合键。`
     })
     return
   }
@@ -283,6 +286,7 @@ export default function A2OrcaControlPanel() {
   const snap: A2OrcaSnapshot = snapshot ?? {
     installed: false,
     cliSupported: false,
+    triggerShortcutSupported: false,
     appPath: '/Applications/A2Orca.app',
     version: null,
     bundleIdentifier: 'com.onorca.entry',
@@ -318,6 +322,8 @@ export default function A2OrcaControlPanel() {
     snap.cliSupported &&
     (snap.accessibilityTrusted === null || snap.screenCaptureGranted === null)
 
+  const shortcutSupported =
+    snap.triggerShortcutSupported ?? isTriggerShortcutSupportedVersion(snap.version)
   const currentShortcut = snap.settings.triggerShortcut ?? DEFAULT_TRIGGER_SHORTCUT
   const currentShortcutDisplay =
     snap.settings.triggerShortcutDisplay ?? formatTriggerShortcutDisplay(currentShortcut)
@@ -406,8 +412,8 @@ export default function A2OrcaControlPanel() {
         <Stack gap="sm">
           <Text size="xs" muted>
             {snap.settings.autoAppShot
-              ? `${currentShortcutDisplay} 默认附带前台窗口截图（AppShot）并并行附带选中文字重点强调。`
-              : `${currentShortcutDisplay} 当前为经典模式：有选字发文字，无选字自动进入框选截图。`}
+              ? `${currentShortcutDisplay} 默认附带前台窗口截图（AppShot）并并行附带选中文字重点强调；没抓到窗口截图也没有选中文字时只发系统通知，不弹空面板。`
+              : `${currentShortcutDisplay} 当前为经典模式：有选字发文字，无选字自动进入框选截图；缺少权限且没有可读选字时只发系统通知，不弹空面板。`}
           </Text>
           <Row gap="xs" wrap>
             {snap.helperRunning ? (
@@ -520,88 +526,104 @@ export default function A2OrcaControlPanel() {
               <Text size="sm" weight="medium">唤起快捷键</Text>
               <Row gap="xs" align="center">
                 <Text size="xs" muted>当前生效：{currentShortcutDisplay}</Text>
-                <Badge tone={shortcutStatusView.tone}>{shortcutStatusView.label}</Badge>
+                <Badge tone={shortcutSupported ? shortcutStatusView.tone : 'warning'}>
+                  {shortcutSupported ? shortcutStatusView.label : '需升级'}
+                </Badge>
               </Row>
             </Row>
-            {shortcutStatus === 'conflict' || shortcutStatus === 'error' ? (
-              <Callout
-                tone={shortcutStatus === 'conflict' ? 'warning' : 'danger'}
-                title={shortcutStatus === 'conflict' ? '快捷键冲突' : '快捷键异常'}
-                icon={shortcutStatus === 'conflict' ? 'warning' : 'error'}
-              >
-                <Text size="xs">{shortcutMessage || `${currentShortcutDisplay} 未生效。`}</Text>
+            {!shortcutSupported ? (
+              <Callout tone="warning" title="请升级 A2Orca" icon="warning">
+                <Text size="xs">
+                  当前 A2Orca 版本（v{snap.version ?? '未知'}）不支持自定义唤起快捷键，仍固定为双击 ⌥；升级到 3.5.0 后可在此选择双击修饰键或组合键。
+                </Text>
               </Callout>
-            ) : shortcutMessage ? (
-              <Text size="xs" muted>{shortcutMessage}</Text>
-            ) : null}
-            <RadioGroup
-              label="唤起方式"
-              value={shortcutMode}
-              options={[
-                { value: 'double', label: '双击修饰键', description: '沿用辅助功能权限，左或右键都识别' },
-                { value: 'combo', label: '组合键', description: 'Carbon 全局热键，不需要辅助功能权限' }
-              ]}
-              orientation="horizontal"
-              disabled={!canControlHelper || busy}
-              onChange={(value) => set(shortcutModeOverrideAtom, value === 'combo' ? 'combo' : 'double')}
-            />
-            {shortcutMode === 'double' ? (
-              <Select
-                label="双击修饰键"
-                value={doubleValue}
-                options={DOUBLE_TAP_SHORTCUT_OPTIONS.map((option) => ({
-                  value: option.value,
-                  label: option.label
-                }))}
-                disabled={!canControlHelper || busy}
-                onChange={(value) => void onShortcutSave(value)}
-              />
             ) : (
-              <Stack gap="xs">
-                <Select
-                  label="组合键预设"
-                  value={presetValue}
+              <>
+                {shortcutStatus === 'conflict' || shortcutStatus === 'error' ? (
+                  <Callout
+                    tone={shortcutStatus === 'conflict' ? 'warning' : 'danger'}
+                    title={shortcutStatus === 'conflict' ? '快捷键冲突' : '快捷键异常'}
+                    icon={shortcutStatus === 'conflict' ? 'warning' : 'error'}
+                  >
+                    <Text size="xs">{shortcutMessage || `${currentShortcutDisplay} 未生效。`}</Text>
+                  </Callout>
+                ) : shortcutMessage ? (
+                  <Text size="xs" muted>{shortcutMessage}</Text>
+                ) : null}
+                <RadioGroup
+                  label="唤起方式"
+                  value={shortcutMode}
                   options={[
-                    { value: '__custom__', label: '自定义 / 直接录制', disabled: true },
-                    ...TRIGGER_SHORTCUT_PRESETS.map((preset) => ({ value: preset, label: preset }))
+                    { value: 'double', label: '双击修饰键', description: '沿用辅助功能权限，左或右键都识别' },
+                    {
+                      value: 'combo',
+                      label: '组合键',
+                      description: 'Carbon 全局热键，触发本身不需要辅助功能权限；抓选字仍需辅助功能'
+                    }
                   ]}
+                  orientation="horizontal"
                   disabled={!canControlHelper || busy}
-                  onChange={(value) => {
-                    if (value !== '__custom__') void onShortcutSave(value)
-                  }}
+                  onChange={(value) => set(shortcutModeOverrideAtom, value === 'combo' ? 'combo' : 'double')}
                 />
-                <Input
-                  label="组合键"
-                  value={read(shortcutDraftAtom)}
-                  placeholder="点「直接按下录制」，或手动输入如 ⌥⌘Space / F6"
-                  disabled={!canControlHelper || busy}
-                  onChange={(value) => set(shortcutDraftAtom, value)}
-                  onSubmit={(value) => void onShortcutSave(value)}
-                />
-                <Row gap="xs" wrap>
-                  <Button
-                    size="sm"
-                    tone="accent"
-                    icon="play"
+                {shortcutMode === 'double' ? (
+                  <Select
+                    label="双击修饰键"
+                    value={doubleValue}
+                    options={DOUBLE_TAP_SHORTCUT_OPTIONS.map((option) => ({
+                      value: option.value,
+                      label: option.label
+                    }))}
                     disabled={!canControlHelper || busy}
-                    onPress={() => void onRecordShortcut()}
-                  >
-                    直接按下录制
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={!canControlHelper || busy}
-                    onPress={() => void onShortcutSave(read(shortcutDraftAtom))}
-                  >
-                    应用组合键
-                  </Button>
-                </Row>
-              </Stack>
+                    onChange={(value) => void onShortcutSave(value)}
+                  />
+                ) : (
+                  <Stack gap="xs">
+                    <Select
+                      label="组合键预设"
+                      value={presetValue}
+                      options={[
+                        { value: '__custom__', label: '自定义 / 直接录制', disabled: true },
+                        ...TRIGGER_SHORTCUT_PRESETS.map((preset) => ({ value: preset, label: preset }))
+                      ]}
+                      disabled={!canControlHelper || busy}
+                      onChange={(value) => {
+                        if (value !== '__custom__') void onShortcutSave(value)
+                      }}
+                    />
+                    <Input
+                      label="组合键"
+                      value={read(shortcutDraftAtom)}
+                      placeholder="点「直接按下录制」，或手动输入如 ⌥⌘J / F6"
+                      disabled={!canControlHelper || busy}
+                      onChange={(value) => set(shortcutDraftAtom, value)}
+                      onSubmit={(value) => void onShortcutSave(value)}
+                    />
+                    <Row gap="xs" wrap>
+                      <Button
+                        size="sm"
+                        tone="accent"
+                        icon="play"
+                        disabled={!canControlHelper || busy}
+                        onPress={() => void onRecordShortcut()}
+                      >
+                        直接按下录制
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={!canControlHelper || busy}
+                        onPress={() => void onShortcutSave(read(shortcutDraftAtom))}
+                      >
+                        应用组合键
+                      </Button>
+                    </Row>
+                  </Stack>
+                )}
+                <Text size="xs" muted>
+                  双击修饰键沿用辅助功能权限；组合键走 Carbon 全局热键，触发本身不需要辅助功能权限，抓取选中文字仍需「辅助功能」。系统占用组合（如 ⌥⌘Space、⌘Space）会被拦截且不改动原设置；冲突或失败时显示原因并保留上一个可用快捷键。
+                </Text>
+              </>
             )}
-            <Text size="xs" muted>
-              双击修饰键沿用辅助功能权限；组合键走 Carbon 全局热键，不需要辅助功能权限。冲突或失败时会显示原因并保留上一个可用快捷键。
-            </Text>
           </Stack>
           <Stack gap="xs">
             <Select

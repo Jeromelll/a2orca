@@ -662,6 +662,10 @@ if [ -x "$ROOT/app/install.sh" ] && bash -n "$ROOT/app/install.sh" 2>/dev/null; 
     "$INSTALL_SRC" "ORCA_PANE_KEY"
   expect_contains "app/install.sh 使用 -g 与 --background 静默拉起（不弹主窗不抢焦点）" \
     "$INSTALL_SRC" "--args --background"
+  expect_contains "app/install.sh 安装后文案按配置读取当前唤起快捷键" \
+    "$INSTALL_SRC" "defaults read com.onorca.entry triggerShortcut"
+  expect_contains "app/install.sh 主操作文案使用配置变量而非写死双击 ⌥" \
+    "$INSTALL_SRC" '${TRIGGER_SHORTCUT_DISPLAY}'
 else
   bad "app/install.sh 缺失或语法错误"
 fi

@@ -126,11 +126,54 @@ enum TriggerShortcut: Equatable {
 
     var requiresAccessibility: Bool { isDoubleModifier }
 
-    /// 组合键至少带一个修饰键，或是不带修饰键的 F1–F12，避免抢占普通打字。
+    /// macOS 系统占用的常用组合（Carbon 键码 + 修饰键）。这些组合即使 Carbon 注册成功，
+    /// 也会被系统 symbolic hotkey 抢先消费，必须拦截并提示用户换一个。
+    static let systemReservedShortcuts: [(spec: HotKeySpec, reason: String)] = [
+        (HotKeySpec(keyCode: UInt32(kVK_Space), carbonModifiers: UInt32(optionKey) | UInt32(cmdKey)), "Finder 搜索窗口（⌥⌘Space）"),
+        (HotKeySpec(keyCode: UInt32(kVK_Space), carbonModifiers: UInt32(cmdKey)), "Spotlight 聚焦搜索（⌘Space）"),
+        (HotKeySpec(keyCode: UInt32(kVK_Space), carbonModifiers: UInt32(controlKey) | UInt32(cmdKey)), "表情与符号（⌃⌘Space）"),
+        (HotKeySpec(keyCode: UInt32(kVK_Space), carbonModifiers: UInt32(controlKey)), "输入法切换（⌃Space）"),
+        (HotKeySpec(keyCode: UInt32(kVK_Space), carbonModifiers: UInt32(controlKey) | UInt32(optionKey)), "输入法切换（⌃⌥Space）"),
+        (HotKeySpec(keyCode: UInt32(kVK_Tab), carbonModifiers: UInt32(cmdKey)), "切换应用（⌘Tab）"),
+        (HotKeySpec(keyCode: UInt32(kVK_Tab), carbonModifiers: UInt32(shiftKey) | UInt32(cmdKey)), "切换应用（⇧⌘Tab）"),
+        (HotKeySpec(keyCode: UInt32(kVK_ANSI_3), carbonModifiers: UInt32(shiftKey) | UInt32(cmdKey)), "系统截图（⇧⌘3）"),
+        (HotKeySpec(keyCode: UInt32(kVK_ANSI_4), carbonModifiers: UInt32(shiftKey) | UInt32(cmdKey)), "系统截图（⇧⌘4）"),
+        (HotKeySpec(keyCode: UInt32(kVK_ANSI_5), carbonModifiers: UInt32(shiftKey) | UInt32(cmdKey)), "系统截图（⇧⌘5）"),
+        (HotKeySpec(keyCode: UInt32(kVK_Escape), carbonModifiers: UInt32(optionKey) | UInt32(cmdKey)), "强制退出（⌥⌘Esc）"),
+        (HotKeySpec(keyCode: UInt32(kVK_ANSI_Q), carbonModifiers: UInt32(controlKey) | UInt32(cmdKey)), "锁定屏幕（⌃⌘Q）"),
+        (HotKeySpec(keyCode: UInt32(kVK_ANSI_Q), carbonModifiers: UInt32(shiftKey) | UInt32(cmdKey)), "注销（⇧⌘Q）"),
+        (HotKeySpec(keyCode: UInt32(kVK_ANSI_D), carbonModifiers: UInt32(optionKey) | UInt32(cmdKey)), "显示/隐藏程序坞（⌥⌘D）"),
+    ]
+
+    static func systemReservedReason(for spec: HotKeySpec) -> String? {
+        systemReservedShortcuts.first { $0.spec == spec }?.reason
+    }
+
+    /// 组合键至少带一个修饰键，或是不带修饰键的 F1–F12，避免抢占普通打字；同时拦截系统占用组合。
     static func isAllowedHotKey(_ spec: HotKeySpec) -> Bool {
+        guard systemReservedReason(for: spec) == nil else { return false }
         if spec.carbonModifiers != 0 { return true }
         return HotKeySpec.isFunctionKey(spec)
     }
+
+    /// 返回给用户/CLI 的具体校验错误；合法时返回 nil。
+    static func validationError(for raw: String?) -> String? {
+        guard let raw else { return "非法唤起快捷键：（空）；支持 double-option / double-command / double-control / double-shift，或组合键如 ⌥⌘J、F6" }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "非法唤起快捷键：（空）；支持 double-option / double-command / double-control / double-shift，或组合键如 ⌥⌘J、F6" }
+        if DoubleTapModifier(rawValue: trimmed.lowercased()) != nil { return nil }
+        guard let spec = HotKeySpec.parse(trimmed) else {
+            return "非法唤起快捷键：\(raw)；支持 double-option / double-command / double-control / double-shift，或组合键如 ⌥⌘J、F6"
+        }
+        if let reason = systemReservedReason(for: spec) {
+            return "唤起快捷键 \(spec.display) 已被 macOS 系统占用（\(reason)），请换一个组合，原快捷键保持不变。"
+        }
+        guard isAllowedHotKey(spec) else {
+            return "非法唤起快捷键：\(raw)；组合键需带修饰键，或使用 F1–F12"
+        }
+        return nil
+    }
+
 
     /// 解析配置值；支持双击修饰键存储值（double-option 等）与 HotKeySpec 写法。
     static func parse(_ raw: String?) -> TriggerShortcut? {
@@ -149,7 +192,8 @@ enum TriggerShortcut: Equatable {
         parse(raw) ?? defaultShortcut
     }
 
-    static let comboPresets: [String] = ["⌥⌘Space", "⌥⌘O", "⌃⌥O", "F6", "F7", "⌥⇧⌘S"]
+    /// 预设避开 macOS 系统占用组合（⌥⌘Space 已由系统 Finder 搜索占用，不再列入）。
+    static let comboPresets: [String] = ["⌥⌘J", "⌥⌘O", "⌃⌥O", "F6", "F7", "⌥⇧⌘S"]
 }
 
 enum TriggerShortcutRegistrationState: String, Equatable {
@@ -198,7 +242,7 @@ struct TriggerShortcutStatus: Equatable {
         case .conflict(let status):
             return .conflict(
                 shortcut,
-                message: "\(display) 已被其他程序占用（status=\(status)），请换一个快捷键或保留上一个可用快捷键。"
+                message: "\(display) 已被其他程序或 macOS 系统快捷键占用（status=\(status)），请换一个快捷键；已保留上一个可用快捷键。"
             )
         case .handlerInstallFailed(let status):
             return .error(
@@ -242,14 +286,25 @@ enum ShortcutRecorderMapping {
         return mods
     }
 
-    static func hotKeySpec(keyCode: UInt16, modifierFlags: NSEvent.ModifierFlags) -> HotKeySpec? {
+    static func rawHotKeySpec(keyCode: UInt16, modifierFlags: NSEvent.ModifierFlags) -> HotKeySpec? {
         guard HotKeySpec.keyName(forKeyCode: keyCode) != nil else { return nil }
-        let spec = HotKeySpec(
+        return HotKeySpec(
             keyCode: UInt32(keyCode),
             carbonModifiers: carbonModifiers(from: modifierFlags)
         )
+    }
+
+    static func hotKeySpec(keyCode: UInt16, modifierFlags: NSEvent.ModifierFlags) -> HotKeySpec? {
+        guard let spec = rawHotKeySpec(keyCode: keyCode, modifierFlags: modifierFlags) else { return nil }
         return TriggerShortcut.isAllowedHotKey(spec) ? spec : nil
     }
+}
+
+/// 录制浮窗一次按键处理结果（纯决策 + 回调副作用，供离屏测试覆盖录制浮窗逻辑）。
+enum ShortcutRecorderKeyResult: Equatable {
+    case cancelled
+    case recorded(HotKeySpec)
+    case rejected(String)
 }
 
 /// 原生浮动录制浮窗：用户在 Orca 面板点「直接按下录制」后弹出，直接按下组合键即保存。
@@ -257,8 +312,11 @@ final class ShortcutRecorderController: NSObject, NSWindowDelegate {
     private var panel: NSPanel?
     private var keyMonitor: Any?
     private var messageLabel: NSTextField?
+    private(set) var lastMessage: String = ""
     private let onRecorded: (HotKeySpec) -> String?
     private let onCancel: () -> Void
+
+    var testMessageText: String { lastMessage }
 
     init(
         onRecorded: @escaping (HotKeySpec) -> String?,
@@ -297,7 +355,7 @@ final class ShortcutRecorderController: NSObject, NSWindowDelegate {
         title.font = NSFont.systemFont(ofSize: 15, weight: .semibold)
         title.alignment = .center
 
-        let hint = NSTextField(wrappingLabelWithString: "例如 ⌥⌘Space 或 F6；按 Esc 取消。组合键走 Carbon 全局热键，不需要辅助功能权限。")
+        let hint = NSTextField(wrappingLabelWithString: "例如 ⌥⌘J 或 F6；按 Esc 取消。组合键走 Carbon 全局热键，不需要辅助功能权限；系统占用组合（如 ⌥⌘Space、⌘Space）会被拦截。")
         hint.font = NSFont.systemFont(ofSize: 12)
         hint.textColor = .secondaryLabelColor
         hint.alignment = .center
@@ -328,26 +386,7 @@ final class ShortcutRecorderController: NSObject, NSWindowDelegate {
 
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
             guard let self else { return event }
-            let plainEscape = event.keyCode == 53
-                && event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
-            if plainEscape {
-                self.finishCancel()
-                return nil
-            }
-            if let spec = ShortcutRecorderMapping.hotKeySpec(
-                keyCode: event.keyCode,
-                modifierFlags: event.modifierFlags
-            ) {
-                if let error = self.onRecorded(spec), !error.isEmpty {
-                    self.showMessage(error)
-                } else {
-                    let callback = self.onCancel
-                    self.close()
-                    callback()
-                }
-                return nil
-            }
-            self.showMessage("不支持的按键：请按带修饰键的组合键（如 ⌥⌘Space）或 F1–F12。")
+            _ = self.handleRecordingKey(keyCode: event.keyCode, modifierFlags: event.modifierFlags)
             return nil
         }
 
@@ -379,6 +418,40 @@ final class ShortcutRecorderController: NSObject, NSWindowDelegate {
         }
     }
 
+    /// 录制浮窗的按键处理（Esc 取消 / 合法组合键回调保存 / 系统占用与非法键提示且保持浮窗打开）。
+    @discardableResult
+    func handleRecordingKey(keyCode: UInt16, modifierFlags: NSEvent.ModifierFlags) -> ShortcutRecorderKeyResult {
+        let plainEscape = keyCode == 53
+            && modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
+        if plainEscape {
+            finishCancel()
+            return .cancelled
+        }
+        guard let raw = ShortcutRecorderMapping.rawHotKeySpec(keyCode: keyCode, modifierFlags: modifierFlags) else {
+            let message = "不支持的按键：请按带修饰键的组合键（如 ⌥⌘J）或 F1–F12。"
+            showMessage(message)
+            return .rejected(message)
+        }
+        if let reason = TriggerShortcut.systemReservedReason(for: raw) {
+            let message = "唤起快捷键 \(raw.display) 已被 macOS 系统占用（\(reason)），请换一个组合。"
+            showMessage(message)
+            return .rejected(message)
+        }
+        guard TriggerShortcut.isAllowedHotKey(raw) else {
+            let message = "不支持的按键：请按带修饰键的组合键（如 ⌥⌘J）或 F1–F12。"
+            showMessage(message)
+            return .rejected(message)
+        }
+        if let error = onRecorded(raw), !error.isEmpty {
+            showMessage(error)
+            return .rejected(error)
+        }
+        let callback = onCancel
+        close()
+        callback()
+        return .recorded(raw)
+    }
+
     private func finishCancel() {
         let callback = onCancel
         close()
@@ -386,6 +459,7 @@ final class ShortcutRecorderController: NSObject, NSWindowDelegate {
     }
 
     private func showMessage(_ text: String) {
+        lastMessage = text
         messageLabel?.stringValue = text
     }
 }
@@ -411,6 +485,8 @@ final class ShortcutTriggerMonitor {
     private var lastKnownTrusted = false
 
     private(set) var activeShortcut: TriggerShortcut = .defaultShortcut
+    /// 当前双击修饰键 detector 实际监听的目标修饰键（测试用于核对 activeShortcut 与内部监听一致）。
+    var activeDetectorModifier: DoubleTapModifier { detector.modifier }
     private(set) var status: TriggerShortcutStatus = .inactive(
         .defaultShortcut,
         message: "唤起快捷键尚未初始化。"
@@ -487,6 +563,23 @@ final class ShortcutTriggerMonitor {
                     succeeded: false
                 )
             }
+            // 回退也失败：apply(.defaultShortcut) 已把监听器切到默认双击修饰键（或至少尝试安装默认监听），
+            // activeShortcut 与 status 必须跟实际安装的监听保持一致，不能仍指向失败的请求快捷键。
+            activeShortcut = .defaultShortcut
+            let failure = TriggerShortcutStatus(
+                shortcut: .defaultShortcut,
+                state: result.state,
+                message: "\(result.message) 回退到默认快捷键 \(TriggerShortcut.defaultShortcut.displayText) 也失败：\(fallback.message)"
+            )
+            status = failure
+            notifyStatusChanged()
+            return ShortcutSwitchOutcome(
+                requested: shortcut,
+                active: .defaultShortcut,
+                status: failure,
+                reverted: true,
+                succeeded: false
+            )
         }
         activeShortcut = shortcut
         status = result
@@ -622,6 +715,13 @@ final class ShortcutTriggerMonitor {
             return TriggerShortcutStatus.forDoubleModifier(modifier, accessibilityTrusted: lastKnownTrusted)
 
         case .hotKey(let spec):
+            if let reason = TriggerShortcut.systemReservedReason(for: spec) {
+                // 不卸载当前可用监听，原快捷键保持不变。
+                return .conflict(
+                    .hotKey(spec),
+                    message: "\(spec.display) 已被 macOS 系统占用（\(reason)），请换一个组合；已保留上一个可用快捷键。"
+                )
+            }
             permissionTimer?.invalidate()
             permissionTimer = nil
             removeEventMonitors()

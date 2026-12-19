@@ -4,6 +4,7 @@ import {
   createA2OrcaService,
   formatLocalDateTime,
   isCliSupportedVersion,
+  isTriggerShortcutSupportedVersion,
   parseBundleShortVersionFromPlist,
   resolveDefaultBotName,
   type ExecResult
@@ -13,6 +14,18 @@ const PLIST_V3 = `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
   <key>CFBundleShortVersionString</key>
   <string>3.0.0</string>
+</dict></plist>`
+
+const PLIST_V34 = `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>CFBundleShortVersionString</key>
+  <string>3.4.0</string>
+</dict></plist>`
+
+const PLIST_V35 = `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>CFBundleShortVersionString</key>
+  <string>3.5.0</string>
 </dict></plist>`
 
 const PLIST_V2 = `<?xml version="1.0" encoding="UTF-8"?>
@@ -57,6 +70,12 @@ test('plist version parsing and >=3.0.0 CLI support gate', () => {
   assert.equal(isCliSupportedVersion('3.1.2'), true)
   assert.equal(isCliSupportedVersion('2.3.2'), false)
   assert.equal(isCliSupportedVersion(null), false)
+  assert.equal(isTriggerShortcutSupportedVersion('3.0.0'), false)
+  assert.equal(isTriggerShortcutSupportedVersion('3.4.9'), false)
+  assert.equal(isTriggerShortcutSupportedVersion('3.5.0'), true)
+  assert.equal(isTriggerShortcutSupportedVersion('3.5.1'), true)
+  assert.equal(isTriggerShortcutSupportedVersion('4.0.0'), true)
+  assert.equal(isTriggerShortcutSupportedVersion(null), false)
 })
 
 test('getSnapshot degrades gracefully when uninstalled or older than 3.0.0: truthful helperRunning and blocks start/stop/restart', async () => {
@@ -822,7 +841,7 @@ test('getSnapshot parses triggerShortcut fields from --status-json and defaults 
       isExecutable: async () => true,
       readDir: async () => [],
       readTextFile: async (p) => {
-        if (p.endsWith('Info.plist')) return PLIST_V3
+        if (p.endsWith('Info.plist')) return PLIST_V35
         throw new Error('ENOENT')
       },
       execFile: async (_file, args) => {
@@ -853,13 +872,13 @@ test('getSnapshot parses triggerShortcut fields from --status-json and defaults 
     showInDock: false,
     launchAtLogin: false,
     targetBot: null,
-    triggerShortcut: '⌥⌘Space',
-    triggerShortcutDisplay: '⌥⌘Space',
+    triggerShortcut: '⌥⌘J',
+    triggerShortcutDisplay: '⌥⌘J',
     triggerShortcutStatus: 'active',
-    triggerShortcutMessage: '⌥⌘Space 已生效（Carbon 全局热键，无需辅助功能权限）。'
+    triggerShortcutMessage: '⌥⌘J 已生效（Carbon 全局热键，无需辅助功能权限）。'
   }).getSnapshot()
-  assert.equal(active.settings.triggerShortcut, '⌥⌘Space')
-  assert.equal(active.settings.triggerShortcutDisplay, '⌥⌘Space')
+  assert.equal(active.settings.triggerShortcut, '⌥⌘J')
+  assert.equal(active.settings.triggerShortcutDisplay, '⌥⌘J')
   assert.equal(active.settings.triggerShortcutStatus, 'active')
   assert.match(active.settings.triggerShortcutMessage ?? '', /已生效/)
 
@@ -872,7 +891,7 @@ test('getSnapshot parses triggerShortcut fields from --status-json and defaults 
     triggerShortcut: 'double-option',
     triggerShortcutDisplay: '双击 ⌥',
     triggerShortcutStatus: 'conflict',
-    triggerShortcutMessage: '⌥⌘Space 已被其他程序占用；已回退并保留上一个可用快捷键：双击 ⌥。'
+    triggerShortcutMessage: '⌥⌘J 已被其他程序占用；已回退并保留上一个可用快捷键：双击 ⌥。'
   }).getSnapshot()
   assert.equal(conflict.settings.triggerShortcutStatus, 'conflict')
   assert.match(conflict.settings.triggerShortcutMessage ?? '', /占用/)
@@ -890,6 +909,61 @@ test('getSnapshot parses triggerShortcut fields from --status-json and defaults 
   assert.match(legacy.settings.triggerShortcutMessage ?? '', /尚未上报/)
 })
 
+test('3.0-3.4 cliSupported stays true but triggerShortcutSupported is false and shortcut actions prompt upgrade', async () => {
+  const calls: { args: readonly string[] }[] = []
+  const oldSvc = createA2OrcaService({
+    homeDir: '/Users/tester',
+    isExecutable: async () => true,
+    readDir: async () => [],
+    readTextFile: async (p) => {
+      if (p.endsWith('Info.plist')) return PLIST_V34
+      throw new Error('ENOENT')
+    },
+    execFile: async (_file, args) => {
+      calls.push({ args })
+      if (args[0] === '--status-json') {
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            version: '3.4.0',
+            bundleIdentifier: 'com.onorca.entry',
+            helperRunning: true,
+            helperPids: [1001],
+            accessibilityTrusted: true,
+            screenCaptureGranted: true,
+            settings: {
+              defaultNewChat: true,
+              autoAppShot: true,
+              showInDock: false,
+              launchAtLogin: false,
+              targetBot: null
+            }
+          }),
+          stderr: '',
+          timedOut: false
+        }
+      }
+      return { code: 0, stdout: '', stderr: '', timedOut: false }
+    }
+  })
+  const snap = await oldSvc.getSnapshot()
+  assert.equal(snap.installed, true)
+  assert.equal(snap.cliSupported, true)
+  assert.equal(snap.version, '3.4.0')
+  assert.equal(snap.triggerShortcutSupported, false)
+  assert.equal(snap.settings.triggerShortcutStatus, 'inactive')
+  assert.match(snap.settings.triggerShortcutMessage ?? '', /3\.5\.0/)
+
+  const before = calls.length
+  const setRes = await oldSvc.setTriggerShortcut('option+command+j')
+  assert.equal(setRes.ok, false)
+  assert.match(setRes.message, /3\.5\.0/)
+  const recRes = await oldSvc.recordTriggerShortcut()
+  assert.equal(recRes.ok, false)
+  assert.match(recRes.message, /3\.5\.0/)
+  assert.equal(calls.length, before)
+})
+
 test('setTriggerShortcut validates, canonicalizes args, maps conflict exit to failure, and recordTriggerShortcut triggers helper', async () => {
   const calls: { args: readonly string[] }[] = []
   let failWithConflict = false
@@ -901,7 +975,7 @@ test('setTriggerShortcut validates, canonicalizes args, maps conflict exit to fa
     isExecutable: async () => true,
     readDir: async () => [],
     readTextFile: async (p) => {
-      if (p.endsWith('Info.plist')) return PLIST_V3
+      if (p.endsWith('Info.plist')) return PLIST_V35
       throw new Error('ENOENT')
     },
     execFile: async (_file, args) => {
@@ -909,7 +983,7 @@ test('setTriggerShortcut validates, canonicalizes args, maps conflict exit to fa
       if (args[0] === '--set-pref' && args[1] === 'triggerShortcut') {
         if (failWithConflict) {
           statusStatus = 'conflict'
-          statusMessage = '⌥⌘Space 已被其他程序占用（status=-9878）；已回退并保留上一个可用快捷键：双击 ⌥。'
+          statusMessage = '⌥⌘J 已被其他程序占用（status=-9878）；已回退并保留上一个可用快捷键：双击 ⌥。'
           return { code: 1, stdout: '', stderr: statusMessage, timedOut: false }
         }
         statusShortcut = args[2]
@@ -955,13 +1029,18 @@ test('setTriggerShortcut validates, canonicalizes args, maps conflict exit to fa
   assert.match(bad.message, /非法唤起快捷键/)
   assert.equal(calls.length, 0)
 
-  const ok = await svc.setTriggerShortcut('option+command+space')
+  const reserved = await svc.setTriggerShortcut('option+command+space')
+  assert.equal(reserved.ok, false)
+  assert.match(reserved.message, /系统占用/)
+  assert.equal(calls.length, 0)
+
+  const ok = await svc.setTriggerShortcut('option+command+j')
   assert.equal(ok.ok, true)
-  assert.equal(ok.snapshot?.settings.triggerShortcut, '⌥⌘Space')
-  assert.ok(calls.some((c) => c.args.join(' ') === '--set-pref triggerShortcut ⌥⌘Space'))
+  assert.equal(ok.snapshot?.settings.triggerShortcut, '⌥⌘J')
+  assert.ok(calls.some((c) => c.args.join(' ') === '--set-pref triggerShortcut ⌥⌘J'))
 
   failWithConflict = true
-  const conflict = await svc.setTriggerShortcut('⌥⌘Space')
+  const conflict = await svc.setTriggerShortcut('⌥⌘J')
   assert.equal(conflict.ok, false)
   assert.match(conflict.message, /占用/)
   assert.equal(conflict.snapshot?.settings.triggerShortcutStatus, 'conflict')

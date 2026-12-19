@@ -30,13 +30,33 @@ export const DOUBLE_TAP_SHORTCUT_OPTIONS: readonly { value: DoubleTapShortcut; l
 ]
 
 export const TRIGGER_SHORTCUT_PRESETS: readonly string[] = [
-  '⌥⌘Space',
+  '⌥⌘J',
   '⌥⌘O',
   '⌃⌥O',
   'F6',
   'F7',
   '⌥⇧⌘S'
 ]
+
+/** 与 Swift TriggerShortcut.systemReservedShortcuts 保持一致：macOS 系统占用的常用组合（规范显示名）。 */
+export const RESERVED_SYSTEM_SHORTCUTS: Readonly<Record<string, string>> = {
+  '⌥⌘Space': 'Finder 搜索窗口（⌥⌘Space）',
+  '⌘Space': 'Spotlight 聚焦搜索（⌘Space）',
+  '⌃⌘Space': '表情与符号（⌃⌘Space）',
+  '⌃Space': '输入法切换（⌃Space）',
+  '⌃⌥Space': '输入法切换（⌃⌥Space）',
+  '⌘Tab': '切换应用（⌘Tab）',
+  '⇧⌘Tab': '切换应用（⇧⌘Tab）',
+  '⇧⌘3': '系统截图（⇧⌘3）',
+  '⇧⌘4': '系统截图（⇧⌘4）',
+  '⇧⌘5': '系统截图（⇧⌘5）',
+  '⌥⌘Esc': '强制退出（⌥⌘Esc）',
+  '⌃⌘Q': '锁定屏幕（⌃⌘Q）',
+  '⇧⌘Q': '注销（⇧⌘Q）',
+  '⌥⌘D': '显示/隐藏程序坞（⌥⌘D）'
+}
+
+export const MIN_TRIGGER_SHORTCUT_VERSION = '3.5.0'
 
 const DOUBLE_TAP_DISPLAY: Record<string, string> = {
   'double-option': '双击 ⌥',
@@ -93,12 +113,14 @@ export function formatTriggerShortcutDisplay(value: unknown): string {
  * 双击修饰键返回 double-option 等；组合键返回 ⌃⌥⇧⌘ 顺序 + 键名（如 ⌥⌘Space、⌥⌘F6、F6）。
  * 非法输入（纯字母/空格无修饰键、未知键名）返回 null。
  */
-export function normalizeTriggerShortcutInput(raw: unknown): string | null {
+function parseTriggerShortcutRaw(raw: unknown): { canonical: string; reservedReason: string | null } | null {
   if (typeof raw !== 'string') return null
   const text = raw.trim()
   if (!text) return null
   const lower = text.toLowerCase()
-  if (Object.prototype.hasOwnProperty.call(DOUBLE_TAP_DISPLAY, lower)) return lower
+  if (Object.prototype.hasOwnProperty.call(DOUBLE_TAP_DISPLAY, lower)) {
+    return { canonical: lower, reservedReason: null }
+  }
 
   const mods = new Set<string>()
   let keyPart = ''
@@ -135,7 +157,52 @@ export function normalizeTriggerShortcutInput(raw: unknown): string | null {
   const isFunctionKey = /^F([1-9]|1[0-2])$/.test(keyName)
   if (mods.size === 0 && !isFunctionKey) return null
   const prefix = MODIFIER_ORDER.filter((mod) => mods.has(mod)).join('')
-  return `${prefix}${keyName}`
+  const canonical = `${prefix}${keyName}`
+  const reservedReason = RESERVED_SYSTEM_SHORTCUTS[canonical] ?? null
+  return { canonical, reservedReason }
+}
+
+export function normalizeTriggerShortcutInput(raw: unknown): string | null {
+  const parsed = parseTriggerShortcutRaw(raw)
+  if (!parsed || parsed.reservedReason) return null
+  return parsed.canonical
+}
+
+/** 校验唤起快捷键并返回具体中文错误（合法返回 null；系统占用组合给出明确冲突原因）。 */
+export function triggerShortcutValidationError(raw: unknown): string | null {
+  if (typeof raw !== 'string' || !raw.trim()) {
+    return '非法唤起快捷键：（空）；支持 double-option / double-command / double-control / double-shift，或组合键如 ⌥⌘J、F6'
+  }
+  const parsed = parseTriggerShortcutRaw(raw)
+  if (!parsed) {
+    return `非法唤起快捷键：${raw}；支持 double-option / double-command / double-control / double-shift，或组合键如 ⌥⌘J、F6`
+  }
+  if (parsed.reservedReason) {
+    return `唤起快捷键 ${parsed.canonical} 已被 macOS 系统占用（${parsed.reservedReason}），请换一个组合，原快捷键保持不变。`
+  }
+  return null
+}
+
+function parseVersionParts(version: string | null): [number, number, number] | null {
+  if (!version) return null
+  const match = version.trim().match(/^(\d+)(?:\.(\d+))?(?:\.(\d+))?/)
+  if (!match) return null
+  return [
+    Number.parseInt(match[1], 10),
+    Number.parseInt(match[2] ?? '0', 10),
+    Number.parseInt(match[3] ?? '0', 10)
+  ]
+}
+
+/** 唤起快捷键自定义协议（3.5.0 起：--set-pref triggerShortcut、状态字段、录制浮窗）。 */
+export function isTriggerShortcutSupportedVersion(version: string | null): boolean {
+  const parts = parseVersionParts(version)
+  if (!parts) return false
+  const [major, minor, patch] = parts
+  const [minMajor, minMinor, minPatch] = MIN_TRIGGER_SHORTCUT_VERSION.split('.').map((n) => Number.parseInt(n, 10))
+  if (major !== minMajor) return major > minMajor
+  if (minor !== minMinor) return minor > minMinor
+  return patch >= minPatch
 }
 
 export function resolveTriggerShortcutDisplay(settings: Partial<HelperSettings> | undefined | null): string {
@@ -148,6 +215,8 @@ export function resolveTriggerShortcutDisplay(settings: Partial<HelperSettings> 
 export type A2OrcaSnapshot = {
   installed: boolean
   cliSupported: boolean
+  /** 3.5.0 起才支持唤起快捷键自定义 UI（旧版 3.0–3.4 只能双击 ⌥）。 */
+  triggerShortcutSupported?: boolean
   appPath: string
   version: string | null
   bundleIdentifier: string

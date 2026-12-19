@@ -14,8 +14,9 @@ function makeSnapshot(overrides: Partial<A2OrcaSnapshot> = {}): A2OrcaSnapshot {
   return {
     installed: true,
     cliSupported: true,
+    triggerShortcutSupported: true,
     appPath: '/Applications/A2Orca.app',
-    version: '3.0.0',
+    version: '3.5.0',
     bundleIdentifier: 'com.onorca.entry',
     helperRunning: true,
     helperPids: [4102],
@@ -301,10 +302,10 @@ test('renders configurable shortcut status, switches double modifier / combo pre
   let snap = makeSnapshot({
     settings: {
       ...makeSnapshot().settings,
-      triggerShortcut: '⌥⌘Space',
-      triggerShortcutDisplay: '⌥⌘Space',
+      triggerShortcut: '⌥⌘J',
+      triggerShortcutDisplay: '⌥⌘J',
       triggerShortcutStatus: 'conflict',
-      triggerShortcutMessage: '⌥⌘Space 已被其他程序占用（status=-9878）；已回退并保留上一个可用快捷键：双击 ⌥。'
+      triggerShortcutMessage: '⌥⌘J 已被其他程序占用（status=-9878）；已回退并保留上一个可用快捷键：双击 ⌥。'
     }
   })
   const shortcutWrites: string[] = []
@@ -343,7 +344,7 @@ test('renders configurable shortcut status, switches double modifier / combo pre
   view = await mount(panel, { host })
   assert.ok(view.find({ text: '唤起快捷键' }))
   assert.ok(view.find({ text: /当前生效/ }))
-  assert.ok(view.find({ text: /⌥⌘Space/ }))
+  assert.ok(view.find({ text: /⌥⌘J/ }))
   assert.ok(view.find({ text: /已被其他程序占用/ }))
   assert.ok(view.find({ text: /保留上一个可用快捷键/ }))
 
@@ -358,9 +359,9 @@ test('renders configurable shortcut status, switches double modifier / combo pre
   assert.deepEqual(shortcutWrites, ['double-command', 'F6'])
 
   // 手动输入并应用组合键
-  await view.type({ label: '组合键' }, 'option+command+space', { replace: true })
+  await view.type({ label: '组合键' }, 'option+command+j', { replace: true })
   await view.press({ role: 'button', text: '应用组合键' })
-  assert.deepEqual(shortcutWrites, ['double-command', 'F6', '⌥⌘Space'])
+  assert.deepEqual(shortcutWrites, ['double-command', 'F6', '⌥⌘J'])
 
   // 直接按下录制按钮调用 helper 的录制浮窗
   await view.press({ role: 'button', text: '直接按下录制' })
@@ -368,4 +369,66 @@ test('renders configurable shortcut status, switches double modifier / combo pre
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.warnings, [])
   assert.deepEqual(view.refusals, [])
+})
+
+test('renders upgrade prompt instead of shortcut controls for app 3.0-3.4 (triggerShortcutSupported=false)', async () => {
+  const snap = makeSnapshot({
+    version: '3.4.0',
+    triggerShortcutSupported: false,
+    settings: {
+      ...makeSnapshot().settings,
+      triggerShortcut: 'double-option',
+      triggerShortcutDisplay: '双击 ⌥',
+      triggerShortcutStatus: 'inactive',
+      triggerShortcutMessage: '当前 A2Orca 版本（v3.4.0）不支持自定义唤起快捷键，仍固定为双击 ⌥；请升级至 3.5.0。'
+    }
+  })
+  const host = mockHost({
+    requests: {
+      'a2orca.getSnapshot': () => snap,
+      'a2orca.listHistory': () => ({
+        entries: [],
+        stats: { total: 0, sent: 0, failed: 0, pending: 0 },
+        inspectedFiles: 0,
+        outboxDir: '/tmp/outbox'
+      })
+    }
+  })
+  view = await mount(panel, { host })
+  assert.ok(view.find({ text: '唤起快捷键' }))
+  assert.ok(view.find({ text: /不支持自定义唤起快捷键/ }))
+  assert.ok(view.find({ text: /3\.5\.0/ }))
+  assert.ok(view.find({ text: '需升级' }))
+  assert.equal(view.find({ label: '唤起方式' }), null)
+  assert.equal(view.find({ role: 'button', text: '直接按下录制' }), null)
+  assert.equal(view.find({ role: 'button', text: '应用组合键' }), null)
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.warnings, [])
+  assert.deepEqual(view.refusals, [])
+})
+
+test('panel rejects macOS reserved shortcut input locally without calling setTriggerShortcut', async () => {
+  let writes = 0
+  const host = mockHost({
+    requests: {
+      'a2orca.getSnapshot': () => makeSnapshot(),
+      'a2orca.listHistory': () => ({
+        entries: [],
+        stats: { total: 0, sent: 0, failed: 0, pending: 0 },
+        inspectedFiles: 0,
+        outboxDir: '/tmp/outbox'
+      }),
+      'a2orca.setTriggerShortcut': () => {
+        writes += 1
+        return { ok: true, message: 'ok' }
+      }
+    }
+  })
+  view = await mount(panel, { host })
+  await view.select({ label: '唤起方式' }, 'combo')
+  await view.type({ label: '组合键' }, 'option+command+space', { replace: true })
+  await view.press({ role: 'button', text: '应用组合键' })
+  assert.equal(writes, 0)
+  assert.ok(view.find({ text: /系统占用/ }))
+  assert.deepEqual(view.errors, [])
 })

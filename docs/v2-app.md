@@ -2,21 +2,21 @@
 
 *最后更新：2026-12-19*
 
-v1 的四个入口（Chrome 划词、Automator 服务、终端、管道）继续照旧可用。v2/v3 是同一套发送桥上的原生 macOS Helper App——3.0.0 起默认无感后台驻留（`Settings.showInDock` 默认 `false`，隐藏 Dock 图标，由仓库内 Orca 原生插件 `orca-plugin/` 接管底部状态栏与右侧栏控制台；用户先前已开启过 Dock 图标的继续保留偏好，也可在插件或控制台里随时切换）。在任意 App 里按下唤起快捷键（默认连续两下左或右 `⌥`；3.5.0 起可在 Orca 右侧栏 A2Orca 面板改为双击 `⌘` / `⌃` / `⇧` 或组合键如 `⌥⌘Space`、`F6`），默认静默抓取当前前台窗口截图（AppShot）与目标窗口的辅助功能（AX）文本树，若同时选中了文字也会并行抓出并标为「选中内容（重点强调）」一并附带 → 在鼠标边弹出浮动面板（先隐藏后台控制台、不把大窗口拉到前景，关闭或发送后自动把焦点还给来源 App）→ Enter 派活。
+v1 的四个入口（Chrome 划词、Automator 服务、终端、管道）继续照旧可用。v2/v3 是同一套发送桥上的原生 macOS Helper App——3.0.0 起默认无感后台驻留（`Settings.showInDock` 默认 `false`，隐藏 Dock 图标，由仓库内 Orca 原生插件 `orca-plugin/` 接管底部状态栏与右侧栏控制台；用户先前已开启过 Dock 图标的继续保留偏好，也可在插件或控制台里随时切换）。在任意 App 里按下唤起快捷键（默认连续两下左或右 `⌥`；3.5.0 起可在 Orca 右侧栏 A2Orca 面板改为双击 `⌘` / `⌃` / `⇧` 或组合键如 `⌥⌘J`、`F6`），默认静默抓取当前前台窗口截图（AppShot）与目标窗口的辅助功能（AX）文本树，若同时选中了文字也会并行抓出并标为「选中内容（重点强调）」一并附带 → 在鼠标边弹出浮动面板（先隐藏后台控制台、不把大窗口拉到前景，关闭或发送后自动把焦点还给来源 App）→ Enter 派活。
 
 两者共用一个发送桥 `~/.local/bin/a2orca`，所以 outbox、入口会话、失败重试、bot 列表全部一致，不存在第二套发送逻辑。v2/v3 也不装服务、不写 `~/Library/Services`、不改 Chrome 扩展。
 
 - Bundle ID：`com.onorca.entry`，显示名 `A2Orca`，Info.plist 保留 `LSUIElement=1`（确保静默启动不抢焦点），启动后按 `Settings.showInDock`（3.0.0 起默认 `false`）动态切换 `NSApp.setActivationPolicy(.regular / .accessory)`，默认无感隐藏 Dock 图标，也可在 Orca 插件面板或控制台里随时开启/关闭
 - 3.0.0 纯 CLI 协议（`app/Sources/HelperCLI.swift`）：在 `NSApplication` 启动前执行完直接 `exit`，零窗口、零激活，支持 `--defaults-suite` / `--config-path` / `--launch-agent-dir` / `--status-file`（及对应环境变量 `A2ORCA_DEFAULTS_SUITE`、`A2ORCA_CONFIG_PATH`、`A2ORCA_LAUNCH_AGENT_DIR`、`A2ORCA_HELPER_STATUS_PATH`）注入测试隔离路径：
   - **真实权限采集机制（`helper-status.json`）**：运行中的 Helper 本体在启动、激活、权限刷新、15s 定时刷新及收到偏好变更时，原子写入 `~/Library/Application Support/a2orca/helper-status.json`（含 `pid`、`version`、`bundleIdentifier`、`accessibilityTrusted`、`screenCaptureGranted`、`updatedAt`），退出时若 `pid` 归属自身则清理；CLI 子进程**绝不自调 `AXIsProcessTrusted()` / `CGPreflightScreenCaptureAccess()`**（避免 macOS TCC 将 CLI 子进程归属给父进程 Orca/终端而报假绿灯）。
-  - `A2Orca --status-json`：单行 JSON 输出 `version`、`bundleIdentifier`、`helperRunning`、`helperPids`、`accessibilityTrusted`、`screenCaptureGranted` 及 `settings`（`defaultNewChat`、`autoAppShot`、`showInDock`、`launchAtLogin`、`visionWindowText`、`targetBot`、`triggerShortcut`、`triggerShortcutDisplay`、`triggerShortcutStatus`、`triggerShortcutMessage`）；`triggerShortcut` 为当前生效快捷键的规范存储值（默认 `double-option`，组合键为 `⌥⌘Space` / `F6` 等），`triggerShortcutStatus` 为 `active` / `conflict` / `error` / `inactive` 并附中文提示；仅当 `helperRunning == true` 且状态文件 PID 属于存活 `helperPids` 且未过期（≤120s）时输出布尔权限值，其余情况（未运行、缺失、PID 不匹配、过期）一律输出 `null`
+  - `A2Orca --status-json`：单行 JSON 输出 `version`、`bundleIdentifier`、`helperRunning`、`helperPids`、`accessibilityTrusted`、`screenCaptureGranted` 及 `settings`（`defaultNewChat`、`autoAppShot`、`showInDock`、`launchAtLogin`、`visionWindowText`、`targetBot`、`triggerShortcut`、`triggerShortcutDisplay`、`triggerShortcutStatus`、`triggerShortcutMessage`）；`triggerShortcut` 为当前生效快捷键的规范存储值（默认 `double-option`，组合键为 `⌥⌘J` / `F6` 等），`triggerShortcutStatus` 为 `active` / `conflict` / `error` / `inactive` 并附中文提示；仅当 `helperRunning == true` 且状态文件 PID 属于存活 `helperPids` 且未过期（≤120s）时输出布尔权限值，其余情况（未运行、缺失、PID 不匹配、过期）一律输出 `null`
   - `A2Orca --set-pref <defaultNewChat|autoAppShot|showInDock|launchAtLogin|visionWindowText> <true|false>`：持久化后广播 `com.onorca.entry.prefsChanged` 分布式通知并携带 `object: "<key>=<true|false>"`，运行中的 Helper 主线程直接写入自身 `Settings`、即时更新 `NSApp.setActivationPolicy` 与 `helper-status.json`，彻底消除跨进程 `UserDefaults` 磁盘缓存延迟（`launchAtLogin` 走 `LaunchAgentManager`）
-  - `A2Orca --set-pref triggerShortcut <double-option|double-command|double-control|double-shift|⌥⌘Space|F6|...>`：3.5.0 起支持字符串快捷键配置；规范化为 HotKeySpec 写法后持久化并广播 `object: "triggerShortcut=<规范写法>"`。运行中的 Helper 立即切换监听（双击修饰键切 NSEvent 监听，组合键切 Carbon `RegisterEventHotKey`）；新快捷键冲突/失败时保留上一个可用快捷键，回写 `Settings.triggerShortcut` 并以非 0 退出码与中文原因反馈给调用方
+  - `A2Orca --set-pref triggerShortcut <double-option|double-command|double-control|double-shift|⌥⌘J|F6|...>`：3.5.0 起支持字符串快捷键配置；规范化为 HotKeySpec 写法后持久化并广播 `object: "triggerShortcut=<规范写法>"`。运行中的 Helper 立即切换监听（双击修饰键切 NSEvent 监听，组合键切 Carbon `RegisterEventHotKey`）；新快捷键冲突/失败时保留上一个可用快捷键，回写 `Settings.triggerShortcut` 并以非 0 退出码与中文原因反馈给调用方
   - `A2Orca --trigger recordShortcut`：打开原生快捷键录制浮窗，用户直接按下组合键即保存并即时生效（Esc 取消）
   - `A2Orca --open-privacy <accessibility|screen>`：打开对应 macOS 隐私设置页（仅由用户操作触发）
   - `A2Orca --trigger <compose|shot>`：通过 `com.onorca.entry.triggerCompose` / `triggerShot` 通知运行中的 Helper 触发派活或框选截图（未运行则返回非 0 与清晰报错）
 - 自带图标：`app/make-icon.sh` 把 `app/icon-source.png`（深蓝底虎鲸）裁成 macOS 圆角透明底 1024 PNG，再 `sips` + `iconutil` 打包成 `.icns`，`build.sh` 自动调用（没有第三方依赖）
-- 唤起快捷键：默认 **双击 `⌥`（连按两下左或右 Option）**；3.5.0 起可在 Orca 右侧栏 A2Orca 面板实时改为双击 `⌘` / `⌃` / `⇧`（左右键都识别），或 Carbon 组合键（预设 + 直接按下录制，如 `⌥⌘Space`、`F6`）。双击修饰键沿用辅助功能权限；组合键走 Carbon 全局热键，不需要辅助功能权限。组合键被其他程序占用或注册失败时，面板与 `--status-json` 会显示明确的冲突/失败原因，并自动回退保留上一个可用快捷键。默认自动附带当前前台窗口截图（AppShot）与窗口文字（全量 AX + 本机 Vision OCR 合并），有选字一并附带作为重点强调（面板内提供窗口文字预览与「移除窗口文字」一键只发截图、「框选」一键换局部截图与「×」一键移除截图；控制台可关闭「默认附带窗口截图」回退到无选字手动框选模式，并可选开启「视觉模型补充窗口文字」默认关闭）
+- 唤起快捷键：默认 **双击 `⌥`（连按两下左或右 Option）**；3.5.0 起可在 Orca 右侧栏 A2Orca 面板实时改为双击 `⌘` / `⌃` / `⇧`（左右键都识别），或 Carbon 组合键（预设 + 直接按下录制，如 `⌥⌘J`、`F6`）。双击修饰键沿用辅助功能权限；组合键走 Carbon 全局热键，触发本身不需要辅助功能权限，抓取选中文字仍需辅助功能。系统占用组合（如 `⌥⌘Space`、`⌘Space`、`⌘Tab`）会被拦截并提示原因，不覆盖原设置；预设已移除 `⌥⌘Space`。组合键被其他程序占用或注册失败时，面板与 `--status-json` 会显示明确的冲突/失败原因，并自动回退保留上一个可用快捷键。缺少权限且没有选中文字和窗口截图时只发轻量系统通知，不弹空面板。默认自动附带当前前台窗口截图（AppShot）与窗口文字（全量 AX + 本机 Vision OCR 合并），有选字一并附带作为重点强调（面板内提供窗口文字预览与「移除窗口文字」一键只发截图、「框选」一键换局部截图与「×」一键移除截图；控制台可关闭「默认附带窗口截图」回退到无选字手动框选模式，并可选开启「视觉模型补充窗口文字」默认关闭）
 - 控制台主窗口（`DashboardWindowController`）：点 Dock 图标（仅开启 Dock 时）/ Spotlight / 菜单栏「打开控制台…」/ `A2Orca --show` 打开，统一承载顶部状态条 + 「状态与设置」/「历史记录」双标签页；点红叉或 `⌘W` 仅隐藏窗口，绝不退出后台进程
 - 源码：`app/Sources/*.swift`（AppKit + Carbon + CoreGraphics，无第三方依赖）
 
@@ -127,7 +127,7 @@ App 不会跑 `tccutil`、不会改系统库文件，只在首次引导或触发
 
 ## 怎么用：唤起快捷键（默认双击 `⌥`）附带 AppShot + 选中文字强调
 
-**默认唤起快捷键：双击 `⌥`（连按两下左或右 Option 键）；3.5.0 起在 Orca 右侧栏 A2Orca 面板「常规设置 → 唤起快捷键」可改为双击 `⌘`/`⌃`/`⇧`（左或右键都识别）或组合键（预设 + 直接按下录制，如 `⌥⌘Space`、`F6`）**
+**默认唤起快捷键：双击 `⌥`（连按两下左或右 Option 键）；3.5.0 起在 Orca 右侧栏 A2Orca 面板「常规设置 → 唤起快捷键」可改为双击 `⌘`/`⌃`/`⇧`（左或右键都识别）或组合键（预设 + 直接按下录制，如 `⌥⌘J`、`F6`）**
 
 - 判定阈值：两次完整「按下→松开」，每次按住 `≤ 0.35s`、两次间隔 `≤ 0.35s`，触发后进入 `0.50s` 冷却期防三击抖动。
 - 零误触发保护：双击修饰键过程中只要夹杂其他修饰键（如双击 `⌥` 时按了 `⌘`，即 `⌥⌘O`）、任意普通按键（如 `⌥+←` 跳词、`⌥+e` 输入符号）或鼠标点击/拖拽（如 `⌥+拖拽`），状态机立即重置，绝不误触发；`CapsLock` 不影响双击。

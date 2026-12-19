@@ -34,11 +34,18 @@ extension HotKeySpec {
         "SPACE": kVK_Space, "TAB": kVK_Tab, "RETURN": kVK_Return, "ESC": kVK_Escape,
     ]
 
-    /// 键码 → 名字（keyCodes 的反查）。
+    /// 键码 → 规范显示名（keyCodes 的反查）；与 orca-plugin/src/protocol.ts 的 KEY_NAMES 保持一致。
     static let keyNames: [UInt32: String] = {
         var out: [UInt32: String] = [:]
-        for (name, code) in keyCodes where name != "SPACE" { out[UInt32(code)] = name }
-        if let space = keyCodes["SPACE"] { out[UInt32(space)] = "Space" }
+        for (name, code) in keyCodes {
+            switch name {
+            case "SPACE": out[UInt32(code)] = "Space"
+            case "TAB": out[UInt32(code)] = "Tab"
+            case "RETURN": out[UInt32(code)] = "Return"
+            case "ESC": out[UInt32(code)] = "Esc"
+            default: out[UInt32(code)] = name
+            }
+        }
         return out
     }()
 

@@ -308,7 +308,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
 
     private func ensureDashboard() -> DashboardWindowController {
         if let dashboard { return dashboard }
-        let controller = DashboardWindowController()
+        let controller = DashboardWindowController(
+            shortcutStatusProvider: { [weak self] in self?.shortcutMonitor?.status }
+        )
         controller.onTryDispatch = { [weak self] in
             self?.triggerUnified(source: .manual)
         }

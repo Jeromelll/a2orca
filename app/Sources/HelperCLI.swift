@@ -169,6 +169,8 @@ struct HelperCLIOptions: Equatable {
     var statusFilePath: String?
     var bundleIdOverride: String?
     var notifyNameOverride: String?
+    /// --set-pref triggerShortcut 等待运行中 Helper 确认的超时秒数（默认 2.5s）。
+    var shortcutConfirmTimeout: TimeInterval = 2.5
 
     var isIsolated: Bool {
         defaultsSuite != nil || launchAgentDir != nil
@@ -271,6 +273,11 @@ struct HelperCLIDependencies {
     var nowProvider: () -> Date
     var postDistributedNotification: (_ name: String, _ object: String?) -> Void
     var openPrivacyPane: (_ accessibility: Bool) -> Void
+    /// 等待 Helper 确认时的休眠实现（测试可注入短休眠，生产为 usleep）。
+    var sleepFor: (TimeInterval) -> Void = { interval in
+        let clamped = max(0, min(interval, 1.0))
+        usleep(UInt32(clamped * 1_000_000))
+    }
 
     static func live() -> HelperCLIDependencies {
         HelperCLIDependencies(
@@ -504,28 +511,47 @@ enum HelperCLI {
         return (key, .bool(value))
     }
 
+    enum ShortcutApplyWaitResult: Equatable {
+        case confirmed(HelperStatusRecord)
+        case rejected(HelperStatusRecord)
+        case timedOut
+    }
+
+    /// 按「期望值 + 时间戳 + 注册状态」确认 Helper 是否真的应用了本次请求：
+    /// - active 且 triggerShortcut 等于期望规范值、updatedAt 不早于请求发出时刻 → 成功；
+    /// - conflict/error 且状态落在本次请求之后并指明期望快捷键（消息含期望显示名）→ 失败；
+    /// - 其余（包括 15s 定时写入的旧 active 记录）一律继续等待，绝不误判成功。
     private static func waitForShortcutApply(
         statusURL: URL,
         runningPids: [Int32],
-        before: HelperStatusRecord?,
-        timeout: TimeInterval = 2.5
-    ) -> HelperStatusRecord? {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            usleep(25_000)
-            guard let record = HelperStatusStore.read(from: statusURL),
-                  runningPids.contains(record.pid),
-                  record.triggerShortcutStatus != nil
-            else { continue }
-            let changed = record.updatedAt != before?.updatedAt
-                || record.triggerShortcut != before?.triggerShortcut
-                || record.triggerShortcutStatus != before?.triggerShortcutStatus
-                || record.triggerShortcutMessage != before?.triggerShortcutMessage
-            if changed || before == nil {
-                return record
+        expectedCanonical: String,
+        expectedDisplay: String,
+        requestedAt: Date,
+        timeout: TimeInterval,
+        sleepFor: (TimeInterval) -> Void
+    ) -> ShortcutApplyWaitResult {
+        let deadline = Date().addingTimeInterval(max(0, timeout))
+        let freshnessFloor = requestedAt.addingTimeInterval(-0.05)
+        while true {
+            if let record = HelperStatusStore.read(from: statusURL),
+               runningPids.contains(record.pid),
+               let updated = HelperStatusStore.parseISO8601(record.updatedAt),
+               updated >= freshnessFloor {
+                let state = record.triggerShortcutStatus ?? ""
+                let storedCanonical = record.triggerShortcut.flatMap { TriggerShortcut.parse($0)?.storageValue }
+                if state == "active" && storedCanonical == expectedCanonical {
+                    return .confirmed(record)
+                }
+                if state == "conflict" || state == "error" {
+                    let message = record.triggerShortcutMessage ?? ""
+                    if message.contains(expectedDisplay) || message.contains(expectedCanonical) {
+                        return .rejected(record)
+                    }
+                }
             }
+            if Date() >= deadline { return .timedOut }
+            sleepFor(0.025)
         }
-        return nil
     }
 
     /// 执行纯 CLI 子命令（不会初始化 NSApplication，不会自调 TCC API，也不会弹任何窗口）。
@@ -639,68 +665,91 @@ enum HelperCLI {
             }
 
             if key == .triggerShortcut {
+                if let message = TriggerShortcut.validationError(for: valueRaw) {
+                    return HelperCLIResult(
+                        exitCode: 2,
+                        stdout: "",
+                        stderr: message + "\n"
+                    )
+                }
                 guard let rawShortcut = valueRaw,
                       let parsedShortcut = TriggerShortcut.parse(rawShortcut)
                 else {
                     return HelperCLIResult(
                         exitCode: 2,
                         stdout: "",
-                        stderr: "非法唤起快捷键：\(valueRaw ?? "(空)")；支持 double-option / double-command / double-control / double-shift，或组合键如 ⌥⌘Space、F6\n"
+                        stderr: "非法唤起快捷键：\(valueRaw ?? "(空)")；支持 double-option / double-command / double-control / double-shift，或组合键如 ⌥⌘J、F6\n"
                     )
                 }
                 let canonical = parsedShortcut.storageValue
+                let expectedDisplay = parsedShortcut.displayText
                 let statusURL = HelperStatusStore.statusURL(overridePath: options.statusFilePath, env: env)
-                let beforeRecord = HelperStatusStore.read(from: statusURL)
+                let previousRaw = Settings.storage.string(forKey: "triggerShortcut")
+                let rollbackShortcut = TriggerShortcut.resolve(previousRaw)
+                let rollbackCanonical = rollbackShortcut.storageValue
+                let notificationName = options.notifyNameOverride ?? A2OrcaNotification.prefsChanged
                 Settings.triggerShortcut = canonical
                 Settings.storage.synchronize()
 
                 let payloadObject = formatTextPrefNotificationObject(key: key, value: canonical)
+                let requestedAt = Date()
                 var shouldWaitForHelper = false
                 if let customName = options.notifyNameOverride {
                     dependencies.postDistributedNotification(customName, payloadObject)
                 } else if !options.isIsolated {
-                    dependencies.postDistributedNotification(A2OrcaNotification.prefsChanged, payloadObject)
+                    dependencies.postDistributedNotification(notificationName, payloadObject)
                     shouldWaitForHelper = true
+                }
+
+                func rollbackSettings() {
+                    if let previousRaw {
+                        Settings.storage.set(previousRaw, forKey: "triggerShortcut")
+                    } else {
+                        Settings.storage.removeObject(forKey: "triggerShortcut")
+                    }
+                    Settings.storage.synchronize()
                 }
 
                 if shouldWaitForHelper {
                     let runningPids = dependencies.runningPidsProvider(bundleID)
                     if !runningPids.isEmpty {
-                        guard let record = waitForShortcutApply(
+                        let waitResult = waitForShortcutApply(
                             statusURL: statusURL,
                             runningPids: runningPids,
-                            before: beforeRecord
-                        ) else {
+                            expectedCanonical: canonical,
+                            expectedDisplay: expectedDisplay,
+                            requestedAt: requestedAt,
+                            timeout: options.shortcutConfirmTimeout,
+                            sleepFor: dependencies.sleepFor
+                        )
+                        switch waitResult {
+                        case .confirmed(let record):
+                            let stored = record.triggerShortcut.flatMap { TriggerShortcut.parse($0) } ?? parsedShortcut
+                            Settings.triggerShortcut = stored.storageValue
+                            Settings.storage.synchronize()
+                            return HelperCLIResult(
+                                exitCode: 0,
+                                stdout: "{\"ok\":true,\"key\":\"triggerShortcut\",\"value\":\"\(stored.storageValue)\"}\n",
+                                stderr: ""
+                            )
+                        case .rejected(let record):
+                            // Helper 已回退并保留上一个可用快捷键；CLI 侧同样回滚 Settings，确保原设置不丢。
+                            rollbackSettings()
+                            let message = record.triggerShortcutMessage ?? "唤起快捷键切换失败。"
+                            return HelperCLIResult(exitCode: 1, stdout: "", stderr: "\(message)\n")
+                        case .timedOut:
+                            rollbackSettings()
+                            // 超时后补发回滚通知：若 Helper 稍后才处理到原请求，会按回滚值恢复，避免两边不一致。
+                            dependencies.postDistributedNotification(
+                                notificationName,
+                                formatTextPrefNotificationObject(key: key, value: rollbackCanonical)
+                            )
                             return HelperCLIResult(
                                 exitCode: 1,
                                 stdout: "",
-                                stderr: "唤起快捷键切换未确认生效：运行中的 A2Orca Helper 没有上报新的快捷键状态，请稍后重试。\n"
+                                stderr: "唤起快捷键切换未确认生效：运行中的 A2Orca Helper 没有在限定时间内上报「\(canonical)」为 active 状态，已回滚为 \(rollbackShortcut.displayText)。请稍后重试。\n"
                             )
                         }
-                        let state = record.triggerShortcutStatus ?? "inactive"
-                        if state == "conflict" || state == "error" {
-                            Settings.storage.synchronize()
-                            let message = record.triggerShortcutMessage ?? "唤起快捷键切换失败。"
-                            return HelperCLIResult(exitCode: 1, stdout: "", stderr: "\(message)\n")
-                        }
-                        if state == "active" {
-                            if let storedRaw = record.triggerShortcut, let stored = TriggerShortcut.parse(storedRaw) {
-                                Settings.triggerShortcut = stored.storageValue
-                                Settings.storage.synchronize()
-                                return HelperCLIResult(
-                                    exitCode: 0,
-                                    stdout: "{\"ok\":true,\"key\":\"triggerShortcut\",\"value\":\"\(stored.storageValue)\"}\n",
-                                    stderr: ""
-                                )
-                            }
-                            return HelperCLIResult(
-                                exitCode: 0,
-                                stdout: "{\"ok\":true,\"key\":\"triggerShortcut\",\"value\":\"\(canonical)\"}\n",
-                                stderr: ""
-                            )
-                        }
-                        let message = record.triggerShortcutMessage ?? "唤起快捷键尚未生效。"
-                        return HelperCLIResult(exitCode: 1, stdout: "", stderr: "\(message)\n")
                     }
                 }
 

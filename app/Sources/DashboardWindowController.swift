@@ -63,6 +63,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
     private let retryHandler: RetryHandler
     private let sweepHandler: SweepHandler
     private let historyLoadQueue: DispatchQueue?
+    private let shortcutStatusProvider: (() -> TriggerShortcutStatus?)?
 
     // 顶部常驻状态条
     private let statusDot = NSTextField(labelWithString: "●")
@@ -143,7 +144,8 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
         saveTargetBotHandler: SaveTargetBotHandler? = nil,
         retryHandler: RetryHandler? = nil,
         sweepHandler: SweepHandler? = nil,
-        historyLoadQueue: DispatchQueue? = DispatchQueue.global(qos: .userInitiated)
+        historyLoadQueue: DispatchQueue? = DispatchQueue.global(qos: .userInitiated),
+        shortcutStatusProvider: (() -> TriggerShortcutStatus?)? = nil
     ) {
         self.historyStore = historyStore
         self.launchAgentManager = launchAgentManager
@@ -152,6 +154,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
         self.accessibilityProvider = accessibilityProvider
         self.screenCaptureProvider = screenCaptureProvider
         self.historyLoadQueue = historyLoadQueue
+        self.shortcutStatusProvider = shortcutStatusProvider
         self.saveTargetBotHandler = saveTargetBotHandler ?? { bot, completion in
             if let configURL {
                 DispatchQueue.global(qos: .userInitiated).async {
@@ -688,19 +691,49 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
         let accessibility = accessibilityProvider()
         let screen = screenCaptureProvider()
 
-        let shortcut = Settings.triggerShortcutResolved
+        let configuredShortcut = Settings.triggerShortcutResolved
+        let monitorStatus = shortcutStatusProvider?()
+        let shortcut = monitorStatus?.shortcut ?? configuredShortcut
         let shortcutDisplay = shortcut.displayText
         let requiresAccessibility = shortcut.requiresAccessibility
-        statusDot.textColor = (accessibility || !requiresAccessibility) ? .systemGreen : .systemOrange
         let modeText = Settings.autoAppShot
             ? "默认附带窗口截图，有选字一并强调"
             : "有选字发文字，没选字进框选截图"
-        if requiresAccessibility {
-            statusLineLabel.stringValue = accessibility
-                ? "运行中 · \(shortcutDisplay) 监听已激活（\(modeText)）"
-                : "运行中 · 需授予辅助功能权限后\(shortcutDisplay)才会生效"
-        } else {
-            statusLineLabel.stringValue = "运行中 · \(shortcutDisplay) 全局热键监听已激活（\(modeText)）"
+        var conflictNotice: String?
+        switch monitorStatus?.state {
+        case .active:
+            statusDot.textColor = (accessibility || !requiresAccessibility) ? .systemGreen : .systemOrange
+            if requiresAccessibility {
+                statusLineLabel.stringValue = accessibility
+                    ? "运行中 · \(shortcutDisplay) 监听已激活（\(modeText)）"
+                    : "运行中 · 需授予辅助功能权限后\(shortcutDisplay)才会生效"
+            } else {
+                statusLineLabel.stringValue = "运行中 · \(shortcutDisplay) 全局热键监听已激活（\(modeText)）"
+            }
+        case .conflict:
+            statusDot.textColor = .systemOrange
+            let message = monitorStatus?.message ?? "\(shortcutDisplay) 已被占用。"
+            conflictNotice = message
+            statusLineLabel.stringValue = "运行中 · 快捷键冲突：\(message)"
+        case .error:
+            statusDot.textColor = .systemRed
+            let message = monitorStatus?.message ?? "\(shortcutDisplay) 注册失败。"
+            conflictNotice = message
+            statusLineLabel.stringValue = "运行中 · 快捷键不可用：\(message)"
+        case .inactive:
+            statusDot.textColor = .systemOrange
+            let message = monitorStatus?.message ?? "唤起快捷键尚未初始化。"
+            conflictNotice = message
+            statusLineLabel.stringValue = "运行中 · 唤起快捷键未生效：\(message)"
+        case .none:
+            statusDot.textColor = (accessibility || !requiresAccessibility) ? .systemGreen : .systemOrange
+            if requiresAccessibility {
+                statusLineLabel.stringValue = accessibility
+                    ? "运行中 · \(shortcutDisplay) 监听已激活（\(modeText)）"
+                    : "运行中 · 需授予辅助功能权限后\(shortcutDisplay)才会生效"
+            } else {
+                statusLineLabel.stringValue = "运行中 · \(shortcutDisplay) 全局热键监听已激活（\(modeText)）"
+            }
         }
 
         if requiresAccessibility {
@@ -715,6 +748,9 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
         accessibilityLabel.textColor = accessibility ? .labelColor : (requiresAccessibility ? .systemOrange : .secondaryLabelColor)
         accessibilityButton.title = accessibility ? "打开设置" : "去授权"
         permNoteLabel.stringValue = permissionNoteText(shortcut: shortcut)
+
+        let baseHint = shortcutHintText(shortcut: shortcut)
+        shortcutHintLabel.stringValue = conflictNotice.map { "\(baseHint)\n快捷键状态：\($0)" } ?? baseHint
 
         screenCaptureLabel.stringValue = screen
             ? "✅ 屏幕录制：已授权（无选字时自动进入框选截图）"
@@ -757,7 +793,12 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
         dockSwitch.state = Settings.showInDock ? .on : .off
         launchSwitch.state = launchAgentManager.isEnabled ? .on : .off
         let shortcut = Settings.triggerShortcutResolved
-        shortcutHintLabel.stringValue = shortcutHintText(shortcut: shortcut)
+        let baseHint = shortcutHintText(shortcut: shortcut)
+        if let monitorStatus = shortcutStatusProvider?(), monitorStatus.state != .active {
+            shortcutHintLabel.stringValue = "\(baseHint)\n快捷键状态：\(monitorStatus.message)"
+        } else {
+            shortcutHintLabel.stringValue = baseHint
+        }
         autoAppShotNoteLabel.stringValue = autoAppShotNoteText(shortcut: shortcut.displayText)
         permNoteLabel.stringValue = permissionNoteText(shortcut: shortcut)
     }

@@ -165,16 +165,15 @@ enum Settings {
     }
 
     /// 唤起快捷键：默认双击 ⌥（"double-option"）；双击修饰键存 "double-option" / "double-command" /
-    /// "double-control" / "double-shift"，组合键存 HotKeySpec 规范写法（如 "⌥⌘Space"、"F6"）。
-    /// 缺失该键的旧偏好与非法值一律回退默认双击 ⌥。
+    /// "double-control" / "double-shift"，组合键存 HotKeySpec 规范写法（如 "⌥⌘J"、"F6"）。
+    /// 缺失该键的旧偏好与非法值一律回退默认双击 ⌥；写入非法/系统占用值时不覆盖原设置。
     static var triggerShortcut: String {
         get {
             let raw = storage.string(forKey: "triggerShortcut")
             return TriggerShortcut.parse(raw)?.storageValue ?? TriggerShortcut.defaultShortcut.storageValue
         }
         set {
-            let canonical = TriggerShortcut.parse(newValue)?.storageValue
-                ?? TriggerShortcut.defaultShortcut.storageValue
+            guard let canonical = TriggerShortcut.parse(newValue)?.storageValue else { return }
             storage.set(canonical, forKey: "triggerShortcut")
         }
     }
@@ -184,7 +183,7 @@ enum Settings {
         TriggerShortcut.parse(storage.string(forKey: "triggerShortcut")) ?? .defaultShortcut
     }
 
-    /// 当前唤起快捷键的展示名（如「双击 ⌥」或「⌥⌘Space」）。
+    /// 当前唤起快捷键的展示名（如「双击 ⌥」或「⌥⌘J」）。
     static var triggerShortcutDisplay: String {
         triggerShortcutResolved.displayText
     }
