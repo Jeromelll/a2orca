@@ -56,7 +56,7 @@ swiftc \
   -o "$BIN" \
   "$APP_DIR"/Sources/*.swift
 
-# 图标：一段内置的 CoreGraphics 画图代码 → 1024 PNG → iconutil 打包成 .icns。
+# 图标：app/icon-source.png → 圆角透明底 1024 PNG → iconutil 打包成 .icns。
 "$APP_DIR/make-icon.sh" --out "$OUT"
 cp "$OUT/$NAME.icns" "$BUNDLE/Contents/Resources/$NAME.icns"
 

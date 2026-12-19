@@ -13,7 +13,7 @@ v1 的四个入口（Chrome 划词、Automator 服务、终端、管道）继续
   - `A2Orca --set-pref <defaultNewChat|autoAppShot|showInDock|launchAtLogin|visionWindowText> <true|false>`：持久化后广播 `com.onorca.entry.prefsChanged` 分布式通知并携带 `object: "<key>=<true|false>"`，运行中的 Helper 主线程直接写入自身 `Settings`、即时更新 `NSApp.setActivationPolicy` 与 `helper-status.json`，彻底消除跨进程 `UserDefaults` 磁盘缓存延迟（`launchAtLogin` 走 `LaunchAgentManager`）
   - `A2Orca --open-privacy <accessibility|screen>`：打开对应 macOS 隐私设置页（仅由用户操作触发）
   - `A2Orca --trigger <compose|shot>`：通过 `com.onorca.entry.triggerCompose` / `triggerShot` 通知运行中的 Helper 触发派活或框选截图（未运行则返回非 0 与清晰报错）
-- 自带图标：`app/make-icon.sh` 用一段内置的 CoreGraphics 画图代码出 1024 PNG，再 `sips` + `iconutil` 打包成 `.icns`，`build.sh` 自动调用（没有第三方依赖）
+- 自带图标：`app/make-icon.sh` 把 `app/icon-source.png`（深蓝底虎鲸）裁成 macOS 圆角透明底 1024 PNG，再 `sips` + `iconutil` 打包成 `.icns`，`build.sh` 自动调用（没有第三方依赖）
 - 唯一主操作：**双击 `⌥`（连按两下 Option）**——默认自动附带当前前台窗口截图（AppShot）与窗口文字（全量 AX + 本机 Vision OCR 合并），有选字一并附带作为重点强调（面板内提供窗口文字预览与「移除窗口文字」一键只发截图、「框选」一键换局部截图与「×」一键移除截图；控制台可关闭「默认附带窗口截图」回退到无选字手动框选模式，并可选开启「视觉模型补充窗口文字」默认关闭）
 - 控制台主窗口（`DashboardWindowController`）：点 Dock 图标（仅开启 Dock 时）/ Spotlight / 菜单栏「打开控制台…」/ `A2Orca --show` 打开，统一承载顶部状态条 + 「状态与设置」/「历史记录」双标签页；点红叉或 `⌘W` 仅隐藏窗口，绝不退出后台进程
 - 源码：`app/Sources/*.swift`（AppKit + Carbon + CoreGraphics，无第三方依赖）
