@@ -527,16 +527,24 @@ export default function A2OrcaControlPanel() {
               <Row gap="xs" align="center">
                 <Text size="xs" muted>当前生效：{currentShortcutDisplay}</Text>
                 <Badge tone={shortcutSupported ? shortcutStatusView.tone : 'warning'}>
-                  {shortcutSupported ? shortcutStatusView.label : '需升级'}
+                  {shortcutSupported ? shortcutStatusView.label : snap.installed ? '需升级' : '需安装'}
                 </Badge>
               </Row>
             </Row>
             {!shortcutSupported ? (
-              <Callout tone="warning" title="请升级 A2Orca" icon="warning">
-                <Text size="xs">
-                  当前 A2Orca 版本（v{snap.version ?? '未知'}）不支持自定义唤起快捷键，仍固定为双击 ⌥；升级到 3.5.0 后可在此选择双击修饰键或组合键。
-                </Text>
-              </Callout>
+              snap.installed ? (
+                <Callout tone="warning" title="请升级 A2Orca" icon="warning">
+                  <Text size="xs">
+                    {`当前 A2Orca 版本（${snap.version ? `v${snap.version}` : '未知版本'}）不支持自定义唤起快捷键，仍固定为双击 ⌥；升级到 3.5.0 后可在此选择双击修饰键或组合键。`}
+                  </Text>
+                </Callout>
+              ) : (
+                <Callout tone="warning" title="请先安装 A2Orca" icon="warning">
+                  <Text size="xs">
+                    未检测到已安装的 A2Orca，当前无法使用自定义唤起快捷键；A2Orca 3.5.0 起支持在此选择双击修饰键或组合键，请先运行 ./app/install.sh 安装。
+                  </Text>
+                </Callout>
+              )
             ) : (
               <>
                 {shortcutStatus === 'conflict' || shortcutStatus === 'error' ? (

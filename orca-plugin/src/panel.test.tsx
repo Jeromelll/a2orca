@@ -195,6 +195,7 @@ test('renders uninstalled fallback state and disables helper-only controls', asy
         makeSnapshot({
           installed: false,
           cliSupported: false,
+          triggerShortcutSupported: false,
           version: null,
           helperRunning: false,
           helperPids: [],
@@ -215,6 +216,12 @@ test('renders uninstalled fallback state and disables helper-only controls', asy
   view = await mount(panel, { host })
   assert.ok(view.find({ text: '未安装' }))
   assert.ok(view.find({ text: /install\.sh/ }))
+  assert.ok(view.find({ text: /未检测到已安装的 A2Orca/ }))
+  assert.ok(view.find({ text: /3\.5\.0 起支持在此选择双击修饰键或组合键/ }))
+  assert.ok(view.find({ text: '需安装' }))
+  assert.ok(view.findAll({ type: 'Callout' }).some((callout) => callout.props.title === '请先安装 A2Orca'))
+  assert.equal(view.findAll({ type: 'Callout' }).some((callout) => callout.props.title === '请升级 A2Orca'), false)
+  assert.equal(view.find({ text: /v未知/ }), null)
   assert.ok(view.find({ label: '暂无发送记录' }))
   assert.equal(view.find({ role: 'button', text: '启动 Helper' })?.disabled, true)
   assert.equal(view.find({ role: 'button', text: '框选截图' })?.disabled, true)
@@ -396,7 +403,9 @@ test('renders upgrade prompt instead of shortcut controls for app 3.0-3.4 (trigg
   })
   view = await mount(panel, { host })
   assert.ok(view.find({ text: '唤起快捷键' }))
+  assert.ok(view.findAll({ type: 'Callout' }).some((callout) => callout.props.title === '请升级 A2Orca'))
   assert.ok(view.find({ text: /不支持自定义唤起快捷键/ }))
+  assert.ok(view.find({ text: /当前 A2Orca 版本（v3\.4\.0）/ }))
   assert.ok(view.find({ text: /3\.5\.0/ }))
   assert.ok(view.find({ text: '需升级' }))
   assert.equal(view.find({ label: '唤起方式' }), null)
