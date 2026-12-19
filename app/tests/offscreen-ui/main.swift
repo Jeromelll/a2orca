@@ -3484,6 +3484,123 @@ do {
 }
 
 
+// 5.2d Bot 名精确匹配：NFC 配置不能命中 NFD Bot（Swift String 规范等价陷阱），Dashboard 选择不误选
+do {
+    let nfdName = "cafe\u{0301}"
+    let nfcName = "caf\u{00E9}"
+    let nfcRoot = v22TmpDir.appendingPathComponent("bot-enum-nfc")
+    let nfcBotDir = nfcRoot.appendingPathComponent("bot-a")
+    try? fm.createDirectory(at: nfcBotDir, withIntermediateDirectories: true)
+    try? "{\"name\":\"\(nfdName)\",\"agent\":\"pi\"}".write(
+        to: nfcBotDir.appendingPathComponent("bot.json"),
+        atomically: true,
+        encoding: .utf8
+    )
+    let nfcCfgDir = v22TmpDir.appendingPathComponent("bot-enum-nfc-cfg")
+    try? fm.createDirectory(at: nfcCfgDir, withIntermediateDirectories: true)
+    let nfcCfgURL = nfcCfgDir.appendingPathComponent("config.json")
+    try? "{\"targetBot\":\"\(nfcName)\",\"entryChats\":{}}".write(
+        to: nfcCfgURL,
+        atomically: true,
+        encoding: .utf8
+    )
+    let onlyNfdBots = BotCatalog.load(env: ["A2ORCA_BOTS_DIR": nfcRoot.path])
+    check(
+        "BotCatalog 精确匹配：唯一 Bot 为 NFD、config.targetBot 为 NFC 时解析到真实 NFD 名",
+        onlyNfdBots.map(\.name) == [nfdName]
+            && BotCatalog.configuredTargetBot(configURL: nfcCfgURL) == nfcName
+            && BotCatalog.resolveDefaultBot(bots: onlyNfdBots, configured: nfcName) == nfdName
+            && Settings.initialBot(bots: onlyNfdBots, configured: nfcName) == nfdName
+            && ComposePanelController.autoRouteBot(bots: onlyNfdBots, configured: nfcName) == nfdName
+            && BotCatalog.indexOfBot(named: nfcName, in: onlyNfdBots) == nil
+            && BotCatalog.indexOfBot(named: nfdName, in: onlyNfdBots) == 0,
+        "resolved=\(BotCatalog.resolveDefaultBot(bots: onlyNfdBots, configured: nfcName))"
+    )
+
+    // Dashboard：配置 NFC 但只有 NFD Bot 时选中真实 NFD；同时存在两个等价名时按精确码点选择，不误选另一个。
+    let dashOutbox = v22TmpDir.appendingPathComponent("bot-enum-nfc-outbox")
+    try? fm.createDirectory(at: dashOutbox, withIntermediateDirectories: true)
+    var savedBots: [String] = []
+    let dash = DashboardWindowController(
+        historyStore: HistoryStore(directory: dashOutbox),
+        launchAgentManager: LaunchAgentManager(agentsDirectory: v22TmpDir.appendingPathComponent("bot-enum-nfc-agents")),
+        configURL: nfcCfgURL,
+        botsProvider: { onlyNfdBots },
+        accessibilityProvider: { true },
+        screenCaptureProvider: { true },
+        saveTargetBotHandler: { bot, completion in
+            savedBots.append(bot)
+            completion(.success(()))
+        },
+        retryHandler: { _, completion in
+            completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
+        },
+        sweepHandler: { completion in
+            completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
+        },
+        historyLoadQueue: nil
+    )
+    dash.prepareOffscreenForTesting()
+    check(
+        "Dashboard 配置 NFC 但唯一 Bot 是 NFD 时选中真实 NFD 名",
+        BotCatalog.botNamesEqual(dash.testSelectedBotTitle, nfdName),
+        "selected=\(dash.testSelectedBotTitle)"
+    )
+    dash.testSelectBot(named: nfdName)
+    check(
+        "Dashboard 按精确名字保存 NFD Bot（不会保存不存在的 NFC 名）",
+        savedBots == [nfdName],
+        "saved=\(savedBots)"
+    )
+
+    let bothRoot = v22TmpDir.appendingPathComponent("bot-enum-both")
+    let nfdDir = bothRoot.appendingPathComponent("bot-a")
+    let nfcDir = bothRoot.appendingPathComponent("bot-b")
+    try? fm.createDirectory(at: nfdDir, withIntermediateDirectories: true)
+    try? fm.createDirectory(at: nfcDir, withIntermediateDirectories: true)
+    try? "{\"name\":\"\(nfdName)\",\"agent\":\"pi\"}".write(to: nfdDir.appendingPathComponent("bot.json"), atomically: true, encoding: .utf8)
+    try? "{\"name\":\"\(nfcName)\",\"agent\":\"pi\"}".write(to: nfcDir.appendingPathComponent("bot.json"), atomically: true, encoding: .utf8)
+    let bothBots = BotCatalog.load(env: ["A2ORCA_BOTS_DIR": bothRoot.path])
+    var savedBoth: [String] = []
+    let dashBoth = DashboardWindowController(
+        historyStore: HistoryStore(directory: dashOutbox),
+        launchAgentManager: LaunchAgentManager(agentsDirectory: v22TmpDir.appendingPathComponent("bot-enum-both-agents")),
+        configURL: nfcCfgURL,
+        botsProvider: { bothBots },
+        accessibilityProvider: { true },
+        screenCaptureProvider: { true },
+        saveTargetBotHandler: { bot, completion in
+            savedBoth.append(bot)
+            completion(.success(()))
+        },
+        retryHandler: { _, completion in
+            completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
+        },
+        sweepHandler: { completion in
+            completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
+        },
+        historyLoadQueue: nil
+    )
+    dashBoth.prepareOffscreenForTesting()
+    check(
+        "Dashboard 同时存在 NFD/NFC 等价名时按精确码点选中 NFC 配置对应的那个 Bot",
+        bothBots.map(\.name) == [nfdName, nfcName]
+            && BotCatalog.botNamesEqual(dashBoth.testSelectedBotTitle, nfcName),
+        "selected=\(dashBoth.testSelectedBotTitle) names=\(bothBots.map(\.name))"
+    )
+    dashBoth.testSelectBot(named: nfdName)
+    dashBoth.testSelectBot(named: nfcName)
+    check(
+        "Dashboard 选择等价名时按 unicodeScalars 精确命中，不误选另一个",
+        savedBoth.count == 2
+            && BotCatalog.botNamesEqual(savedBoth[0], nfdName)
+            && BotCatalog.botNamesEqual(savedBoth[1], nfcName)
+            && BotCatalog.botNameScalarKey(savedBoth[0]) != BotCatalog.botNameScalarKey(savedBoth[1]),
+        "count=\(savedBoth.count) keys=\(savedBoth.map { BotCatalog.botNameScalarKey($0) }) saved=\(savedBoth)"
+    )
+}
+
+
 // =========================================================================
 // [8] A2Orca 3.2.0：ComposePanel 重设计（无 Bot 选择器 / 路由提示 / 占位符 / 上下文卡片 / 即发即关）
 // =========================================================================

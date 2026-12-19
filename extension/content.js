@@ -22,6 +22,9 @@
   let isOpen = false;
   let toastTimer = null;
   let currentBot = "";
+  let botsReady = false;
+  let noBots = false;
+  let botsRequestSeq = 0;
   let ui = core.initialState();
 
   const ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3"/></svg>`;
@@ -232,17 +235,27 @@
     if (btn) btn.hidden = true;
   }
 
-  function fillBotOptions(names) {
+  function fillBotOptions(names, emptyMeansNoBots = false) {
     if (!selectEl) return;
     const list = [];
     for (const name of names || []) {
       const clean = String(name || "").trim();
       if (clean && !list.includes(clean)) list.push(clean);
     }
-    if (currentBot && !list.includes(currentBot)) list.unshift(currentBot);
+    if (!list.length) {
+      const option = document.createElement("option");
+      option.value = "";
+      option.textContent = emptyMeansNoBots ? "无可用 Bot" : "默认 Bot";
+      option.selected = true;
+      selectEl.textContent = "";
+      selectEl.appendChild(option);
+      return;
+    }
     // 没有明确选过 Bot 时保留空值选项，提交后由桥按共享规则动态解析默认 Bot。
-    if (!currentBot) list.unshift("");
-    if (!list.length) list.push("");
+    if (!currentBot || !list.includes(currentBot)) {
+      list.unshift("");
+      if (currentBot && !list.includes(currentBot)) currentBot = "";
+    }
     selectEl.textContent = "";
     for (const name of list) {
       const option = document.createElement("option");
@@ -253,23 +266,46 @@
     }
   }
 
-  let botsRequested = false;
+  function applyBotList(names) {
+    const reconciled = core.reconcileBotSelection({ bots: names, currentBot });
+    currentBot = reconciled.currentBot;
+    noBots = reconciled.noBots;
+    botsReady = true;
+    if (reconciled.clearStoredBot) chrome.storage.sync.set({ bot: "" });
+    fillBotOptions(reconciled.bots, noBots);
+    render();
+  }
+
   function ensureBots() {
-    if (botsRequested) return;
-    botsRequested = true;
+    const seq = ++botsRequestSeq;
+    botsReady = false;
+    render();
     chrome.runtime.sendMessage({ type: "bots" }, (res) => {
+      if (seq !== botsRequestSeq) return;
       const lastError = chrome.runtime.lastError && chrome.runtime.lastError.message;
       const parsed = core.parseBotsResult(res, lastError);
-      if (parsed.ok) fillBotOptions(parsed.bots);
+      if (parsed.ok) {
+        applyBotList(parsed.bots);
+      } else {
+        botsReady = true;
+        render();
+      }
     });
   }
 
   function render() {
     if (!panel) return;
     panel.hidden = !ui.open;
-    sendBtn.disabled = ui.disabled;
-    statusEl.textContent = ui.status || "";
-    statusEl.className = "status" + (ui.statusKind === "err" ? " err" : "");
+    sendBtn.disabled = ui.disabled || !botsReady || noBots;
+    if (selectEl) selectEl.disabled = !botsReady || noBots;
+    let statusText = ui.status || "";
+    let statusKind = ui.statusKind || "";
+    if (!statusText && noBots) {
+      statusText = "没有可用的 Bot，请先在 Orca 创建或启用 Bot";
+      statusKind = "err";
+    }
+    statusEl.textContent = statusText;
+    statusEl.className = "status" + (statusKind === "err" ? " err" : "");
   }
 
   function showPanel() {
@@ -308,7 +344,7 @@
   }
 
   function submit(mode) {
-    if (!selText || ui.disabled) return;
+    if (!selText || ui.disabled || !botsReady || noBots) return;
     const instruction = core.normalizeDraft(ta.value);
     ui = core.step(ui, { type: "submit", draft: instruction }).state;
     render();
@@ -354,7 +390,7 @@
 
   chrome.storage.sync.get({ bot: "" }, (cfg) => {
     currentBot = (cfg && cfg.bot) || "";
-    if (selectEl) fillBotOptions([currentBot]);
+    if (selectEl) fillBotOptions(currentBot ? [currentBot] : []);
   });
 
   document.addEventListener("mouseup", scheduleCheck, true);

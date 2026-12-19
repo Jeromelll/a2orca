@@ -793,3 +793,24 @@ test('Bot 枚举隐藏目录：只跳过点前缀，chflags hidden 的普通目�
   const snap = await svc.getSnapshot()
   assert.deepEqual(snap.bots, ['正常', '隐藏标记'])
 })
+
+
+test('Bot 默认解析：唯一 Bot 为 NFD 名、config.targetBot 为 NFC 等价名时返回真实 NFD 名', async () => {
+  const nfd = 'cafe\u0301'
+  const nfc = 'caf\u00E9'
+  const svc = createA2OrcaService({
+    homeDir: '/Users/tester',
+    isExecutable: async () => false,
+    readDir: async () => ['bot-a'],
+    readTextFile: async (p) => {
+      if (p.endsWith('/bot-a/bot.json')) return JSON.stringify({ name: nfd })
+      if (p.endsWith('config.json')) return JSON.stringify({ targetBot: nfc })
+      throw new Error('ENOENT')
+    },
+    execFile: async () => ({ code: 0, stdout: '', stderr: '', timedOut: false })
+  })
+  const snap = await svc.getSnapshot()
+  assert.deepEqual(snap.bots, [nfd])
+  assert.equal(snap.targetBot, nfd)
+  assert.notEqual(snap.targetBot, nfc)
+})

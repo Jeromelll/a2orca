@@ -294,11 +294,34 @@
     if (lastError) return { ok: false, bots: [], error: lastError };
     if (!res) return { ok: false, bots: [], error: "本地桥没有返回" };
     if (res.ok === true) {
-      const bots = Array.isArray(res.bots) ? res.bots.filter(Boolean) : [];
-      if (!bots.length) return { ok: false, bots: [], error: "桥没有返回 bot 列表" };
+      if (!Array.isArray(res.bots)) return { ok: false, bots: [], error: "桥没有返回 bot 列表" };
+      const bots = res.bots.filter(Boolean);
+      // ok:true + 空数组是合法的「当前没有可用 Bot」，不能当成取列表失败而保留旧 Bot。
       return { ok: true, bots, error: "" };
     }
     return { ok: false, bots: [], error: res.error || "取不到 bot 列表" };
+  }
+
+  // 用最新 Bot 列表校准已保存的 currentBot：空列表或旧 Bot 已 paused/删除时清掉，
+  // 不允许继续显示/发送一个不存在的 Bot。
+  function reconcileBotSelection(input) {
+    const src = input || {};
+    const bots = [];
+    for (const item of Array.isArray(src.bots) ? src.bots : []) {
+      const clean = String(item == null ? "" : item).trim();
+      if (clean && !bots.includes(clean)) bots.push(clean);
+    }
+    const previous = String(src.currentBot == null ? "" : src.currentBot).trim();
+    if (!bots.length) {
+      return { ok: true, bots: [], currentBot: "", clearStoredBot: previous.length > 0, noBots: true };
+    }
+    if (!previous) {
+      return { ok: true, bots, currentBot: "", clearStoredBot: false, noBots: false };
+    }
+    if (!bots.includes(previous)) {
+      return { ok: true, bots, currentBot: "", clearStoredBot: true, noBots: false };
+    }
+    return { ok: true, bots, currentBot: previous, clearStoredBot: false, noBots: false };
   }
 
   function normalizeDraft(value) {
@@ -314,6 +337,7 @@
     step,
     parseSendResult,
     parseBotsResult,
+    reconcileBotSelection,
     normalizeDraft,
     normalizeText,
     truncate,

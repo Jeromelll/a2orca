@@ -222,15 +222,54 @@ test("core：parseSendResult 兜住本地桥缺失 / 无返回 / 入队", () => 
   assert.equal(core.parseSendResult({}).error, "没送出去");
 });
 
-test("core：parseBotsResult 给出名字列表或错误", () => {
+test("core：parseBotsResult 给出名字列表或错误，空数组是成功的空列表", () => {
   assert.deepEqual(core.parseBotsResult({ ok: true, bots: ["主", "Eggbot"] }), {
     ok: true,
     bots: ["主", "Eggbot"],
     error: "",
   });
+  assert.deepEqual(core.parseBotsResult({ ok: true, bots: [] }), { ok: true, bots: [], error: "" });
   assert.deepEqual(core.parseBotsResult({ ok: false, error: "x" }), { ok: false, bots: [], error: "x" });
   assert.equal(core.parseBotsResult({ ok: true }).error, "桥没有返回 bot 列表");
   assert.match(core.parseBotsResult(undefined, "port closed").error, /port closed/);
+});
+
+test("core：reconcileBotSelection 清掉空列表或 paused/已删除的旧 currentBot", () => {
+  assert.deepEqual(core.reconcileBotSelection({ bots: [], currentBot: "主" }), {
+    ok: true,
+    bots: [],
+    currentBot: "",
+    clearStoredBot: true,
+    noBots: true,
+  });
+  assert.deepEqual(core.reconcileBotSelection({ bots: [], currentBot: "" }), {
+    ok: true,
+    bots: [],
+    currentBot: "",
+    clearStoredBot: false,
+    noBots: true,
+  });
+  assert.deepEqual(core.reconcileBotSelection({ bots: ["助理", "翻译"], currentBot: "已删除" }), {
+    ok: true,
+    bots: ["助理", "翻译"],
+    currentBot: "",
+    clearStoredBot: true,
+    noBots: false,
+  });
+  assert.deepEqual(core.reconcileBotSelection({ bots: ["助理"], currentBot: "助理" }), {
+    ok: true,
+    bots: ["助理"],
+    currentBot: "助理",
+    clearStoredBot: false,
+    noBots: false,
+  });
+  assert.deepEqual(core.reconcileBotSelection({ bots: ["助理"], currentBot: "" }), {
+    ok: true,
+    bots: ["助理"],
+    currentBot: "",
+    clearStoredBot: false,
+    noBots: false,
+  });
 });
 
 test("core：bumpDraft 只裁尾随空白，不清空用户内容", () => {

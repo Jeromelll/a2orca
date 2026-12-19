@@ -686,15 +686,25 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
         bots = botsProvider()
         botPopup.removeAllItems()
         let names = bots.map(\.name)
-        botPopup.addItems(withTitles: names.isEmpty ? ["（没找到 bot）"] : names)
+        // 不能用 addItem(withTitle:)：NSPopUpButton 会把 Unicode 规范等价的两个名字合并成一个。
+        // 直接逐项加 NSMenuItem，保留真实列表与下标，选择时按 unicodeScalars 精确对应到 bots[idx]。
+        if names.isEmpty {
+            botPopup.menu?.addItem(NSMenuItem(title: "（没找到 bot）", action: nil, keyEquivalent: ""))
+        } else {
+            for name in names {
+                // NSPopUpButton 会把加入自身菜单的 item 自动接到 popup cell 的选择动作上。
+                botPopup.menu?.addItem(NSMenuItem(title: name, action: nil, keyEquivalent: ""))
+            }
+        }
         let configured = BotCatalog.configuredTargetBot(configURL: configURL)
         let selected = Settings.initialBot(bots: bots, configured: configured)
-        if botPopup.itemTitles.contains(selected) {
-            botPopup.selectItem(withTitle: selected)
-            lastSavedBot = selected
-        } else if !names.isEmpty {
+        if let selectedIndex = BotCatalog.indexOfBot(named: selected, in: bots),
+           selectedIndex < botPopup.numberOfItems {
+            botPopup.selectItem(at: selectedIndex)
+            lastSavedBot = bots[selectedIndex].name
+        } else if !bots.isEmpty {
             botPopup.selectItem(at: 0)
-            lastSavedBot = botPopup.titleOfSelectedItem
+            lastSavedBot = bots[0].name
         } else {
             lastSavedBot = nil
         }
@@ -840,7 +850,11 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
     // MARK: 测试辅助操作
 
     func testSelectBot(named name: String) {
-        botPopup.selectItem(withTitle: name)
+        let trimmed = BotCatalog.trimBotName(name)
+        guard let idx = BotCatalog.indexOfBot(named: trimmed, in: bots), idx < botPopup.numberOfItems else {
+            return
+        }
+        botPopup.selectItem(at: idx)
         defaultBotChanged()
     }
 
@@ -883,9 +897,9 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
     }
 
     @objc private func defaultBotChanged() {
-        guard let title = botPopup.titleOfSelectedItem,
-              bots.contains(where: { $0.name == title })
-        else { return }
+        let selectedIndex = botPopup.indexOfSelectedItem
+        guard bots.indices.contains(selectedIndex) else { return }
+        let title = bots[selectedIndex].name
         let previousBot = lastSavedBot
         botSaveGeneration &+= 1
         let gen = botSaveGeneration
@@ -902,8 +916,10 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
                     Settings.defaultBot = title
                     self.showSettingsFeedback("已将默认目标 Bot 更新为「\(title)」并同步写入 config.json（自动路由兜底与 CLI / 旧入口使用）。", isError: false)
                 case .failure(let error):
-                    if let previousBot, self.botPopup.itemTitles.contains(previousBot) {
-                        self.botPopup.selectItem(withTitle: previousBot)
+                    if let previousBot,
+                       let prevIndex = BotCatalog.indexOfBot(named: previousBot, in: self.bots),
+                       prevIndex < self.botPopup.numberOfItems {
+                        self.botPopup.selectItem(at: prevIndex)
                     }
                     self.showSettingsFeedback("保存默认 Bot 失败：\(error.localizedDescription)", isError: true)
                 }

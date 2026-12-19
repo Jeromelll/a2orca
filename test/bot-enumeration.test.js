@@ -231,3 +231,58 @@ test("bridge 隐藏目录：只跳过点前缀（.git/.hidden），chflags hidde
   });
   assert.deepEqual(r.bots, ["正常", "隐藏标记"]);
 });
+
+
+test("bridge 默认 Bot：唯一 Bot 为 NFD 名、config.targetBot 为 NFC 等价名时解析到真实 NFD Bot", () => {
+  const root = makeRoot("a2orca-bot-nfc-nfd-");
+  const botsDir = path.join(root, ".orca", "bots");
+  const nfd = "cafe\u0301";
+  const nfc = "caf\u00E9";
+  writeBotJson(botsDir, "bot-a", { name: nfd, agent: "pi" });
+  const home = path.join(root, "a2orca-home");
+  fs.mkdirSync(home, { recursive: true });
+  fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ targetBot: nfc, entryChats: {} }));
+  const env = {
+    HOME: root,
+    A2ORCA_HOME: home,
+    A2ORCA_PROPOSAL_SPAWN: "0",
+    A2ORCA_ROUTING: "on",
+    PATH: process.env.PATH || "",
+  };
+  const profiles = botProfiles.loadBotProfiles({ env });
+  assert.deepEqual(profiles.map((p) => p.name), [nfd]);
+  assert.equal(botProfiles.resolveDefaultBotName({ env, profiles }), nfd);
+  const names = getBotNames({
+    bin: null,
+    cachePath: path.join(root, "bots-cache.json"),
+    env,
+    botsDir,
+    refresh: false,
+  });
+  assert.deepEqual(names.bots, [nfd]);
+
+  // router 用同一 config + 列表解析 mainBot 也必须是真实 NFD 名，自动路由不被误判 manual。
+  const route = router.resolveRoute({
+    bot: nfd,
+    mode: "new",
+    subject: "杂务",
+    body: composeBody({ title: "杂务", text: "", instruction: "随便聊聊" }),
+    from: "app:a2orca",
+    env,
+    now: Date.parse("2026-12-18T04:00:00Z"),
+    deps: {
+      predict: () => ({ bot: "不存在的Bot", confidence: 0.9, topic_label: "杂务" }),
+      search: () => ({ hits: [] }),
+      ocr: () => "",
+    },
+  });
+  assert.equal(route.routeMeta.manualBot, false);
+  assert.equal(route.bot, nfd);
+  assert.notEqual(route.bot, nfc);
+
+  // 同时存在 NFD/NFC 两个 Bot 时按精确码点匹配各自的真实名字。
+  writeBotJson(botsDir, "bot-b", { name: nfc, agent: "pi" });
+  const both = botProfiles.loadBotProfiles({ env });
+  assert.equal(botProfiles.resolveDefaultBotName({ env, profiles: both, configured: nfc }), nfc);
+  assert.equal(botProfiles.resolveDefaultBotName({ env, profiles: both, configured: nfd }), nfd);
+});

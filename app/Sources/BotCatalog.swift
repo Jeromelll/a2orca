@@ -70,6 +70,17 @@ enum BotCatalog {
         name.unicodeScalars.map { $0.value }
     }
 
+    /// App 内所有 Bot 名相等判断都走这里，避免 Swift String 的规范等价把 NFC/NFD 混为一谈。
+    static func botNamesEqual(_ a: String, _ b: String) -> Bool {
+        botNameScalarKey(a) == botNameScalarKey(b)
+    }
+
+    /// 按 unicodeScalars 精确查找 Bot 在列表中的下标（不做规范等价匹配）。
+    static func indexOfBot(named name: String, in bots: [BotInfo]) -> Int? {
+        let key = botNameScalarKey(name)
+        return bots.firstIndex { botNameScalarKey($0.name) == key }
+    }
+
     /// 按 Unicode 码点顺序比较，与 bridge/Orca 插件（JS Array.from + codePointAt）等价，不依赖 locale。
     static func compareCodePoints(_ a: String, _ b: String) -> Bool {
         let left = Array(a.unicodeScalars)
@@ -139,15 +150,14 @@ enum BotCatalog {
     /// 3) 否则取当前 Bot 列表第一个（按现有排序）；
     /// 4) 列表为空 → 返回空字符串，绝不凭空发明「主」。
     static func resolveDefaultBot(bots: [BotInfo], configured: String? = nil) -> String {
-        let names = bots.map(\.name)
         let trimmed = trimBotName(configured)
-        if !trimmed.isEmpty, names.contains(trimmed) {
-            return trimmed
+        if !trimmed.isEmpty, let idx = indexOfBot(named: trimmed, in: bots) {
+            return bots[idx].name
         }
-        if names.contains(legacyMainBotName) {
-            return legacyMainBotName
+        if let legacy = bots.first(where: { botNamesEqual($0.name, legacyMainBotName) }) {
+            return legacy.name
         }
-        return names.first ?? ""
+        return bots.first?.name ?? ""
     }
 
     /// 按当前环境的 Bot 列表与 config.json 解析默认 Bot。
