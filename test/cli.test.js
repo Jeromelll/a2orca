@@ -1617,7 +1617,8 @@ test("send --appshot-context：sidecar 元数据进正文；outbox 存完整 bod
       bundleId: "com.google.Chrome",
       windowTitle: "Q3 财报",
       axStatus: "ok",
-      axText: 'AXWindow "Q3 财报"\n  AXStaticText value="营收 42%"',
+      axText: 'Q3 财报\n营收 42%',
+      windowTextSource: "ax+ocr",
     })
   );
 
@@ -1643,9 +1644,9 @@ test("send --appshot-context：sidecar 元数据进正文；outbox 存完整 bod
   assert.ok(dryJson.body.includes("已附当前窗口截图（AppShot）："));
   assert.ok(dryJson.body.includes("App：Google Chrome（com.google.Chrome）"));
   assert.ok(dryJson.body.includes("窗口：Q3 财报"));
-  assert.ok(dryJson.body.includes("窗口文字（AX）："));
-  assert.ok(dryJson.body.includes('AXWindow "Q3 财报"'));
-  assert.ok(dryJson.body.includes('  AXStaticText value="营收 42%"'));
+  assert.ok(dryJson.body.includes("窗口文字（AX + OCR）："));
+  assert.ok(dryJson.body.includes("Q3 财报"));
+  assert.ok(dryJson.body.includes("营收 42%"));
   assert.equal(dryJson.argv.includes("--appshot-context"), false, "桥内部参数不传给 orca");
 
   // 写坏 sidecar / 缺失 sidecar：优雅忽略，不影响发送、不写错误元数据
@@ -1691,8 +1692,8 @@ test("send --appshot-context：sidecar 元数据进正文；outbox 存完整 bod
   assert.equal(failed.status, 2, failed.stdout);
   const [entry] = t.outbox();
   assert.equal(entry.status, "failed");
-  assert.ok(entry.body.includes("窗口文字（AX）："));
-  assert.ok(entry.body.includes('AXStaticText value="营收 42%"'));
+  assert.ok(entry.body.includes("窗口文字（AX + OCR）："));
+  assert.ok(entry.body.includes("营收 42%"));
   assert.equal(entry.body.includes(HEADER), false);
   fs.rmSync(sidecar);
   assert.equal(fs.existsSync(sidecar), false);
@@ -1705,6 +1706,6 @@ test("send --appshot-context：sidecar 元数据进正文；outbox 存完整 bod
   const launch = launches(t.calls())[0];
   const prompt = promptOf(launch);
   assert.ok(prompt.includes("App：Google Chrome（com.google.Chrome）"));
-  assert.ok(prompt.includes('AXWindow "Q3 财报"'));
+  assert.ok(prompt.includes("Q3 财报"));
   assert.equal(prompt.includes(HEADER), true);
 });

@@ -36,7 +36,8 @@ export const VALID_PREF_KEYS = new Set<HelperPrefKey>([
   'defaultNewChat',
   'autoAppShot',
   'showInDock',
-  'launchAtLogin'
+  'launchAtLogin',
+  'visionWindowText'
 ])
 
 export type ExecResult = {
@@ -187,6 +188,7 @@ function defaultSettings(targetBot: string | null = null): HelperSettings {
     autoAppShot: true,
     showInDock: false,
     launchAtLogin: false,
+    visionWindowText: false,
     targetBot
   }
 }
@@ -522,6 +524,8 @@ export function createA2OrcaService(deps: A2OrcaServiceDeps = {}): A2OrcaService
             typeof rawSettings.showInDock === 'boolean' ? rawSettings.showInDock : false,
           launchAtLogin:
             typeof rawSettings.launchAtLogin === 'boolean' ? rawSettings.launchAtLogin : false,
+          visionWindowText:
+            typeof rawSettings.visionWindowText === 'boolean' ? rawSettings.visionWindowText : false,
           targetBot: mergedTargetBot
         },
         bots,

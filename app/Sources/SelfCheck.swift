@@ -320,15 +320,31 @@ enum SelfCheck {
         ])
         let axFormatted = AXWindowTextFormatter.format(root: axTree)
         check(
-            "3.1.0 AX 文本树：按层级缩进输出 AXRole + title/value/description",
-            axFormatted.text == "AXWindow \"财报\"\n  AXHeading \"摘要\"\n  AXStaticText value=\"营收 42%\""
+            "AX 文本树输出可读扁平文本：空容器不出行、不拼 AXRole 字段、title/desc 不重复",
+            axFormatted.text == "摘要\n营收 42%",
+            axFormatted.text
         )
-        let manyNodes = AXNode(role: "AXWindow", title: "T", children: (0..<405).map { _ in AXNode(role: "AXStaticText", value: "行") })
+        let manyNodes = AXNode(role: "AXWindow", title: "T", children: (0..<605).map { _ in AXNode(role: "AXStaticText", value: "行") })
         let axNodeCut = AXWindowTextFormatter.format(root: manyNodes)
         check(
-            "3.1.0 AX 文本树：节点上限 400 与省略标记",
-            axNodeCut.renderedNodeCount == 400 && axNodeCut.text.contains("AX 节点超过 400 个，已截断"),
+            "AX 文本节点上限 600（容器不占预算）与截断标记",
+            axNodeCut.renderedNodeCount == 600 && axNodeCut.text.contains("窗口文字超过 600 个文本节点，已截断"),
             "nodes=\(axNodeCut.renderedNodeCount)"
+        )
+        var deepTree = AXNode(role: "AXStaticText", value: "深层正文")
+        for _ in 0..<35 { deepTree = AXNode(role: "AXGroup", children: [deepTree]) }
+        let deepFormatted = AXWindowTextFormatter.format(root: deepTree)
+        check(
+            "AX 不设固定深度截断：35 层包装后的正文仍输出",
+            deepFormatted.text == "深层正文" && deepFormatted.contentNodeCount == 1,
+            deepFormatted.text
+        )
+        let longParagraph = String(repeating: "段", count: 260)
+        let paragraphFormatted = AXWindowTextFormatter.format(root: AXNode(role: "AXStaticText", value: longParagraph))
+        check(
+            "AX 段落不再按 200 字截断",
+            paragraphFormatted.text == longParagraph && paragraphFormatted.text.count == 260,
+            "chars=\(paragraphFormatted.text.count)"
         )
         let longAX = AXNode(role: "AXWindow", title: "T", children: (0..<80).map { _ in AXNode(role: "AXStaticText", value: "中文字符😀") })
         let axCharCut = AXWindowTextFormatter.format(root: longAX, maxChars: 120)
@@ -358,7 +374,7 @@ enum SelfCheck {
         check(
             "3.1.0 AX 采集状态：ok / ax_not_granted / ax_no_window",
             collected.status == .ok
-                && collected.text.contains("AXHeading \"摘要\"")
+                && collected.text.contains("摘要")
                 && noGrant.status == .notGranted
                 && noWindow.status == .noWindow
         )
@@ -408,13 +424,37 @@ enum SelfCheck {
                 && enablerResults["AXEnhancedUserInterface"] == false
         )
         let secureFormatted = AXWindowTextFormatter.format(root: AXNode(role: "AXWindow", children: [
+            AXNode(role: "AXTextField", value: "visible-user"),
             AXNode(role: "AXSecureTextField", value: "hunter2"),
         ]))
         check(
-            "3.1.0 AXSecureTextField 值脱敏（不读取/不输出）",
+            "AXSecureTextField 值脱敏（不读取/不输出）",
             !secureFormatted.text.contains("hunter2")
+                && secureFormatted.text.contains("visible-user")
                 && AXSecureFieldPolicy.shouldSkipValueRead(role: "AXSecureTextField")
                 && !AXSecureFieldPolicy.shouldSkipValueRead(role: "AXTextField")
+        )
+        let mergedText = WindowTextMerger.merge(
+            axText: "营收 42%\n详情（https://a.test）",
+            ocrText: "营收 42%\n截图新增 99%"
+        )
+        let ocrOnlyMerge = WindowTextMerger.merge(axText: "", ocrText: "OCR 正文")
+        check(
+            "AX + OCR 合并去重：重复行不重复输出、补充行带 [OCR 补充]、来源标注正确",
+            mergedText.source == "ax+ocr"
+                && mergedText.addedLineCount == 1
+                && mergedText.text.contains("[OCR 补充]")
+                && mergedText.text.contains("截图新增 99%")
+                && mergedText.text.components(separatedBy: "营收 42%").count - 1 == 1
+                && ocrOnlyMerge.source == "ocr"
+                && ocrOnlyMerge.text == "OCR 正文",
+            "source=\(mergedText.source) added=\(mergedText.addedLineCount)"
+        )
+        check(
+            "视觉模型开关默认关闭，环境变量 1/0 可显式覆盖",
+            Settings.visionEnabled(envValue: nil, stored: false) == false
+                && Settings.visionEnabled(envValue: "1", stored: false) == true
+                && Settings.visionEnabled(envValue: "0", stored: true) == false
         )
         let contextShot = AppShotCapturer.makeWindowResult(
             url: URL(fileURLWithPath: "/tmp/demo.png"),
@@ -432,7 +472,7 @@ enum SelfCheck {
                 && contextShot.appshotContext.bundleId == "com.apple.Safari"
                 && contextShot.appshotContext.windowTitle == "Demo"
                 && contextShot.appshotContext.axStatus == .ok
-                && contextShot.appshotContext.axText.contains("AXWindow")
+                && contextShot.appshotContext.axText.contains("摘要")
                 && fallbackShot.appName == "Safari"
                 && fallbackShot.bundleId == "com.apple.Safari"
                 && fallbackShot.windowTitle == ""

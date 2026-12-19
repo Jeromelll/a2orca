@@ -256,6 +256,7 @@ export default function A2OrcaControlPanel() {
       autoAppShot: true,
       showInDock: false,
       launchAtLogin: false,
+      visionWindowText: false,
       targetBot: null
     },
     bots: [],
@@ -486,6 +487,12 @@ export default function A2OrcaControlPanel() {
             checked={snap.settings.showInDock}
             disabled={!canControlHelper || busy}
             onChange={(checked) => void onPrefChange('showInDock', checked)}
+          />
+          <Switch
+            label="用本机视觉模型补充窗口文字（较慢，默认关闭）"
+            checked={snap.settings.visionWindowText === true}
+            disabled={!canControlHelper || busy}
+            onChange={(checked) => void onPrefChange('visionWindowText', checked)}
           />
         </Stack>
       </Card>

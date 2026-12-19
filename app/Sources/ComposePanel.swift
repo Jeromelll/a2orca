@@ -24,6 +24,8 @@ struct ComposeContext {
     var appshot: AppShotContext? = nil
     /// 配置里的 targetBot（自动路由兜底 Bot 的候选；由 main 注入，测试可显式传入）。
     var configuredTargetBot: String? = nil
+    /// 可选本机视觉模型补充通道（测试可注入；生产用 WindowVisionClient）。
+    var visionEnricher: ((URL, TimeInterval, @escaping (WindowVisionResult) -> Void) -> Void)? = nil
 }
 
 /// 从面板点击「框选」替换默认 AppShot 时保留的用户草稿快照。
@@ -202,6 +204,12 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
     private let regionCaptureButton = NSButton(title: "框选", target: nil, action: nil)
     private let removeScreenshotButton = NSButton(title: "×", target: nil, action: nil)
     private var screenshotPreviewRow: NSView?
+    private let windowTextSection = NSStackView()
+    private let windowTextCaptionLabel = NSTextField(labelWithString: "")
+    private let removeWindowTextButton = NSButton(title: "移除窗口文字", target: nil, action: nil)
+    private var windowTextPreviewScroll: NSScrollView?
+    private var windowTextPreviewTextView: NSTextView?
+    private var visionGeneration = 0
     private let contentSection = NSStackView()
     private let contentCaptionLabel = NSTextField(labelWithString: "选中文字")
     private let sourceNameLabel = NSTextField(labelWithString: "")
@@ -324,6 +332,10 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
     var testScreenshotPreviewVisible: Bool { !screenshotSection.isHidden && screenshotPreviewRow?.isHidden == false }
     var testRegionCaptureButtonVisible: Bool { !screenshotSection.isHidden && !regionCaptureButton.isHidden && regionCaptureButton.isEnabled }
     var testRemoveScreenshotButtonVisible: Bool { !screenshotSection.isHidden && !removeScreenshotButton.isHidden }
+    var testWindowTextSectionVisible: Bool { !windowTextSection.isHidden }
+    var testWindowTextPreviewText: String { windowTextPreviewTextView?.string ?? "" }
+    var testWindowTextCaptionText: String { windowTextCaptionLabel.stringValue }
+    var testRemoveWindowTextButton: NSButton { removeWindowTextButton }
     var testContentSectionVisible: Bool { !contentSection.isHidden }
     var testContentCaptionText: String { contentCaptionLabel.stringValue }
     var testScreenshotBadgeText: String { screenshotBadgeLabel.stringValue }
@@ -409,7 +421,9 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         buildUI()
         contentTextView.delegate = self
         instructionTextView.delegate = self
+        refreshWindowTextPreview(refit: false)
         refitPanelSize()
+        startVisionEnrichmentIfNeeded()
     }
 
     deinit {
@@ -590,6 +604,46 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         screenshotSection.widthAnchor.constraint(equalToConstant: innerWidth).isActive = true
         stack.addArrangedSubview(screenshotSection)
 
+        // 窗口文字预览卡片：展示本次将附带的窗口文字，可一键移除（只发截图）。
+        windowTextSection.orientation = .vertical
+        windowTextSection.alignment = .leading
+        windowTextSection.spacing = 4
+        windowTextSection.translatesAutoresizingMaskIntoConstraints = false
+        styleCard(windowTextSection)
+        windowTextCaptionLabel.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        windowTextCaptionLabel.textColor = .secondaryLabelColor
+        windowTextCaptionLabel.lineBreakMode = .byTruncatingTail
+        windowTextCaptionLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        removeWindowTextButton.bezelStyle = .rounded
+        removeWindowTextButton.controlSize = .small
+        removeWindowTextButton.font = NSFont.systemFont(ofSize: 10.5)
+        removeWindowTextButton.target = self
+        removeWindowTextButton.action = #selector(removeWindowTextClicked)
+        removeWindowTextButton.toolTip = "移除本次附带的窗口文字，只发送窗口截图"
+        let windowTextSpacer = NSView()
+        windowTextSpacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        windowTextSpacer.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        let windowTextHeader = NSStackView(views: [windowTextCaptionLabel, windowTextSpacer, removeWindowTextButton])
+        windowTextHeader.orientation = .horizontal
+        windowTextHeader.spacing = 6
+        windowTextHeader.alignment = .centerY
+        windowTextHeader.translatesAutoresizingMaskIntoConstraints = false
+        windowTextHeader.widthAnchor.constraint(equalToConstant: cardInnerWidth).isActive = true
+        windowTextSection.addArrangedSubview(windowTextHeader)
+        let windowPreview = ComposePanelController.makeTextView(
+            height: 72,
+            font: NSFont.systemFont(ofSize: 11.5)
+        )
+        windowPreview.textView.isEditable = false
+        windowPreview.textView.isSelectable = true
+        windowPreview.scroll.widthAnchor.constraint(equalToConstant: cardInnerWidth).isActive = true
+        windowTextPreviewScroll = windowPreview.scroll
+        windowTextPreviewTextView = windowPreview.textView
+        windowTextSection.addArrangedSubview(windowPreview.scroll)
+        windowTextSection.widthAnchor.constraint(equalToConstant: innerWidth).isActive = true
+        windowTextSection.isHidden = true
+        stack.addArrangedSubview(windowTextSection)
+
         // 选中文字卡片：有选字时才出现（有截图且有选字时标为「重点强调」）
         contentSection.orientation = .vertical
         contentSection.alignment = .leading
@@ -720,14 +774,112 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         guard hasScreenshot else { return "未附截图" }
         let base = kind.badgeText(sourceAppName: sourceAppName)
         guard let appshot, kind != .regionSelection else { return base }
+        let hasText = !appshot.axText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if hasText {
+            let label = windowTextSourceLabel(appshot.windowTextSource)
+            return label == "AX" ? "\(base) · 含窗口文字" : "\(base) · 含窗口文字（\(label)）"
+        }
         if appshot.axStatus == .ok {
-            let hasText = !appshot.axText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            return hasText ? "\(base) · 含窗口文字" : "\(base) · 无窗口文字 · 空"
+            return "\(base) · 无窗口文字 · 空"
         }
         if let hint = appshot.axStatus.degradedBadgeHint {
             return "\(base) · \(hint)"
         }
         return base
+    }
+
+    /// 窗口文字来源短标签（面板 caption / badge 与消息标题共用同一套命名）。
+    static func windowTextSourceLabel(_ source: String) -> String {
+        switch source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "", "ax":
+            return "AX"
+        case "ax+ocr":
+            return "AX + OCR"
+        case "ocr":
+            return "截图 OCR"
+        case "ax+vision":
+            return "AX + 视觉模型"
+        case "ocr+vision":
+            return "截图 OCR + 视觉模型"
+        case "ax+ocr+vision":
+            return "AX + OCR + 视觉模型"
+        case "vision":
+            return "视觉模型"
+        default:
+            return source
+        }
+    }
+
+    static func windowTextCaption(appshot: AppShotContext?) -> String {
+        guard let appshot else { return "" }
+        let text = appshot.axText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return "" }
+        return "窗口文字 · \(windowTextSourceLabel(appshot.windowTextSource)) · \(text.count) 字"
+    }
+
+    private func refreshWindowTextPreview(refit: Bool = true) {
+        let hasScreenshot = currentScreenshot != nil && currentScreenshotKind != .regionSelection
+        let text = currentAppshot?.axText.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let hasText = hasScreenshot && !text.isEmpty
+        windowTextSection.isHidden = !hasText
+        if hasText, let appshot = currentAppshot {
+            windowTextCaptionLabel.stringValue = ComposePanelController.windowTextCaption(appshot: appshot)
+            windowTextPreviewTextView?.string = appshot.axText
+        } else {
+            windowTextCaptionLabel.stringValue = ""
+            windowTextPreviewTextView?.string = ""
+        }
+        screenshotBadgeLabel.stringValue = ComposePanelController.screenshotBadgeText(
+            kind: currentScreenshotKind,
+            sourceAppName: context.sourceAppName,
+            appshot: currentAppshot,
+            hasScreenshot: currentScreenshot != nil
+        )
+        if refit { refitPanelSize() }
+    }
+
+    private func startVisionEnrichmentIfNeeded() {
+        guard let url = currentScreenshot, currentScreenshotKind != .regionSelection,
+              let appshot = currentAppshot else { return }
+        let text = appshot.axText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !appshot.windowTextSource.contains("vision") else { return }
+        let enricher = context.visionEnricher
+        guard enricher != nil || Settings.useVisionWindowText else { return }
+        visionGeneration &+= 1
+        let generation = visionGeneration
+        let baseText = appshot.axText
+        let baseSource = appshot.windowTextSource
+        let baseShot = url
+        let run: (URL, TimeInterval, @escaping (WindowVisionResult) -> Void) -> Void = { imageURL, timeout, completion in
+            if let enricher {
+                enricher(imageURL, timeout, completion)
+            } else {
+                WindowVisionClient.recognizeAsync(imageURL: imageURL, timeout: timeout, completion: completion)
+            }
+        }
+        run(url, WindowVisionClient.defaultTimeout) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self, self.visionGeneration == generation,
+                      !self.sending, !self.cancelled,
+                      self.currentScreenshot == baseShot,
+                      let current = self.currentAppshot,
+                      current.axText == baseText, current.windowTextSource == baseSource,
+                      !result.text.isEmpty else { return }
+                let merged = WindowTextMerger.appendSupplement(
+                    baseText: baseText,
+                    baseSource: baseSource,
+                    supplementText: result.text,
+                    label: "视觉模型补充",
+                    token: "vision"
+                )
+                guard merged.addedLineCount > 0 else { return }
+                var updated = current
+                updated.axText = merged.text
+                updated.windowTextSource = merged.source
+                self.currentAppshot = updated
+                self.refreshWindowTextPreview(refit: true)
+            }
+        }
     }
 
     private static func makeTextView(height: CGFloat, font: NSFont) -> (scroll: NSScrollView, textView: PlaceholderTextView) {
@@ -1008,12 +1160,24 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         // 只隐藏缩略图与「×」按钮，保留「框选」按钮方便用户移掉整窗 AppShot 后继续框选局部区域。
         screenshotPreviewRow?.isHidden = true
         removeScreenshotButton.isHidden = true
+        visionGeneration &+= 1
+        refreshWindowTextPreview(refit: false)
         screenshotBadgeLabel.stringValue = "未附截图"
         updateRegionCaptureButtonToolTip()
         updateWindowTitleLabel()
         updateContentCardPresentation()
         refitPanelSize()
         // 移除截图后光标顺手回到指令输入框，方便用户直接输入指令发送。
+        placeCursorInInstructionInput()
+    }
+
+    @objc private func removeWindowTextClicked() {
+        guard !sending, !queued else { return }
+        guard currentAppshot != nil else { return }
+        visionGeneration &+= 1
+        currentAppshot = nil
+        refreshWindowTextPreview(refit: true)
+        setStatus("已移除窗口文字，本次只发送截图。", error: false)
         placeCursorInInstructionInput()
     }
 

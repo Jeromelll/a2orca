@@ -85,6 +85,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
         action: nil
     )
     private let autoAppShotSwitch = NSSwitch()
+    private let visionWindowTextSwitch = NSSwitch()
     private let dockSwitch = NSSwitch()
     private let launchSwitch = NSSwitch()
     private let settingsFeedbackLabel = NSTextField(labelWithString: "")
@@ -407,6 +408,9 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
         autoAppShotSwitch.target = self
         autoAppShotSwitch.action = #selector(autoAppShotSwitchChanged)
 
+        visionWindowTextSwitch.target = self
+        visionWindowTextSwitch.action = #selector(visionWindowTextSwitchChanged)
+
         dockSwitch.target = self
         dockSwitch.action = #selector(dockSwitchChanged)
 
@@ -420,6 +424,14 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
         autoAppShotRowControl.orientation = .horizontal
         autoAppShotRowControl.alignment = .centerY
         autoAppShotRowControl.spacing = 10
+
+        let visionRowControl = NSStackView(views: [
+            visionWindowTextSwitch,
+            makeMutedNote("默认关闭：开启后在后台可选调用本机 Magpie 网关视觉模型补充可见文字（8 秒超时，慢或网关不可用时静默降级，不影响发送）"),
+        ])
+        visionRowControl.orientation = .horizontal
+        visionRowControl.alignment = .centerY
+        visionRowControl.spacing = 10
 
         let dockRowControl = NSStackView(views: [
             dockSwitch,
@@ -447,6 +459,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
         settingsStack.addArrangedSubview(makeSettingRow(label: "默认目标 Bot", control: botRowControl))
         settingsStack.addArrangedSubview(makeSettingRow(label: "默认 Enter 投递", control: enterModeControl))
         settingsStack.addArrangedSubview(makeSettingRow(label: "默认附带窗口截图", control: autoAppShotRowControl))
+        settingsStack.addArrangedSubview(makeSettingRow(label: "视觉模型补充窗口文字", control: visionRowControl))
         settingsStack.addArrangedSubview(makeSettingRow(label: "在 Dock 显示图标", control: dockRowControl))
         settingsStack.addArrangedSubview(makeSettingRow(label: "开机自动启动", control: launchRowControl))
 
@@ -712,6 +725,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
 
         enterModeControl.selectedSegment = Settings.defaultNewChat ? 0 : 1
         autoAppShotSwitch.state = Settings.autoAppShot ? .on : .off
+        visionWindowTextSwitch.state = Settings.useVisionWindowText ? .on : .off
         dockSwitch.state = Settings.showInDock ? .on : .off
         launchSwitch.state = launchAgentManager.isEnabled ? .on : .off
     }
@@ -868,6 +882,11 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
         autoAppShotSwitchChanged()
     }
 
+    func testSetVisionWindowText(_ enabled: Bool) {
+        visionWindowTextSwitch.state = enabled ? .on : .off
+        visionWindowTextSwitchChanged()
+    }
+
     func testSetShowInDock(_ show: Bool) {
         dockSwitch.state = show ? .on : .off
         dockSwitchChanged()
@@ -947,6 +966,15 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
             enabled
                 ? "已开启默认附带窗口截图（AppShot），有选字时一并附带强调。"
                 : "已关闭默认窗口截图，无选字时将回退到手动框选截图。",
+            isError: false
+        )
+    }
+
+    @objc private func visionWindowTextSwitchChanged() {
+        let enabled = visionWindowTextSwitch.state == .on
+        Settings.useVisionWindowText = enabled
+        showSettingsFeedback(
+            enabled ? "已开启本机视觉模型补充窗口文字（后台可选，8 秒超时静默降级）。" : "已关闭本机视觉模型补充窗口文字。",
             isError: false
         )
     }

@@ -37,6 +37,8 @@ struct AXNode: Equatable {
     let title: String
     let value: String
     let description: String
+    /// AXLink 的 AXURL 等链接目标；其它角色通常为空。
+    let url: String
     let children: [AXNode]
 
     init(
@@ -44,12 +46,14 @@ struct AXNode: Equatable {
         title: String = "",
         value: String = "",
         description: String = "",
+        url: String = "",
         children: [AXNode] = []
     ) {
         self.role = role
         self.title = title
         self.value = value
         self.description = description
+        self.url = url
         self.children = children
     }
 }
@@ -59,7 +63,7 @@ struct AXWindowTextFormatResult: Equatable {
     let truncated: Bool
     let originalCharCount: Int
     let renderedNodeCount: Int
-    /// 真正带文字的非容器节点数；为 0 时采集器判 ax_empty，不把空壳窗口标成「含窗口文字」。
+    /// 真正带文字并输出成行的内容节点数；为 0 时采集器判 ax_empty，不把空壳窗口标成「含窗口文字」。
     let contentNodeCount: Int
 }
 
@@ -91,57 +95,56 @@ enum AXAccessibilityEnabler {
     }
 }
 
-/// AX 文本树格式化器：2 空格/层缩进，每节点一行 `AXRole "title" value="..." desc="..."`。
-/// 深度上限 12、节点上限 400、字符上限 12000；超限追加可读省略标记，按 Swift Character 截断，不产生孤立代理项。
+/// AX 文本树格式化器：输出给人和模型读的扁平可读文本流。
+///
+/// 设计要点：
+/// - 只有真正带文字的节点才出行；空容器/纯包装层不出行但仍继续向下遍历。
+/// - 不设固定深度截断；只受内容节点上限、字符上限和采集阶段的时间/访问节点预算约束。
+/// - 容器不占内容节点预算；采集时对容器角色跳过 title/value/description/AXURL 读取。
+/// - 每行只放可读文本（不做 `AXRole "title" desc="..."` 字段拼装，title/description 重复自动去掉），
+///   AXLink 保留 URL；密码框继续脱敏。
 enum AXWindowTextFormatter {
-    static let defaultMaxDepth = 12
-    static let defaultMaxNodes = 400
-    static let defaultMaxChars = 12000
-    static let defaultMaxFieldChars = 200
+    static let defaultMaxNodes = 600
+    static let defaultMaxChars = 8000
+    static let defaultMaxFieldChars = 4000
     static let indentUnit = "  "
 
-    /// 明确保留的常用可读角色（至少覆盖任务要求的一组，外加表格/表单/容器等）。
-    static let usefulRoles: Set<String> = [
+    /// 结构容器角色：本身不输出（即使带 title/desc 也不当正文），采集时跳过多余属性 IPC。
+    static let containerRoles: Set<String> = [
         "AXWindow",
         "AXSheet",
         "AXDialog",
-        "AXHeading",
-        "AXLink",
-        "AXStaticText",
-        "AXButton",
-        "AXTextField",
-        "AXTextArea",
-        "AXSecureTextField",
-        "AXComboBox",
-        "AXPopUpButton",
-        "AXCheckBox",
-        "AXRadioButton",
-        "AXRadioGroup",
-        "AXSlider",
         "AXGroup",
+        "AXScrollArea",
+        "AXWebArea",
         "AXList",
         "AXOutline",
         "AXRow",
-        "AXCell",
         "AXTable",
         "AXColumn",
-        "AXWebArea",
-        "AXScrollArea",
-        "AXImage",
-        "AXTabGroup",
-        "AXToolbar",
         "AXSplitGroup",
-        "AXParagraph",
-        "AXSection",
-        "AXMenuButton",
-        "AXDisclosureTriangle",
-        "AXIncrementor",
-        "AXColorWell",
-        "AXDateField",
+        "AXToolbar",
+        "AXTabGroup",
         "AXBrowser",
+        "AXRadioGroup",
+        "AXApplication",
     ]
 
-    /// 真正算「窗口文字」的非容器角色（且 title/value/description 至少一个非空）。
+    /// 明确视为噪音的角色：不读属性也不输出，但仍继续向下找可读子节点。
+    static let ignoredRoles: Set<String> = [
+        "AXUnknown",
+        "AXMenuBar",
+        "AXMenuBarItem",
+        "AXMenu",
+        "AXScrollBar",
+        "AXValueIndicator",
+        "AXSplitter",
+        "AXGrowArea",
+        "AXRuler",
+        "AXListMarker",
+    ]
+
+    /// 已知文本承载/交互角色（用于语义化拼接与测试断言；未知角色带文字时同样输出）。
     static let contentRoles: Set<String> = [
         "AXStaticText",
         "AXHeading",
@@ -163,20 +166,14 @@ enum AXWindowTextFormatter {
         "AXDisclosureTriangle",
         "AXDateField",
         "AXIncrementor",
+        "AXSearchField",
     ]
 
-    /// 明确视为噪音的角色（容器本身不输出，但仍会继续向下找可读子节点）。
-    static let ignoredRoles: Set<String> = [
-        "AXUnknown",
-        "AXMenuBar",
-        "AXMenuBarItem",
-        "AXMenu",
-        "AXScrollBar",
-        "AXValueIndicator",
-        "AXSplitter",
-        "AXGrowArea",
-        "AXRuler",
-    ]
+    /// 容器/噪音角色在采集阶段直接跳过 title/value/description/AXURL 读取。
+    static func shouldSkipAttributes(role: String) -> Bool {
+        let clean = normalizeField(role, maxChars: 64)
+        return containerRoles.contains(clean) || ignoredRoles.contains(clean)
+    }
 
     /// 空白规范化 + 单行化 + 按 Character 安全截断（超长末尾补 `…`）。
     static func normalizeField(_ raw: String, maxChars: Int = defaultMaxFieldChars) -> String {
@@ -200,51 +197,111 @@ enum AXWindowTextFormatter {
         return prefix + "…"
     }
 
-    static func isUseful(role: String, title: String, value: String, description: String, maxFieldChars: Int = defaultMaxFieldChars) -> Bool {
+    private static func normalizeURL(_ raw: String, maxChars: Int = 1000) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        s = s.replacingOccurrences(of: "\n", with: "")
+        s = s.replacingOccurrences(of: "\r", with: "")
+        if s.count > maxChars { s = String(s.prefix(maxChars)) + "…" }
+        return s
+    }
+
+    static func isContentNode(
+        role: String,
+        title: String,
+        value: String,
+        description: String,
+        url: String = "",
+        maxFieldChars: Int = defaultMaxFieldChars
+    ) -> Bool {
         let cleanRole = normalizeField(role, maxChars: 64)
-        if usefulRoles.contains(cleanRole) { return true }
-        if cleanRole.isEmpty || ignoredRoles.contains(cleanRole) { return false }
+        if cleanRole.isEmpty || ignoredRoles.contains(cleanRole) || containerRoles.contains(cleanRole) {
+            return false
+        }
         if !normalizeField(title, maxChars: maxFieldChars).isEmpty { return true }
         let safeValue = AXSecureFieldPolicy.sanitizedValue(role: cleanRole, value: value)
         if !normalizeField(safeValue, maxChars: maxFieldChars).isEmpty { return true }
         if !normalizeField(description, maxChars: maxFieldChars).isEmpty { return true }
+        if cleanRole == "AXLink" && !normalizeURL(url).isEmpty { return true }
+        // 密码框只有脱敏后的值：仍视作内容节点（占一行「密码输入框」提示），但绝不读取/输出密码。
+        if AXSecureFieldPolicy.shouldSkipValueRead(role: cleanRole) && !value.isEmpty { return true }
         return false
     }
 
-    static func isContentNode(role: String, title: String, value: String, description: String, maxFieldChars: Int = defaultMaxFieldChars) -> Bool {
-        let cleanRole = normalizeField(role, maxChars: 64)
-        guard contentRoles.contains(cleanRole) else { return false }
-        if !normalizeField(title, maxChars: maxFieldChars).isEmpty { return true }
-        let safeValue = AXSecureFieldPolicy.sanitizedValue(role: cleanRole, value: value)
-        if !normalizeField(safeValue, maxChars: maxFieldChars).isEmpty { return true }
-        if !normalizeField(description, maxChars: maxFieldChars).isEmpty { return true }
-        return false
+    /// 去重拼接：完全相同或一方包含另一方的重复片段只保留更长的那个。
+    private static func mergeParts(_ rawParts: [String]) -> String {
+        var parts: [String] = []
+        for raw in rawParts {
+            let p = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if p.isEmpty { continue }
+            if parts.contains(p) { continue }
+            if let idx = parts.firstIndex(where: { $0.contains(p) || p.contains($0) }) {
+                if p.count > parts[idx].count { parts[idx] = p }
+                continue
+            }
+            parts.append(p)
+        }
+        return parts.joined(separator: " · ")
     }
 
-    private static func escapeQuoted(_ text: String) -> String {
-        text
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
-    }
-
+    /// 单节点可读文本行（空容器/无文字返回空串）。
     static func formatLine(for node: AXNode, maxFieldChars: Int = defaultMaxFieldChars) -> String {
         let roleRaw = normalizeField(node.role, maxChars: 64)
         let role = roleRaw.isEmpty ? "AXUnknown" : roleRaw
+        if ignoredRoles.contains(role) || containerRoles.contains(role) { return "" }
         let title = normalizeField(node.title, maxChars: maxFieldChars)
-        let safeValue = AXSecureFieldPolicy.sanitizedValue(role: role, value: node.value)
-        let value = normalizeField(safeValue, maxChars: maxFieldChars)
+        let rawValue = normalizeField(node.value, maxChars: maxFieldChars)
+        let value = normalizeField(AXSecureFieldPolicy.sanitizedValue(role: role, value: rawValue), maxChars: maxFieldChars)
         let description = normalizeField(node.description, maxChars: maxFieldChars)
-        var parts: [String] = [role]
-        if !title.isEmpty {
-            parts.append("\"\(escapeQuoted(title))\"")
+        let url = role == "AXLink" ? normalizeURL(node.url) : ""
+
+        if AXSecureFieldPolicy.shouldSkipValueRead(role: role) {
+            let label = mergeParts([title, description])
+            if !label.isEmpty {
+                return rawValue.isEmpty ? label : "\(label)（已脱敏）"
+            }
+            if !rawValue.isEmpty || !description.isEmpty || !title.isEmpty {
+                return "（密码输入框，已脱敏）"
+            }
+            return ""
         }
-        if !value.isEmpty {
-            parts.append("value=\"\(escapeQuoted(value))\"")
+
+        switch role {
+        case "AXHeading":
+            // AXHeading 的 value 通常是标题级别数字（1/2/3），不要把数字当正文。
+            let numericValue = !value.isEmpty && value.allSatisfy { $0.isNumber }
+            let parts = [title, description, numericValue ? "" : value]
+            return mergeParts(parts)
+        case "AXStaticText", "AXParagraph", "AXCell":
+            // value 是正文主体，title/description 只在不重复时补充。
+            return mergeParts([value, title, description])
+        case "AXLink":
+            let text = mergeParts([title, description, value])
+            if url.isEmpty { return text }
+            if text.isEmpty { return url }
+            if text == url || text.contains(url) { return text }
+            return "\(text)（\(url)）"
+        case "AXImage":
+            return mergeParts([description, title, value])
+        case "AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXDateField":
+            let label = mergeParts([title, description])
+            if !value.isEmpty {
+                if label.isEmpty { return value }
+                if label == value || label.contains(value) { return label }
+                if value.contains(label) { return value }
+                return "\(label)：\(value)"
+            }
+            return label
+        case "AXPopUpButton", "AXSlider", "AXIncrementor":
+            let label = mergeParts([title, description])
+            if !value.isEmpty {
+                if label.isEmpty { return value }
+                if label == value || label.contains(value) { return label }
+                return "\(label)：\(value)"
+            }
+            return label
+        default:
+            return mergeParts([title, value, description])
         }
-        if !description.isEmpty {
-            parts.append("desc=\"\(escapeQuoted(description))\"")
-        }
-        return parts.joined(separator: " ")
     }
 
     /// 字符截断：最终文本总字符数不超过 `maxChars`，超限时追加 Alma 风格标记。
@@ -278,64 +335,64 @@ enum AXWindowTextFormatter {
         return (prefix + marker, kept, original)
     }
 
+    /// 无深度硬上限的扁平文本格式化：按 DOM/AX 先序输出内容节点，容器只决定缩进层级（最多 2 级）。
+    /// `trailingNote` 由采集器在时间/访问节点预算耗尽时传入，用于记录剩余分支。
     static func format(
         root: AXNode,
-        maxDepth: Int = defaultMaxDepth,
         maxNodes: Int = defaultMaxNodes,
         maxChars: Int = defaultMaxChars,
-        maxFieldChars: Int = defaultMaxFieldChars
+        maxFieldChars: Int = defaultMaxFieldChars,
+        trailingNote: String? = nil
     ) -> AXWindowTextFormatResult {
         var lines: [String] = []
-        var renderedNodes = 0
         var contentNodes = 0
-        var depthTruncated = false
         var nodeTruncated = false
         var stopped = false
-
-        func emit(_ node: AXNode, depth: Int) {
-            if stopped { return }
-            if depth > maxDepth {
-                depthTruncated = true
-                return
-            }
-            let useful = isUseful(
-                role: node.role,
-                title: node.title,
-                value: node.value,
-                description: node.description,
-                maxFieldChars: maxFieldChars
-            )
-            if useful {
-                if renderedNodes >= maxNodes {
-                    nodeTruncated = true
-                    stopped = true
-                    return
+        // (node, 已输出内容祖先数, 祖先文本集合) — 显式栈，避免深层树递归栈溢出。
+        var stack: [(node: AXNode, contentAncestors: Int, ancestorTexts: Set<String>)] = [
+            (root, 0, []),
+        ]
+        while let item = stack.popLast() {
+            if stopped { break }
+            let node = item.node
+            let role = normalizeField(node.role, maxChars: 64)
+            let skipRole = ignoredRoles.contains(role) || containerRoles.contains(role)
+            var emitted = false
+            var emittedNorm = ""
+            if !skipRole {
+                let line = formatLine(for: node, maxFieldChars: maxFieldChars)
+                let hasMeaningfulChar = line.contains { $0.isLetter || $0.isNumber }
+                if !line.isEmpty && hasMeaningfulChar {
+                    let norm = normalizeField(line, maxChars: 500).lowercased()
+                    let duplicateOfAncestor = role == "AXStaticText"
+                        && item.ancestorTexts.contains(where: { $0.contains(norm) })
+                    if !duplicateOfAncestor {
+                        if contentNodes >= maxNodes {
+                            nodeTruncated = true
+                            stopped = true
+                            break
+                        }
+                        contentNodes += 1
+                        let indent = String(repeating: indentUnit, count: min(item.contentAncestors, 2))
+                        lines.append(indent + line)
+                        emitted = true
+                        emittedNorm = norm
+                    }
                 }
-                renderedNodes += 1
-                if isContentNode(
-                    role: node.role,
-                    title: node.title,
-                    value: node.value,
-                    description: node.description,
-                    maxFieldChars: maxFieldChars
-                ) {
-                    contentNodes += 1
-                }
-                let indent = String(repeating: indentUnit, count: max(0, depth))
-                lines.append(indent + formatLine(for: node, maxFieldChars: maxFieldChars))
             }
-            for child in node.children {
-                if stopped { break }
-                emit(child, depth: depth + 1)
+            let childAncestors = item.contentAncestors + (emitted ? 1 : 0)
+            var childTexts = item.ancestorTexts
+            if emitted && !emittedNorm.isEmpty { childTexts.insert(emittedNorm) }
+            for child in node.children.reversed() {
+                stack.append((child, childAncestors, childTexts))
             }
         }
 
-        emit(root, depth: 0)
-        if depthTruncated {
-            lines.append("…（AX 树深度超过 \(maxDepth) 层，已截断）")
-        }
         if nodeTruncated {
-            lines.append("…（AX 节点超过 \(maxNodes) 个，已截断）")
+            lines.append("…（窗口文字超过 \(maxNodes) 个文本节点，已截断）")
+        }
+        if let trailingNote, !trailingNote.isEmpty {
+            lines.append(trailingNote)
         }
         let raw = lines.joined(separator: "\n")
         let original = raw.count
@@ -345,15 +402,16 @@ enum AXWindowTextFormatter {
                 text: cut.text,
                 truncated: true,
                 originalCharCount: original,
-                renderedNodeCount: renderedNodes,
+                renderedNodeCount: contentNodes,
                 contentNodeCount: contentNodes
             )
         }
+        let extraTruncated = !(trailingNote ?? "").isEmpty
         return AXWindowTextFormatResult(
             text: raw,
-            truncated: depthTruncated || nodeTruncated,
+            truncated: nodeTruncated || extraTruncated,
             originalCharCount: original,
-            renderedNodeCount: renderedNodes,
+            renderedNodeCount: contentNodes,
             contentNodeCount: contentNodes
         )
     }
@@ -437,6 +495,8 @@ struct AXWindowSnapshot: Equatable {
     let title: String
     let bounds: CGRect
     let root: AXNode
+    /// 采集预算耗尽时记录的「还有 N 个分支未读取」等尾注。
+    var traversalNote: String? = nil
 }
 
 enum AXFetchResult: Equatable {
@@ -468,10 +528,12 @@ struct LiveAXWindowBackend: AXWindowBackend {
     private enum ReadStop: Error {
         case timeout
         case unavailable
+        case cancelled
     }
 
     private enum TreeLimits {
-        static let maxVisitedNodes = 1500
+        static let maxVisitedNodes = 12000
+        static let maxContentNodes = AXWindowTextFormatter.defaultMaxNodes
     }
 
     func fetchWindows(
@@ -552,16 +614,22 @@ struct LiveAXWindowBackend: AXWindowBackend {
             }
 
             guard let selectedElement else { return .unavailable }
-            let root = try buildTree(
+            let built = try buildTree(
                 element: selectedElement,
-                depth: 0,
                 deadline: deadline,
                 cancellation: cancellation,
                 axTimeout: axTimeout
             )
-            let snapshot = AXWindowSnapshot(title: selectedTitle, bounds: selectedBounds, root: root)
+            let snapshot = AXWindowSnapshot(
+                title: selectedTitle,
+                bounds: selectedBounds,
+                root: built.root,
+                traversalNote: built.note
+            )
             return .success(windows: [snapshot], focused: nil)
         } catch ReadStop.timeout {
+            return .timeout
+        } catch ReadStop.cancelled {
             return .timeout
         } catch {
             return .unavailable
@@ -569,7 +637,8 @@ struct LiveAXWindowBackend: AXWindowBackend {
     }
 
     private func checkStop(status: AXError, deadline: Date, cancellation: ReadCancellationToken) throws {
-        if cancellation.isCancelled || Date() >= deadline { throw ReadStop.timeout }
+        if cancellation.isCancelled { throw ReadStop.cancelled }
+        if Date() >= deadline { throw ReadStop.timeout }
         if status == .cannotComplete { throw ReadStop.timeout }
         if status == .apiDisabled { throw ReadStop.unavailable }
     }
@@ -593,10 +662,11 @@ struct LiveAXWindowBackend: AXWindowBackend {
         if let string = value as? String { return string }
         if let attributed = value as? NSAttributedString { return attributed.string }
         if let number = value as? NSNumber { return number.stringValue }
+        if let url = value as? URL { return url.absoluteString }
         return ""
     }
 
-    private func clippedRaw(_ raw: String, limit: Int = 2000) -> String {
+    private func clippedRaw(_ raw: String, limit: Int = 6000) -> String {
         if raw.count <= limit { return raw }
         return String(raw.prefix(limit))
     }
@@ -651,77 +721,194 @@ struct LiveAXWindowBackend: AXWindowBackend {
         return elements(from: ref)
     }
 
+    private struct NodeFrame {
+        let element: AXUIElement
+        let role: String
+        let title: String
+        let value: String
+        let description: String
+        let url: String
+        var expanded = false
+        var pendingChildren: [AXUIElement] = []
+        var childNodes: [AXNode] = []
+    }
+
+    private struct BuiltTree {
+        let root: AXNode
+        let note: String?
+    }
+
+    /// 无固定深度上限的迭代 DFS：按时间/访问节点/内容节点预算完整遍历；
+    /// 容器角色跳过多余属性读取且不占内容节点预算；预算耗尽时记录剩余分支数。
     private func buildTree(
         element: AXUIElement,
-        depth: Int,
         deadline: Date,
         cancellation: ReadCancellationToken,
         axTimeout: Float
-    ) throws -> AXNode {
+    ) throws -> BuiltTree {
         var visited = 0
-        var usefulNodes = 0
-        var stopped = false
-        let maxCollectDepth = AXWindowTextFormatter.defaultMaxDepth + 1
-        let maxCollectUsefulNodes = AXWindowTextFormatter.defaultMaxNodes + 1
+        var contentNodes = 0
+        var stopNote: String? = nil
+        var stack: [NodeFrame] = []
 
-        func readNode(_ element: AXUIElement, depth: Int) throws -> AXNode? {
-            if stopped || visited >= TreeLimits.maxVisitedNodes { return nil }
-            visited += 1
-            try checkStop(status: .success, deadline: deadline, cancellation: cancellation)
-            AXUIElementSetMessagingTimeout(element, axTimeout)
-            let role = try copyString(element, kAXRoleAttribute as CFString, deadline: deadline, cancellation: cancellation, axTimeout: axTimeout)
-            let title = try copyString(element, kAXTitleAttribute as CFString, deadline: deadline, cancellation: cancellation, axTimeout: axTimeout)
+        func pendingBranches(extra: Int = 0) -> Int {
+            var count = extra
+            for frame in stack {
+                count += 1
+                count += frame.pendingChildren.count
+                if !frame.expanded { count += 1 }
+            }
+            return max(count, extra)
+        }
+
+        func budgetNote(extra: Int = 0) -> String {
+            "…（AX 遍历达到时间预算，还有 \(pendingBranches(extra: extra)) 个分支未读取）"
+        }
+
+        func readNodeMeta(_ el: AXUIElement) throws -> (role: String, title: String, value: String, description: String, url: String, isContent: Bool) {
+            let role = try copyString(el, kAXRoleAttribute as CFString, deadline: deadline, cancellation: cancellation, axTimeout: axTimeout)
+            if AXWindowTextFormatter.shouldSkipAttributes(role: role) {
+                return (role, "", "", "", "", false)
+            }
+            let title = try copyString(el, kAXTitleAttribute as CFString, deadline: deadline, cancellation: cancellation, axTimeout: axTimeout)
             let value: String
             if AXSecureFieldPolicy.shouldSkipValueRead(role: role) {
                 value = ""
             } else {
-                value = try copyString(element, kAXValueAttribute as CFString, deadline: deadline, cancellation: cancellation, axTimeout: axTimeout)
+                value = try copyString(el, kAXValueAttribute as CFString, deadline: deadline, cancellation: cancellation, axTimeout: axTimeout)
             }
-            let description = try copyString(element, kAXDescriptionAttribute as CFString, deadline: deadline, cancellation: cancellation, axTimeout: axTimeout)
-            let useful = AXWindowTextFormatter.isUseful(
-                role: role,
-                title: title,
-                value: value,
-                description: description
-            )
-            if useful {
-                if usefulNodes >= maxCollectUsefulNodes {
-                    stopped = true
-                    return nil
-                }
-                usefulNodes += 1
-            }
-            var childrenNodes: [AXNode] = []
-            if depth < maxCollectDepth && !stopped {
-                let childElements = try children(of: element, deadline: deadline, cancellation: cancellation, axTimeout: axTimeout)
-                for child in childElements {
-                    if stopped || visited >= TreeLimits.maxVisitedNodes { break }
-                    if let node = try readNode(child, depth: depth + 1) {
-                        childrenNodes.append(node)
-                    }
-                }
-            }
-            return AXNode(
+            let description = try copyString(el, kAXDescriptionAttribute as CFString, deadline: deadline, cancellation: cancellation, axTimeout: axTimeout)
+            let url = AXWindowTextFormatter.normalizeField(role, maxChars: 64) == "AXLink"
+                ? try copyString(el, "AXURL" as CFString, deadline: deadline, cancellation: cancellation, axTimeout: axTimeout)
+                : ""
+            let isContent = AXWindowTextFormatter.isContentNode(
                 role: role,
                 title: title,
                 value: value,
                 description: description,
-                children: childrenNodes
+                url: url
             )
+            return (role, title, value, description, url, isContent)
         }
 
-        guard let root = try readNode(element, depth: depth) else {
-            return AXNode(role: "AXUnknown")
+        visited += 1
+        let rootMeta = try readNodeMeta(element)
+        if rootMeta.isContent { contentNodes += 1 }
+        stack.append(NodeFrame(
+            element: element,
+            role: rootMeta.role,
+            title: rootMeta.title,
+            value: rootMeta.value,
+            description: rootMeta.description,
+            url: rootMeta.url
+        ))
+        var rootNode: AXNode? = nil
+
+        while !stack.isEmpty {
+            if cancellation.isCancelled { throw ReadStop.cancelled }
+            if Date() >= deadline {
+                stopNote = budgetNote()
+                break
+            }
+            let topIndex = stack.count - 1
+            if !stack[topIndex].expanded {
+                stack[topIndex].expanded = true
+                do {
+                    let childEls = try children(
+                        of: stack[topIndex].element,
+                        deadline: deadline,
+                        cancellation: cancellation,
+                        axTimeout: axTimeout
+                    )
+                    stack[topIndex].pendingChildren = Array(childEls.reversed())
+                } catch ReadStop.timeout {
+                    stopNote = budgetNote()
+                    break
+                } catch ReadStop.cancelled {
+                    throw ReadStop.cancelled
+                } catch {
+                    throw error
+                }
+            }
+            if let childEl = stack[topIndex].pendingChildren.popLast() {
+                if visited >= TreeLimits.maxVisitedNodes {
+                    stopNote = "…（AX 节点超过 \(TreeLimits.maxVisitedNodes) 个，已截断，还有 \(pendingBranches(extra: 1)) 个分支未读取）"
+                    break
+                }
+                if Date() >= deadline {
+                    stopNote = budgetNote(extra: 1)
+                    break
+                }
+                visited += 1
+                let meta: (role: String, title: String, value: String, description: String, url: String, isContent: Bool)
+                do {
+                    meta = try readNodeMeta(childEl)
+                } catch ReadStop.timeout {
+                    stopNote = budgetNote(extra: 1)
+                    break
+                } catch ReadStop.cancelled {
+                    throw ReadStop.cancelled
+                } catch {
+                    throw error
+                }
+                if meta.isContent {
+                    if contentNodes >= TreeLimits.maxContentNodes {
+                        stopNote = "…（窗口文字超过 \(TreeLimits.maxContentNodes) 个文本节点，已截断，还有 \(pendingBranches(extra: 1)) 个分支未读取）"
+                        break
+                    }
+                    contentNodes += 1
+                }
+                stack.append(NodeFrame(
+                    element: childEl,
+                    role: meta.role,
+                    title: meta.title,
+                    value: meta.value,
+                    description: meta.description,
+                    url: meta.url
+                ))
+            } else {
+                let frame = stack.removeLast()
+                let node = AXNode(
+                    role: frame.role,
+                    title: frame.title,
+                    value: frame.value,
+                    description: frame.description,
+                    url: frame.url,
+                    children: frame.childNodes
+                )
+                if stack.isEmpty {
+                    rootNode = node
+                } else {
+                    stack[stack.count - 1].childNodes.append(node)
+                }
+            }
         }
-        return root
+
+        if rootNode == nil {
+            var collapsed: AXNode? = nil
+            for frame in stack.reversed() {
+                var children = frame.childNodes
+                if let collapsed { children.append(collapsed) }
+                collapsed = AXNode(
+                    role: frame.role,
+                    title: frame.title,
+                    value: frame.value,
+                    description: frame.description,
+                    url: frame.url,
+                    children: children
+                )
+            }
+            rootNode = collapsed
+        }
+        return BuiltTree(root: rootNode ?? AXNode(role: "AXUnknown"), note: stopNote)
     }
 }
+
 
 /// AX 文本采集器：权限检查 → 目标窗口匹配（含 focusedWindow 标题兜底）→ 格式化 → 降级状态。
 enum AXWindowTextCollector {
     static let defaultBudget: TimeInterval = 0.8
     static let defaultAXTimeout: Float = 0.25
-    static let defaultMaxDepth = AXWindowTextFormatter.defaultMaxDepth
     static let defaultMaxNodes = AXWindowTextFormatter.defaultMaxNodes
     static let defaultMaxChars = AXWindowTextFormatter.defaultMaxChars
 
@@ -763,25 +950,25 @@ enum AXWindowTextCollector {
         case .success(let windows, let focused):
             if cancellation.isCancelled { return AXCaptureResult(status: .timeout, text: "") }
             let candidates = windows.map { AXWindowCandidateInfo(title: $0.title, bounds: $0.bounds) }
-            var root: AXNode?
+            var selected: AXWindowSnapshot?
             if let index = AXWindowMatcher.matchIndex(
                 targetTitle: target.windowTitle,
                 targetBounds: target.windowBounds,
                 candidates: candidates
             ), index < windows.count {
-                root = windows[index].root
+                selected = windows[index]
             } else if let focused,
                       AXWindowMatcher.focusedFallbackMatches(targetTitle: target.windowTitle, focusedTitle: focused.title) {
-                root = focused.root
+                selected = focused
             }
-            guard let root else {
+            guard let snapshot = selected else {
                 return AXCaptureResult(status: .unavailable, text: "")
             }
             let formatted = AXWindowTextFormatter.format(
-                root: root,
-                maxDepth: defaultMaxDepth,
+                root: snapshot.root,
                 maxNodes: defaultMaxNodes,
-                maxChars: defaultMaxChars
+                maxChars: defaultMaxChars,
+                trailingNote: snapshot.traversalNote
             )
             if cancellation.isCancelled {
                 return AXCaptureResult(status: .timeout, text: "")

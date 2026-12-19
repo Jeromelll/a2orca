@@ -265,7 +265,7 @@ test("正文：多张截图逐张内联图片并保留原图文件行", () => {
 });
 
 
-test("正文（3.1.0 AppShot AX）：带 appshot 输出 App/bundleId/窗口标题/截图/AX 文本树", () => {
+test("正文（AppShot AX）：带 appshot 输出 App/bundleId/窗口标题/截图/可读窗口文字", () => {
   const body = composeBody({
     sourceApp: "Google Chrome",
     images: ["/tmp/appshot-1.png"],
@@ -274,7 +274,7 @@ test("正文（3.1.0 AppShot AX）：带 appshot 输出 App/bundleId/窗口标�
       bundleId: "com.google.Chrome",
       windowTitle: "Q3 财报",
       axStatus: "ok",
-      axText: 'AXWindow "Q3 财报"\n  AXHeading "摘要"\n  AXStaticText value="营收 42%"',
+      axText: "Q3 财报\n摘要\n营收 42%\n详情（https://example.test）",
     },
     instruction: "看财报",
   });
@@ -290,13 +290,45 @@ test("正文（3.1.0 AppShot AX）：带 appshot 输出 App/bundleId/窗口标�
       "原图文件：/tmp/appshot-1.png",
       "",
       "窗口文字（AX）：",
-      'AXWindow "Q3 财报"',
-      '  AXHeading "摘要"',
-      '  AXStaticText value="营收 42%"',
+      "Q3 财报",
+      "摘要",
+      "营收 42%",
+      "详情（https://example.test）",
       "",
       "指令：看财报",
     ].join("\n")
   );
+});
+
+test("正文（AppShot）：OCR 兜底与 AX+OCR 来源按 windowTextSource 标注", () => {
+  const ocrOnly = composeBody({
+    sourceApp: "Safari",
+    images: ["/tmp/shot.png"],
+    appshot: {
+      appName: "Safari",
+      bundleId: "com.apple.Safari",
+      windowTitle: "文档",
+      axStatus: "ax_not_granted",
+      axText: "截图 OCR 正文",
+      windowTextSource: "ocr",
+    },
+  });
+  assert.ok(ocrOnly.includes("窗口文字（截图 OCR；AX 不可用）：\n截图 OCR 正文"));
+  assert.equal(ocrOnly.includes("未授予辅助功能权限"), false);
+  const combined = composeBody({
+    sourceApp: "Safari",
+    images: ["/tmp/shot.png"],
+    appshot: {
+      appName: "Safari",
+      bundleId: "com.apple.Safari",
+      windowTitle: "文档",
+      axStatus: "ok",
+      axText: "AX 正文\n\n[OCR 补充]\nOCR 补充行",
+      windowTextSource: "ax+ocr",
+    },
+  });
+  assert.ok(combined.includes("窗口文字（AX + OCR）：\nAX 正文"));
+  assert.ok(combined.includes("[OCR 补充]\nOCR 补充行"));
 });
 
 test("正文（3.1.0 AppShot AX）：五种降级状态保留截图并带中文说明与明确标记", () => {
@@ -341,7 +373,7 @@ test("正文（3.1.0 AppShot AX）：空窗口标题写（无标题），缺 app
   assert.ok(body.includes("（ax_no_window）"));
 });
 
-test("正文（3.1.0 AppShot AX）：axText 超过 12000 字符截断并安全处理代理对", () => {
+test("正文（AppShot AX）：axText 超过上限截断并安全处理代理对", () => {
   const text = "a".repeat(MAX_AX_TEXT - 1) + "😀" + "b".repeat(20);
   const body = composeBody({
     sourceApp: "Safari",
@@ -384,8 +416,8 @@ test("正文：无 appshot 对象时 AppShot 块保持旧格式不变", () => {
 });
 
 
-test("正文（3.1.0 AppShot AX）：文本已带 Swift 截断标记时不再二次截断（即使超 12000 code point）", () => {
-  const swiftTruncated = "字".repeat(12050) + "\n…（窗口文字过长已截断：原 20000 字，保留前 12050 字）";
+test("正文（AppShot AX）：文本已带 Swift 截断标记时不再二次截断", () => {
+  const swiftTruncated = "字".repeat(MAX_AX_TEXT + 50) + "\n…（窗口文字过长已截断：原 20000 字，保留前 12050 字）";
   assert.ok(Array.from(swiftTruncated).length > MAX_AX_TEXT);
   const body = composeBody({
     sourceApp: "Safari",

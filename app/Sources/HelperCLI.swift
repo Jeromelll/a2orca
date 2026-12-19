@@ -7,6 +7,7 @@ enum HelperPrefKey: String, CaseIterable, Equatable {
     case autoAppShot
     case showInDock
     case launchAtLogin
+    case visionWindowText
 }
 
 /// `--open-privacy` 支持的系统隐私设置页。
@@ -170,6 +171,7 @@ struct HelperSettingsPayload: Encodable, Equatable {
     let autoAppShot: Bool
     let showInDock: Bool
     let launchAtLogin: Bool
+    let visionWindowText: Bool
     let targetBot: String?
 
     enum CodingKeys: String, CodingKey {
@@ -177,6 +179,7 @@ struct HelperSettingsPayload: Encodable, Equatable {
         case autoAppShot
         case showInDock
         case launchAtLogin
+        case visionWindowText
         case targetBot
     }
 
@@ -186,6 +189,7 @@ struct HelperSettingsPayload: Encodable, Equatable {
         try container.encode(autoAppShot, forKey: .autoAppShot)
         try container.encode(showInDock, forKey: .showInDock)
         try container.encode(launchAtLogin, forKey: .launchAtLogin)
+        try container.encode(visionWindowText, forKey: .visionWindowText)
         try container.encode(targetBot, forKey: .targetBot)
     }
 }
@@ -294,7 +298,7 @@ final class HelperPrefsSyncObserver {
             let defaults = self.defaultsProvider()
             if let payload = HelperCLI.parsePrefNotificationObject(note.object as? String) {
                 switch payload.key {
-                case .defaultNewChat, .autoAppShot, .showInDock:
+                case .defaultNewChat, .autoAppShot, .showInDock, .visionWindowText:
                     defaults.set(payload.value, forKey: payload.key.rawValue)
                 case .launchAtLogin:
                     break
@@ -510,6 +514,7 @@ enum HelperCLI {
                     autoAppShot: Settings.autoAppShot,
                     showInDock: Settings.showInDock,
                     launchAtLogin: launchAgentManager.isEnabled,
+                    visionWindowText: Settings.useVisionWindowText,
                     targetBot: BotCatalog.configuredTargetBot(configURL: configURL, env: env)
                 )
             )
@@ -559,6 +564,9 @@ enum HelperCLI {
                         stderr: "更新开机自启失败：\(error.localizedDescription)\n"
                     )
                 }
+            case .visionWindowText:
+                Settings.useVisionWindowText = boolValue
+                Settings.storage.synchronize()
             }
 
             // 测试隔离模式下默认不向生产通知名广播，避免惊动真机运行中的 /Applications/A2Orca.app；

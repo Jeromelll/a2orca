@@ -65,19 +65,23 @@ struct AppShotContext: Equatable {
     var windowTitle: String
     var axStatus: AppShotAXStatus
     var axText: String
+    /// 窗口文字来源：ax / ax+ocr / ocr / ax+vision / ax+ocr+vision / ocr+vision / vision。
+    var windowTextSource: String
 
     init(
         appName: String = "",
         bundleId: String = "",
         windowTitle: String = "",
         axStatus: AppShotAXStatus = .unavailable,
-        axText: String = ""
+        axText: String = "",
+        windowTextSource: String = "ax"
     ) {
         self.appName = appName
         self.bundleId = bundleId
         self.windowTitle = windowTitle
         self.axStatus = axStatus
         self.axText = axText
+        self.windowTextSource = windowTextSource
     }
 
     var jsonObject: [String: Any] {
@@ -87,6 +91,7 @@ struct AppShotContext: Equatable {
             "windowTitle": windowTitle,
             "axStatus": axStatus.rawValue,
             "axText": axText,
+            "windowTextSource": windowTextSource,
         ]
     }
 
@@ -99,12 +104,14 @@ struct AppShotContext: Equatable {
         func text(_ key: String) -> String { (object[key] as? String) ?? "" }
         let statusRaw = text("axStatus")
         let status = AppShotAXStatus(rawValue: statusRaw) ?? .unavailable
+        let source = text("windowTextSource")
         return AppShotContext(
             appName: text("appName"),
             bundleId: text("bundleId"),
             windowTitle: text("windowTitle"),
             axStatus: status,
-            axText: text("axText")
+            axText: text("axText"),
+            windowTextSource: source.isEmpty ? "ax" : source
         )
     }
 
@@ -139,6 +146,7 @@ struct AppShotResult: Equatable {
     var bundleId: String = ""
     var axStatus: AppShotAXStatus = .unavailable
     var axText: String = ""
+    var windowTextSource: String = "ax"
 
     var appshotContext: AppShotContext {
         AppShotContext(
@@ -146,8 +154,26 @@ struct AppShotResult: Equatable {
             bundleId: bundleId,
             windowTitle: windowTitle,
             axStatus: axStatus,
-            axText: axText
+            axText: axText,
+            windowTextSource: windowTextSource
         )
+    }
+}
+
+private final class WindowOCRBox {
+    private let lock = NSLock()
+    private var value: WindowOCRResult?
+
+    func set(_ result: WindowOCRResult) {
+        lock.lock()
+        value = result
+        lock.unlock()
+    }
+
+    func get() -> WindowOCRResult? {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
     }
 }
 
@@ -277,11 +303,13 @@ enum AppShotCapturer {
         url: URL,
         target: WindowCaptureTarget,
         identity: AppShotAppIdentity,
-        ax: AXCaptureResult
+        ax: AXCaptureResult,
+        windowTextSource: String = "ax"
     ) -> AppShotResult {
         let trimmed = ax.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let status: AppShotAXStatus = (ax.status == .ok && trimmed.isEmpty) ? .empty : ax.status
-        let axText = status == .ok ? ax.text : ""
+        // 即使 AX 未授权/超时，只要 OCR 兜底带回文字也保留（正文按 windowTextSource 标注来源）。
+        let axText = trimmed.isEmpty ? "" : ax.text
         return AppShotResult(
             url: url,
             kind: .window(title: target.title),
@@ -289,8 +317,20 @@ enum AppShotCapturer {
             appName: identity.appName,
             bundleId: identity.bundleId,
             axStatus: status,
-            axText: axText
+            axText: axText,
+            windowTextSource: trimmed.isEmpty ? "ax" : windowTextSource
         )
+    }
+
+    /// 纯合并步骤：AX 文本 + 本机 Vision OCR，供真实采集与离屏单测共用。
+    static func resolveWindowText(ax: AXCaptureResult, ocr: WindowOCRResult) -> (result: AXCaptureResult, source: String) {
+        let axText = ax.status == .ok ? ax.text : ""
+        let merged = WindowTextMerger.merge(axText: axText, ocrText: ocr.text)
+        guard !merged.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return (ax, "ax")
+        }
+        let status: AppShotAXStatus = ax.status == .ok ? .ok : ax.status
+        return (AXCaptureResult(status: status, text: merged.text), merged.source)
     }
 
     /// 屏幕回退时仍带 frontmost app 的 bundleId/appName，窗口标题为空，AX 标 ax_no_window。
@@ -315,6 +355,7 @@ enum AppShotCapturer {
         guard !cancellation.isCancelled else { return nil }
         guard !AppProcessGuard.isProhibited else { return nil }
         guard Permissions.screenCaptureGranted else { return nil }
+        let overallDeadline = Date().addingTimeInterval(totalTimeout)
 
         return captureWithSharedBudget(
             totalTimeout: totalTimeout,
@@ -357,12 +398,44 @@ enum AppShotCapturer {
                     cancellation: cancellation
                 ) else { return nil }
 
+                // 本机 Vision OCR 兜底：截图一落盘就与 AX 并行，遵守总预算，超时/失败静默降级。
+                let ocrBudget = min(WindowOCR.defaultTimeout, max(0, overallDeadline.timeIntervalSinceNow - 0.12))
+                let ocrBox = WindowOCRBox()
+                let ocrSemaphore = DispatchSemaphore(value: 0)
+                if !cancellation.isCancelled, ocrBudget > 0.12 {
+                    DispatchQueue.global(qos: .utility).async {
+                        let result = WindowOCR.recognize(
+                            imageURL: url,
+                            timeout: ocrBudget,
+                            cancellation: cancellation
+                        )
+                        ocrBox.set(result)
+                        ocrSemaphore.signal()
+                    }
+                } else {
+                    ocrBox.set(WindowOCRResult.empty(error: "no_budget", timedOut: true))
+                    ocrSemaphore.signal()
+                }
+
                 let wait = started.addingTimeInterval(axBudget).timeIntervalSinceNow
                 if wait > 0 {
                     _ = axSemaphore.wait(timeout: .now() + wait)
                 }
                 let ax = axBox.get() ?? AXCaptureResult(status: .timeout, text: "")
-                return makeWindowResult(url: url, target: target, identity: identity, ax: ax)
+
+                let ocrWait = overallDeadline.addingTimeInterval(-0.08).timeIntervalSinceNow
+                if ocrWait > 0 {
+                    _ = ocrSemaphore.wait(timeout: .now() + ocrWait)
+                }
+                let ocr = ocrBox.get() ?? WindowOCRResult.empty(error: "ocr_timeout", timedOut: true)
+                let resolved = resolveWindowText(ax: ax, ocr: ocr)
+                return makeWindowResult(
+                    url: url,
+                    target: target,
+                    identity: identity,
+                    ax: resolved.result,
+                    windowTextSource: resolved.source
+                )
             },
             captureFallback: { fallbackBudget in
                 let screenFrame = ScreenGeometry.screenContaining(point: mouseLocation, in: NSScreen.screens)?.frame

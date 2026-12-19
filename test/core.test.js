@@ -19,7 +19,7 @@ test("core：正文与桥的正文格式完全一致（防止两套拼装漂移�
     { text: "a".repeat(core.MAX_SELECTION - 1) + "😀" + "b".repeat(20) },
     // 截图内联（含空格路径）
     { sourceApp: "Safari", images: ["/tmp/appshot-1.png"], instruction: "看图" },
-    // 3.1.0 AppShot AX 文本树
+    // AppShot AX 可读文本流
     {
       sourceApp: "Google Chrome",
       images: ["/tmp/appshot-1.png"],
@@ -28,9 +28,35 @@ test("core：正文与桥的正文格式完全一致（防止两套拼装漂移�
         bundleId: "com.google.Chrome",
         windowTitle: "Q3 财报",
         axStatus: "ok",
-        axText: 'AXWindow "Q3 财报"\n  AXHeading "摘要"',
+        axText: "Q3 财报\n摘要\n营收 42%",
       },
       instruction: "看财报",
+    },
+    // AppShot OCR 兜底来源标注
+    {
+      sourceApp: "Safari",
+      images: ["/tmp/shot.png"],
+      appshot: {
+        appName: "Safari",
+        bundleId: "com.apple.Safari",
+        windowTitle: "文档",
+        axStatus: "ax_not_granted",
+        axText: "截图 OCR 正文",
+        windowTextSource: "ocr",
+      },
+    },
+    // AppShot AX + OCR 来源标注
+    {
+      sourceApp: "Safari",
+      images: ["/tmp/shot.png"],
+      appshot: {
+        appName: "Safari",
+        bundleId: "com.apple.Safari",
+        windowTitle: "文档",
+        axStatus: "ok",
+        axText: "AX 正文\n\n[OCR 补充]\nOCR 补充行",
+        windowTextSource: "ax+ocr",
+      },
     },
     // 3.1.0 AppShot AX 降级状态
     {

@@ -2394,18 +2394,17 @@ do {
 do {
     // 6.5.1 格式化：缩进、字段清洗、单行截断、引号转义
     let tree = AXNode(role: "AXWindow", title: "  财报\n摘要  ", value: "", description: "", children: [
-        AXNode(role: "AXHeading", title: "Q3 业绩"),
-        AXNode(role: "AXLink", title: "详情", description: "打开  详情\n页面"),
-        AXNode(role: "AXStaticText", value: "营收\t同比   增长  \"42%\"", description: "说明"),
+        AXNode(role: "AXHeading", title: "Q3 业绩", value: "1"),
+        AXNode(role: "AXLink", title: "详情", description: "打开  详情\n页面", url: "https://example.test/detail"),
+        AXNode(role: "AXStaticText", value: "营收\t同比   增长  \"42%\"", description: "营收 同比 增长 \"42%\""),
     ])
     let formatted = AXWindowTextFormatter.format(root: tree)
     check(
-        "3.1.0 AX 格式化：2 空格缩进 + AXRole/title/value/desc + 空白规范化与引号转义",
+        "AX 新可读格式：容器不出行，扁平文本流保留正文/链接 URL，title 与 desc 重复去重",
         formatted.text == [
-            "AXWindow \"财报 摘要\"",
-            "  AXHeading \"Q3 业绩\"",
-            "  AXLink \"详情\" desc=\"打开 详情 页面\"",
-            "  AXStaticText value=\"营收 同比 增长 \\\"42%\\\"\" desc=\"说明\"",
+            "Q3 业绩",
+            "打开 详情 页面（https://example.test/detail）",
+            "营收 同比 增长 \"42%\"",
         ].joined(separator: "\n"),
         formatted.text
     )
@@ -2413,31 +2412,47 @@ do {
     let longFieldLine = AXWindowTextFormatter.formatLine(for: longFieldNode)
     let longFieldValue = AXWindowTextFormatter.normalizeField(String(repeating: "长", count: 260))
     check(
-        "3.1.0 AX 单行字段上限 200 字符并补省略号",
-        longFieldValue.count == 200 && longFieldValue.hasSuffix("…") && longFieldLine.contains("…"),
+        "AX 段落/文本区不再按 200 字截断（默认保留到 4000 字）",
+        longFieldValue.count == 260 && longFieldLine.count == 260 && !longFieldLine.contains("…"),
         "len=\(longFieldValue.count)"
     )
 
-    // 6.5.2 深度 / 节点 / 字符截断与省略标记
+    // 6.5.2 无固定深度截断 / 内容节点上限 / 字符截断与省略标记
     var deep = AXNode(role: "AXStaticText", value: "DEEP")
-    for level in 0..<13 {
+    for level in 0..<24 {
         deep = AXNode(role: "AXGroup", title: "L\(level)", children: [deep])
     }
     let deepRes = AXWindowTextFormatter.format(root: deep)
     check(
-        "3.1.0 AX 深度上限 12 层：保留 <=12 层并追加深度省略标记",
-        deepRes.text.contains("AX 树深度超过 12 层，已截断") && !deepRes.text.contains("DEEP"),
-        "nodes=\(deepRes.renderedNodeCount)"
+        "AX 无固定深度截断：Chromium 式 24 层 AXGroup 包装后的正文仍能读出，且空容器不出行",
+        deepRes.text == "DEEP" && deepRes.contentNodeCount == 1 && !deepRes.text.contains("AXGroup"),
+        deepRes.text
     )
 
-    let manyNodes = AXNode(role: "AXWindow", title: "T", children: (0..<405).map { AXNode(role: "AXStaticText", value: "行\($0)") })
+    let manyNodes = AXNode(role: "AXWindow", title: "T", children: (0..<605).map { AXNode(role: "AXStaticText", value: "行\($0)") })
     let nodeRes = AXWindowTextFormatter.format(root: manyNodes)
     check(
-        "3.1.0 AX 节点上限 400：只渲染 400 个节点并追加节点省略标记",
-        nodeRes.renderedNodeCount == 400
-            && nodeRes.text.contains("AX 节点超过 400 个，已截断")
-            && !nodeRes.text.contains("行404"),
+        "AX 内容节点上限 600（容器不占预算）：只渲染 600 个文本节点并追加截断标记",
+        nodeRes.renderedNodeCount == 600
+            && nodeRes.contentNodeCount == 600
+            && nodeRes.text.contains("窗口文字超过 600 个文本节点，已截断")
+            && !nodeRes.text.contains("行600"),
         "nodes=\(nodeRes.renderedNodeCount)"
+    )
+    let containerBudget = AXNode(role: "AXWindow", children: (0..<50).map { idx in
+        AXNode(role: "AXGroup", children: [
+            AXNode(role: "AXScrollArea", children: [
+                AXNode(role: "AXList", children: [
+                    AXNode(role: "AXRow", children: [AXNode(role: "AXStaticText", value: "容器深层 \(idx)")]),
+                ]),
+            ]),
+        ])
+    })
+    let containerBudgetRes = AXWindowTextFormatter.format(root: containerBudget)
+    check(
+        "AX 容器包装层不占内容节点预算：50 条多层包装正文全部输出",
+        containerBudgetRes.contentNodeCount == 50 && containerBudgetRes.text.contains("容器深层 49"),
+        "nodes=\(containerBudgetRes.contentNodeCount)"
     )
 
     let longAX = AXNode(role: "AXWindow", title: "T", children: (0..<80).map { _ in AXNode(role: "AXStaticText", value: "中文字符😀") })
@@ -2574,8 +2589,9 @@ do {
     check(
         "3.1.0 AX 采集成功：多窗口按标题选中并输出缩进文本树",
         okRes.status == .ok
-            && okRes.text.contains("AXWindow \"目标窗口\"")
-            && okRes.text.contains("  AXStaticText value=\"窗口正文\"")
+            && okRes.text.contains("窗口正文")
+            && !okRes.text.contains("AXWindow")
+            && !okRes.text.contains("AXStaticText")
             && !okRes.text.contains("后台窗口"),
         okRes.text
     )
@@ -2699,7 +2715,7 @@ do {
         bundleId: "com.google.Chrome",
         windowTitle: "财报页面",
         axStatus: .ok,
-        axText: "AXWindow \"财报页面\"\n  AXStaticText value=\"营收 42%\""
+        axText: "财报页面\n营收 42%"
     )
     var capturedAXReq: SendRequest?
     var capturedSidecarJSON: [String: Any]?
@@ -2730,6 +2746,14 @@ do {
         "3.1.0 ComposePanel AX 有文本：截图 badge 追加「含窗口文字」",
         panelAX.testScreenshotBadgeText == "窗口截图 · 财报页面 · 含窗口文字",
         panelAX.testScreenshotBadgeText
+    )
+    check(
+        "ComposePanel 能预览本次将附带的窗口文字（caption 标明来源与字数）",
+        panelAX.testWindowTextSectionVisible
+            && panelAX.testWindowTextPreviewText.contains("营收 42%")
+            && panelAX.testWindowTextCaptionText.contains("窗口文字 · AX")
+            && panelAX.testWindowTextCaptionText.contains("字"),
+        "caption=\(panelAX.testWindowTextCaptionText)"
     )
     panelAX.testSendButton.performClick(nil)
     let axArgv = capturedAXReq.map { Bridge.arguments(for: $0) } ?? []
@@ -2815,6 +2839,131 @@ do {
         "badge=\(regionPanel.testScreenshotBadgeText) path=\(regionReq?.appshotContextPath ?? "nil")"
     )
 
+    // 一键移除窗口文字（只发截图）：预览隐藏、badge 同步、payload 不带 sidecar 且仍带截图
+    var removeTextReq: SendRequest?
+    let removeTextPanel = ComposePanelController(context: ComposeContext(
+        sourceAppName: "Google Chrome",
+        sourceAppIcon: nil,
+        text: "",
+        screenshot: ctxPngURL,
+        screenshotKind: .window(title: "财报页面"),
+        windowTitle: "财报页面",
+        bots: ctxBots,
+        initialBot: "主",
+        notice: nil,
+        restoreApp: nil,
+        appshot: axAppshot
+    )) { req, completion in
+        removeTextReq = req
+        completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
+    }
+    removeTextPanel.prepareOffscreenForTesting()
+    check(
+        "移除窗口文字按钮初始可见，预览显示将附带的窗口文字",
+        removeTextPanel.testWindowTextPreviewText.contains("营收 42%")
+            && !removeTextPanel.testRemoveWindowTextButton.isHidden
+    )
+    removeTextPanel.testRemoveWindowTextButton.performClick(nil)
+    check(
+        "点击移除窗口文字：预览隐藏、badge 不再标含窗口文字、截图仍保留",
+        !removeTextPanel.testWindowTextSectionVisible
+            && removeTextPanel.testCurrentScreenshotURL == ctxPngURL
+            && !removeTextPanel.testScreenshotBadgeText.contains("含窗口文字"),
+        "badge=\(removeTextPanel.testScreenshotBadgeText)"
+    )
+    removeTextPanel.testInstructionTextView.string = "只看图"
+    removeTextPanel.testSendButton.performClick(nil)
+    check(
+        "移除窗口文字后发送：只带截图、不带 --appshot-context，与面板状态一致",
+        removeTextReq?.images == [ctxPngURL.path]
+            && removeTextReq?.appshotContextPath == ""
+            && !(removeTextReq.map { Bridge.arguments(for: $0) } ?? []).contains("--appshot-context"),
+        "argv=\(removeTextReq.map { Bridge.arguments(for: $0) } ?? [])"
+    )
+
+    // 可选视觉模型补充：后台回调后更新预览与 source，来源标注为 AX + 视觉模型
+    var visionCapturedReq: SendRequest?
+    var visionSidecar: [String: Any]?
+    let visionPanel = ComposePanelController(context: ComposeContext(
+        sourceAppName: "Google Chrome",
+        sourceAppIcon: nil,
+        text: "",
+        screenshot: ctxPngURL,
+        screenshotKind: .window(title: "财报页面"),
+        windowTitle: "财报页面",
+        bots: ctxBots,
+        initialBot: "主",
+        notice: nil,
+        restoreApp: nil,
+        appshot: axAppshot,
+        visionEnricher: { _, _, completion in
+            completion(WindowVisionResult(
+                text: "营收 42%\n视觉模型新增行",
+                model: "test-vision",
+                elapsedMs: 1,
+                error: "",
+                timedOut: false,
+                promptTokens: 10,
+                completionTokens: 5,
+                costUSD: 0
+            ))
+        }
+    )) { req, completion in
+        visionCapturedReq = req
+        if let data = FileManager.default.contents(atPath: req.appshotContextPath),
+           let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            visionSidecar = obj
+        }
+        completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
+    }
+    visionPanel.prepareOffscreenForTesting()
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.15))
+    check(
+        "可选视觉模型后台补充：预览与来源更新为 AX + 视觉模型，新增行合并去重",
+        visionPanel.testWindowTextPreviewText.contains("视觉模型新增行")
+            && visionPanel.testWindowTextCaptionText.contains("AX + 视觉模型")
+            && visionPanel.testScreenshotBadgeText.contains("含窗口文字（AX + 视觉模型）"),
+        "caption=\(visionPanel.testWindowTextCaptionText) badge=\(visionPanel.testScreenshotBadgeText)"
+    )
+    visionPanel.testSendButton.performClick(nil)
+    check(
+        "视觉模型补充进入 sidecar windowTextSource=ax+vision",
+        visionSidecar?["windowTextSource"] as? String == "ax+vision"
+            && (visionSidecar?["axText"] as? String)?.contains("视觉模型新增行") == true,
+        "source=\(String(describing: visionSidecar?["windowTextSource"]))"
+    )
+
+    // 视觉模型慢/超时不阻塞发送：callback 未返回也能立刻发送原始 AX 文本
+    var slowVisionReq: SendRequest?
+    let slowVisionPanel = ComposePanelController(context: ComposeContext(
+        sourceAppName: "Google Chrome",
+        sourceAppIcon: nil,
+        text: "",
+        screenshot: ctxPngURL,
+        screenshotKind: .window(title: "财报页面"),
+        windowTitle: "财报页面",
+        bots: ctxBots,
+        initialBot: "主",
+        notice: nil,
+        restoreApp: nil,
+        appshot: axAppshot,
+        visionEnricher: { _, _, _ in
+            // 故意不回调：模拟网关慢/超时
+        }
+    )) { req, completion in
+        slowVisionReq = req
+        completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
+    }
+    slowVisionPanel.prepareOffscreenForTesting()
+    slowVisionPanel.testInstructionTextView.string = "立即发送"
+    slowVisionPanel.testSendButton.performClick(nil)
+    check(
+        "视觉模型未返回时不阻塞发送：payload 仍带 AX 文本",
+        slowVisionReq?.appshotContextPath.isEmpty == false
+            && !(slowVisionReq.map { Bridge.arguments(for: $0) } ?? []).isEmpty,
+        "path=\(slowVisionReq?.appshotContextPath ?? "nil")"
+    )
+
     // 移除截图后既无 AX 上下文也不再显示「含窗口文字」；框选草稿保留原 appshot 供 Esc 取消恢复
     var removedReq: SendRequest?
     var draftWithAX: ComposeDraftSnapshot?
@@ -2841,7 +2990,12 @@ do {
         "3.1.0 ComposePanel 点击框选：草稿快照保留原 AppShot 上下文供 Esc 取消恢复",
         draftWithAX?.oldAppshot == axAppshot && draftWithAX?.oldScreenshot == ctxPngURL
     )
+    check(
+        "移除截图前窗口文字预览可见，移除后预览一并隐藏",
+        removePanel.testWindowTextSectionVisible
+    )
     removePanel.testRemoveScreenshotButton.performClick(nil)
+    check("移除截图后窗口文字预览隐藏", !removePanel.testWindowTextSectionVisible)
     removePanel.testInstructionTextView.string = "只发指令"
     removePanel.testSendButton.performClick(nil)
     check(
@@ -2929,11 +3083,81 @@ do {
     check(
         "3.1.0 AXSecureTextField：安全字段值被清空，不进入文本树，普通输入框仍保留",
         !secureFormatted.text.contains("hunter2")
-            && secureFormatted.text.contains("AXTextField value=\"visible-user\"")
+            && secureFormatted.text.contains("visible-user")
+            && secureFormatted.text.contains("（密码输入框，已脱敏）")
             && AXSecureFieldPolicy.shouldSkipValueRead(role: "AXSecureTextField")
             && !AXSecureFieldPolicy.shouldSkipValueRead(role: "AXTextField")
             && AXSecureFieldPolicy.sanitizedValue(role: "AXSecureTextField", value: "secret") == ""
             && AXSecureFieldPolicy.sanitizedValue(role: "AXTextField", value: "ok") == "ok"
+    )
+
+    // AX + OCR 合并去重、来源标注、预算耗尽尾注
+    let mergedOCR = WindowTextMerger.merge(
+        axText: "项目\n营收 42%",
+        ocrText: "项目\n营收 42%\n截图新增 99%\nNOISE-XYZ"
+    )
+    check(
+        "AX+OCR 合并：重复行只保留一份，OCR 补充附 [OCR 补充] 并标注来源 ax+ocr",
+        mergedOCR.source == "ax+ocr"
+            && mergedOCR.addedLineCount == 2
+            && mergedOCR.text.contains("[OCR 补充]")
+            && mergedOCR.text.contains("截图新增 99%")
+            && mergedOCR.text.components(separatedBy: "项目").count - 1 == 1,
+        "source=\(mergedOCR.source) added=\(mergedOCR.addedLineCount)"
+    )
+    let mergedVision = WindowTextMerger.merge(axText: "正文", ocrText: "正文\nOCR补充", visionText: "正文\n视觉补充")
+    check(
+        "AX+OCR+视觉模型合并：来源 ax+ocr+vision，两路补充均保留",
+        mergedVision.source == "ax+ocr+vision"
+            && mergedVision.text.contains("[OCR 补充]")
+            && mergedVision.text.contains("[视觉模型补充]")
+            && mergedVision.text.contains("视觉补充")
+    )
+    let ocrFallback = AppShotCapturer.resolveWindowText(
+        ax: AXCaptureResult(status: .notGranted, text: ""),
+        ocr: WindowOCRResult(text: "OCR 兜底正文", elapsedMs: 12, timedOut: false, error: "")
+    )
+    check(
+        "AX 不可用时显式降级为 OCR 文本并保留来源 ocr（不静默丢）",
+        ocrFallback.source == "ocr"
+            && ocrFallback.result.text == "OCR 兜底正文"
+            && ocrFallback.result.status == .notGranted
+    )
+    let noteRes = AXWindowTextFormatter.format(
+        root: AXNode(role: "AXWindow", children: [AXNode(role: "AXStaticText", value: "部分正文")]),
+        trailingNote: "…（AX 遍历达到时间预算，还有 3 个分支未读取）"
+    )
+    check(
+        "AX 预算耗尽尾注带剩余分支数，且不设固定深度截断",
+        noteRes.text.contains("部分正文")
+            && noteRes.text.contains("还有 3 个分支未读取")
+            && noteRes.truncated
+    )
+
+    // 真实本机 Vision OCR：离线识别合成文字图（无新权限）
+    let ocrImage = NSImage(size: NSSize(width: 520, height: 120))
+    ocrImage.lockFocus()
+    NSColor.white.setFill()
+    NSRect(x: 0, y: 0, width: 520, height: 120).fill()
+    let ocrAttrs: [NSAttributedString.Key: Any] = [
+        .font: NSFont.systemFont(ofSize: 32, weight: .medium),
+        .foregroundColor: NSColor.black,
+    ]
+    ("A2ORCA 2026 WINDOW" as NSString).draw(at: NSPoint(x: 24, y: 40), withAttributes: ocrAttrs)
+    ocrImage.unlockFocus()
+    let ocrPngURL = v22TmpDir.appendingPathComponent("ocr-synthetic.png")
+    if let tiff = ocrImage.tiffRepresentation,
+       let rep = NSBitmapImageRep(data: tiff),
+       let png = rep.representation(using: .png, properties: [:]) {
+        try? png.write(to: ocrPngURL)
+    }
+    let ocrReal = WindowOCR.recognize(imageURL: ocrPngURL)
+    check(
+        "本机 Vision OCR 离线识别合成文字图（A2ORCA / 2026）",
+        ocrReal.text.uppercased().contains("2026")
+            && ocrReal.text.uppercased().replacingOccurrences(of: " ", with: "").contains("A2ORCA")
+            && !ocrReal.timedOut,
+        "text=\(ocrReal.text.prefix(80))"
     )
 }
 

@@ -4,7 +4,7 @@
 // 两者由 test/core.test.js 逐例比对，改这里必须同步改那边。
 
 const MAX_SELECTION = 12000;
-const MAX_AX_TEXT = 12000;
+const MAX_AX_TEXT = 16000;
 const DEFAULT_INSTRUCTION = "请按上下文处理，必要时先问我。";
 const SERVICE_SOURCE = "剪贴板/服务";
 const SUBJECT_TITLE_MAX = 60;
@@ -16,6 +16,22 @@ const AX_STATUS_TEXT = {
   ax_no_window: "未定位到目标窗口，未读取窗口文字",
 };
 const SWIFT_AX_TRUNCATION_MARKER = /\n…（窗口文字过长已截断：原 \d+ 字，保留前 \d+ 字）$/;
+const WINDOW_TEXT_SOURCE_LABELS = {
+  ax: "AX",
+  "ax+ocr": "AX + OCR",
+  "ax+vision": "AX + 视觉模型",
+  "ocr+vision": "截图 OCR + 视觉模型",
+  "ax+ocr+vision": "AX + OCR + 视觉模型",
+  vision: "视觉模型",
+  ocr: "截图 OCR；AX 不可用",
+};
+
+function windowTextHeading(source) {
+  const clean = String(source == null ? "" : source).trim().toLowerCase() || "ax";
+  const label = WINDOW_TEXT_SOURCE_LABELS[clean] || clean || "AX";
+  return "窗口文字（" + label + "）：";
+}
+
 
 function normalizeText(text) {
   return String(text == null ? "" : text)
@@ -98,8 +114,8 @@ function appshotBlock(appshot, images) {
   lines.push("");
   const status = normalizeLine(appshot.axStatus);
   const ax = normalizeAXText(appshot.axText);
-  if ((!status || status === "ok") && ax) {
-    lines.push("窗口文字（AX）：");
+  if (ax) {
+    lines.push(windowTextHeading(appshot.windowTextSource));
     lines.push(truncateAXText(ax));
   } else {
     let key = "ax_empty";

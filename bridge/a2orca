@@ -170,6 +170,7 @@ function readAppshotContext(file) {
     windowTitle: text("windowTitle"),
     axStatus: text("axStatus"),
     axText: text("axText"),
+    windowTextSource: text("windowTextSource"),
   };
   if (!context.appName && !context.bundleId && !context.windowTitle && !context.axStatus && !context.axText) {
     return null;

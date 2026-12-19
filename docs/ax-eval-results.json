@@ -1,0 +1,971 @@
+{
+  "samples": [
+    {
+      "name": "orca",
+      "title": "Orca",
+      "bundleId": "com.stablyai.orca",
+      "windowId": 88530,
+      "screenshotPath": "/var/folders/7w/nmx_wd5s1979z671f70_cpp40000gn/T//a2orca-ax-eval.SbRVUp/orca.png",
+      "frontmostBefore": "com.bytedance.douyin.desktop",
+      "frontmostAfter": "com.bytedance.douyin.desktop",
+      "metrics": {
+        "old": {
+          "chars": 1778,
+          "recall": {
+            "weighted": 0.0919,
+            "line": 0.0204,
+            "covered": 2,
+            "total": 98,
+            "missing": [
+              {
+                "line": "交易账本已补齐：决策（TD-20261219-ANTUSDT-LONG10X500、成交 1笔、新建（币安合约| ANTUSDT 持仓",
+                "coverage": 0.083
+              },
+              {
+                "line": "明白，那笔币安 ANTUSDT 合约做多已经成交，并已回填账本：（32.26 ANT @ 154.94，逐仓 10 倍杠杆，订单",
+                "coverage": 0.067
+              },
+              {
+                "line": "有一处还需要你补充：你提到的「链上把 ANT 仓位重新加回来」没有写明平台和数量。如果指的是 Hyperliquid",
+                "coverage": 0.02
+              },
+              {
+                "line": "的链上合约，或富途重新买回 23 股正股，请说明平台和数量；Hyperliquid 按规矩每笔先问一次。周会文档里",
+                "coverage": 0.02
+              },
+              {
+                "line": "• 成交数量 32.26 ANT，成交均价 154.94 USDT，限价 155.11，分 5 笔全部成交。",
+                "coverage": 0.121
+              },
+              {
+                "line": "•当前持仓 32.26，开仓价 154.94，逐仓钱包余额 497.84 USDT，强平价 143.09。",
+                "coverage": 0.083
+              },
+              {
+                "line": "•保证金和杠杆：逐仓 10 倍，名义 4998.36 USDT，手续费 1.9993 USDT。",
+                "coverage": 0.0
+              },
+              {
+                "line": "来源：27年美股新牛市的龙头不再是NVDA，而是..14@gmail.com - Gmail",
+                "coverage": 0.062
+              },
+              {
+                "line": "Gemini 96% 5h•74%周 Claude/GPT 100% 5h• 83%周/ -",
+                "coverage": 0.143
+              },
+              {
+                "line": "Subject： 从选到市场总龙头的角度来看 ANT确实是现在最符合气质的一家公司 而且",
+                "coverage": 0.0
+              }
+            ]
+          },
+          "noise_ratio": 0.587,
+          "noise_lines": 27,
+          "total_lines": 46,
+          "latency_ms": 28,
+          "key_coverage": 0.3333
+        },
+        "new_ax": {
+          "chars": 8000,
+          "status": "ok",
+          "recall": {
+            "weighted": 0.7373,
+            "line": 0.5306,
+            "covered": 52,
+            "total": 98,
+            "missing": [
+              {
+                "line": "交易账本已补齐：决策（TD-20261219-ANTUSDT-LONG10X500、成交 1笔、新建（币安合约| ANTUSDT 持仓",
+                "coverage": 0.583
+              },
+              {
+                "line": "有一处还需要你补充：你提到的「链上把 ANT 仓位重新加回来」没有写明平台和数量。如果指的是 Hyperliquid",
+                "coverage": 0.3
+              },
+              {
+                "line": "的链上合约，或富途重新买回 23 股正股，请说明平台和数量；Hyperliquid 按规矩每笔先问一次。周会文档里",
+                "coverage": 0.306
+              },
+              {
+                "line": "• 成交数量 32.26 ANT，成交均价 154.94 USDT，限价 155.11，分 5 笔全部成交。",
+                "coverage": 0.515
+              },
+              {
+                "line": "•当前持仓 32.26，开仓价 154.94，逐仓钱包余额 497.84 USDT，强平价 143.09。",
+                "coverage": 0.556
+              },
+              {
+                "line": "•保证金和杠杆：逐仓 10 倍，名义 4998.36 USDT，手续费 1.9993 USDT。",
+                "coverage": 0.517
+              },
+              {
+                "line": "Gemini 96% 5h•74%周 Claude/GPT 100% 5h• 83%周/ -",
+                "coverage": 0.607
+              },
+              {
+                "line": "4 已交给 投研 | 周会•周会文档补 ANT 讨论（主人 12-19 指示）",
+                "coverage": 0.583
+              },
+              {
+                "line": "关于 ANT 市场地位的讨论由周会和研究执行负责，不归交易执行。",
+                "coverage": 0.423
+              },
+              {
+                "line": "当投研|交易执行 为你接手任务时，会在这里显示它正在",
+                "coverage": 0.409
+              }
+            ]
+          },
+          "latency_ms": 93,
+          "key_coverage": 1.0
+        },
+        "merged": {
+          "chars": 8886,
+          "source": "ax+ocr",
+          "recall": {
+            "weighted": 0.9952,
+            "line": 1.0,
+            "covered": 98,
+            "total": 98,
+            "missing": []
+          },
+          "noise_ratio": 0.0,
+          "noise_lines": 0,
+          "total_lines": 431,
+          "latency_ms": 1035,
+          "key_coverage": 1.0
+        },
+        "ocr": {
+          "chars": 1811,
+          "latency_ms": 897,
+          "timed_out": false
+        },
+        "almaOcr": {
+          "chars": 1811,
+          "latency_ms": 916,
+          "error": "",
+          "recall": {
+            "weighted": 1.0,
+            "line": 1.0,
+            "covered": 98,
+            "total": 98,
+            "missing": []
+          },
+          "note": "Alma server.mjs 内嵌 Swift frontWindow 助手只返回焦点窗口标题/URL，不提供整窗 AX 正文；此处复跑其随包的 Vision OCR 助手 alma-ocr 作为同类读取对照。"
+        },
+        "vision": {
+          "ok": false,
+          "model": "group/god",
+          "error": "The request timed out.",
+          "timed_out": false,
+          "latency_ms": 8004,
+          "chars": 8886,
+          "added_lines": 49,
+          "source": "ax+ocr",
+          "recall": {
+            "weighted": 0.9952,
+            "line": 1.0,
+            "covered": 98,
+            "total": 98,
+            "missing": []
+          },
+          "key_coverage": 1.0,
+          "prompt_tokens": 0,
+          "completion_tokens": 0,
+          "cost_usd": 0.0
+        }
+      },
+      "raw": {
+        "almaOcr": {
+          "chars": 1811,
+          "error": "",
+          "latencyMs": 916,
+          "note": "Alma server.mjs 内嵌 Swift frontWindow 助手只返回焦点窗口标题/URL，不提供整窗 AX 正文；此处复跑其随包的 Vision OCR 助手 alma-ocr 作为同类读取对照。",
+          "text": "Eo\n日\n囗\n兴\nOrca\nD\nQ 搜索\n项目\n十\n筛选...\n~ 完成\n28V\n◎ Home\n6小时\n三个 failed 单元由同一个原因导致：\n12 月17至18日，服务器上的模型..\nP.投研|数据哨兵\n◎［入口］主\n6小时\n这是 Contabo 上的一个独立定时任\n务，与 Orca 的 bot 或自动化没有关..\nP主\n◎\n［Framer奖参赛评估］这个比.7小时\nFramer Awards 主要看设计，功能不\n在评审范围内；访问量只在\"Big Sit..\nP. 参赛\n◎ app:a2orca：这个纪要出来..7小时\n你发来的会议是中信建投x熵简科技\n《大模型AI投研能力评测系列会议..\nP.主\n◎ Home\n7小时\n接下来我会下载 Anthropic 的 S-1/A1\n文件，并从正文提取 Run-Rate.\nP，投研| ARR维护\n◎ ［A20rca快捷键可配置］快捷..7小时\n快捷键可以改，做成 Orca 右侧栏\nA20rca 面板里的一项设置。动手前..\nP. A20RCA\n◎［系统告警改内部处理］［P2⋯ 7小时\n已改好：系统告警不再通过邮件推\n送，全部改到 Orca 内部处理。-服….\nP， 自动化哨兵\n◎ ［thesismethod微信采集告..\n7小时\n告警以后不再发邮件，只在Orca 内\n部处理。这件事已在另一个 chat 里..\nP， 自动化哨兵\n剩余口\n100% 2小时2分钟•3%1天 13小时\n匈 主聊天\n［BTCUSDT合约加仓做多］我….\n• C ［ANTUSDT合约做多］从选.×\n+\nL曰 HLUI ca」\nSubject： 从选到市场总龙头的角度来看 ANT确实是现在最符合气质的一家公司 而且\nARR数据不及预期还能暴涨12% 这明显是有些人看\n来源：27年美股新牛市的龙头不再是NVDA，而是..14@gmail.com - Gmail\n来源 App:ego lite\n已附当前窗口截图 （AppShot）：\nApp: ego lite （com.citrolabs.ego.lite）\n显示完整消息\n工作了 17m 59s>\n已用币安合约做多 ANTUSDT：现价成交，订单 925337568。\n• 成交数量 32.26 ANT，成交均价 154.94 USDT，限价 155.11，分 5 笔全部成交。\n•保证金和杠杆：逐仓 10 倍，名义 4998.36 USDT，手续费 1.9993 USDT。\n•当前持仓 32.26，开仓价 154.94，逐仓钱包余额 497.84 USDT，强平价 143.09。\n交易账本已补齐：决策（TD-20261219-ANTUSDT-LONG10X500、成交 1笔、新建（币安合约| ANTUSDT 持仓\n页与 ANTUSDT 合约页，并已回读确认。\n有一处还需要你补充：你提到的「链上把 ANT 仓位重新加回来」没有写明平台和数量。如果指的是 Hyperliquid\n的链上合约，或富途重新买回 23 股正股，请说明平台和数量；Hyperliquid 按规矩每笔先问一次。周会文档里\n关于 ANT 市场地位的讨论由周会和研究执行负责，不归交易执行。\n我说的就是让你去币安上买合约 你已经做了啊\n工作了 1m 24s>\n4 已交给 投研 | 周会•周会文档补 ANT 讨论（主人 12-19 指示）\n明白，那笔币安 ANTUSDT 合约做多已经成交，并已回填账本：（32.26 ANT @ 154.94，逐仓 10 倍杠杆，订单\n925337568。周会文档里对 ANT 的讨论，我已转交给投研|周会。\n个% 个 18:32\n有问题尽管问，@或/\nP.神模•routing group高、C但\nGemini 96% 5h•74%周 Claude/GPT 100% 5h• 83%周/ -\n99% 3天 13小时\n个\n白 主页\n投研|交易执行\n［ANTUSDT合约做多］从选到市场总..\n< 还没有事项\n当投研|交易执行 为你接手任务时，会在这里显示它正在\n做什么，以及需要你做什么\n自动化\n技能提取-每日复盘\nC 整理记忆\nt 每日交易日报\n币安可用保证金提醒\n瞄［Grok迁］账本按月归档\n0 ［Grok迁］每日交易日报\n21:10\n周日8时\n周一\n1月1日\nV A20rca\n多分组\n¢ 26\n0 2\n止 8"
+        },
+        "bounds": {
+          "h": 1020,
+          "w": 1491,
+          "x": 237,
+          "y": 33
+        },
+        "bundleId": "com.stablyai.orca",
+        "frontmostAfter": "com.bytedance.douyin.desktop",
+        "frontmostBefore": "com.bytedance.douyin.desktop",
+        "merged": {
+          "addedLines": 49,
+          "chars": 8886,
+          "latencyMs": 17,
+          "source": "ax+ocr",
+          "text": "Orca\n切换侧边栏\n返回\n前进\n工作区\n任务\n自动化\n产物\n技能\n插件\nOrca 手机端\n自定义\n账户\n隐藏导航栏\n搜索 bots、工作区和浏览器标签页\n项目\n线程列表选项（1 个筛选条件已启用）\n关闭活动视图 · 1\n  工作中: 4\n新工作区\n搜索\n工作中 工作中 4\n完成 完成 28\n[ANTUSDT合约做多] 从选到市场总龙头的角度来看 ANT确实是现在最符合气质的一家公司 而且ARR数据不及预期还能暴涨12% 这明显是有些人看\n2026年12月19日 18:40\n明白，那笔币安 ANTUSDT 合约做多已经成交，并已回填账本：\n32.26 ANT @ 154.94\n，逐仓 10 倍杠杆，订单\n925337568\n。周会文档里对 ANT 的讨论，我已转交给投研｜周会。\n投研｜交易执行\n清除通知\n将话题标记为已读\n[TSLA机器人消息盯盘] 要盯一下TSLA机器人的消息 这几天重点盯 因为我们持有了TSLAUSDT的合约 他们一旦有新的发布 我们就得考虑平仓了\n2026年12月19日 18:01\n可以，已经改成直接盯推特了。每 30 分钟，我会用 ego lite 已登录的会话去读 X 上的三个官方账号：@Tesla_Optimus 的所有新帖都会看；@Tesla 和 @elonmusk 只看涉及 Optimus 或机器人的帖子。Google News 的中英文报道保留作补充，同一事件只提醒一次。 刚核了一遍当前状态：@Tesla_Optimus 最新一条还是 11 月 18 日，没有新的\n主\n清除通知\n将话题标记为已读\nA2ORCA: 只读代码审查：A2ORCA Swift App 修复（a2orca-fixapp fe3ff70）\n2026年12月19日 16:39\n上一件「面板 UX 剩余项」已经完成收口，没有半途产物要补： - 提示、占位符光标遮挡、底部展开夹进可见屏都已由 A2ORCA 合入并安装；我临时开的重复分支和 worktree 已删除，\n/tmp\n下的临时日志也清掉了。 - 当前主干\n964b3a4\n（3.2.2），\n/Applications/A2Orca.app\n也是 3.2.2，helper 正在运行、权限两项均已授。\n主\n清除通知\n将话题标记为已读\nHome\n2026年12月19日 16:38\n行动日报 · 12-19\n（汇总 12-18）\n要你拍板（7 条）\nTickerTrends 积压读数是否写入 ARR 页\nBot: 投研｜ARR维护\n） — TickerTrends 这批第三方积压读数在 ARR 页怎么处理？ - [FundaAI/GeoScope 文\n主\n清除通知\n将话题标记为已读\n会话哨兵｜失败会话自愈 run 2000\n2026年12月19日 16:37\n我现在读取技能文件，并检查失败会话的当前状态。\n系统｜会话哨兵\n清除通知\n将话题标记为已读\n会话哨兵｜日间巡检 run 140\n2026年12月19日 16:36\n系统｜会话哨兵\n清除通知\n将话题标记为已读\nHome\n2026年12月19日 15:46\nNOTHING_TO_REPORT\n投研｜研究执行\n清除通知\n将话题标记为已读\n[A2Orca工单看板与图标] 工单看板的功能……现在只能纯看啊 哪有什么用；另外这个插件的图标得换一个 跟orca的插件功能的图标重复了\n2026年12月19日 14:12\nAX 读到的内容确实有问题\n：树是对着前台窗口的辅助功能树读的，但格式化把没有文字的容器（\nAXGroup\nAXScrollArea\n）也逐行打印，真正带文字的节点反而被截掉了——当前实现深度只到 12 层、带文字节点上限 401 个，而 Chromium/Electron 的网页层通常有 20 多层\nAXGroup\n包装，预算全被空壳吃掉；另外它把窗口里多个\nAXWebArea\nA2ORCA\n清除通知\n将话题标记为已读\n[ThesisMethod微信展示改进] 这两天也说要改进thesismethod.com里边我们采集的微信消息的展示方式……怎么也没啥回应……到底做好了没有\n2026年12月19日 14:01\n五项都修完并在线上验证通过： -\n引用显示\n：海辛那条现在显示「👍 厉害 / 引用 海辛🎨：GPT 6.3 Astra 发布一周了…」并带引用缩略图，不再裸露 XML；全站可见微信条目已无 XML 残留。可见群重采了 8,011 条引用 + 216 条合并转发。 -\n群昵称\n：微信 4.1 的群昵称存在\nchat_room.ext_buffer\n里，已解析并在采集时优先用群昵称\n主\n清除通知\n将话题标记为已读\n[比特币链上指标周度跟踪] 他们这个PQR的表格我们也需要做一个出来 并且持续跟踪 我觉得频率每周一次 先跟踪一年吧 可以在Notion里边建立数据\n2026年12月19日 12:18\n已建好 PQR 周度跟踪库，并设好每周自动更新，跟踪期为一年。 - Notion 数据库：\nhttps://app.notion.com/p/43b49afb88cd81538c2ffafb50b89482\n- 方案与首期 PQR 表：\nhttps://app.notion.com/p/43b49afb88cd81e6b5d8c2f31e0ff01d\n- 首期快照：2026-12-19 已写入 12\n投研｜数据采集\n清除通知\n将话题标记为已读\nHome\n2026年12月19日 12:13\n三个 failed 单元由同一个原因导致：\n12 月 17 至 18 日，服务器上的模型 provider 路由整体不可用\n（配置中的\nmagpie\nmimo\nopenrouter\n三个 profile 都失败）。三个单元各自不是独立故障，只是那时需要调用 LLM 的步骤都被打断。\nai-frontier-research-watch\n（AI 前沿研究监测，`tracker.\n投研｜数据哨兵\n清除通知\n将话题标记为已读\n[入口] 主\n2026年12月19日 12:03\n这是 Contabo 上的一个独立定时任务，与 Orca 的 bot 或自动化没有关系： -\n由谁运行\n：Contabo 用户级 systemd 任务\ngithub-activity.timer\ngithub-activity.service\n（每天 22:15 CET，即北京时间次日 05:15；昨晚 22:15 刚跑完）。 -\n具体做什么\n：`~/github-activ\n主\n清除通知\n将话题标记为已读\n[Framer奖参赛评估] 这个比赛适合我们参加吗\n2026年12月19日 11:56\nFramer Awards 主要看设计，功能不在评审范围内；访问量只在“Big Site”这一个类别里作为条件。 - 官方规则没有给出打分表，只说明：每个类别由 Framer 团队选出 5 个入围，再由团队选出 Award Winner；入围者中社区投票最多的获得 People's Choice。评审标准写在各分类定义里：Motion & Interaction 看动效，Visual Design\n参赛\n清除通知\n将话题标记为已读\napp:a2orca: 这个纪要出来之后 你来安排参照他们的方法 我们自己也得建立一套评价体系 以后有啥新的模型发出来了 有条件的我们都要去评测\n2026年12月19日 11:54\n你发来的会议是\n中信建投×熵简科技《大模型AI投研能力评测系列会议——AI投研的评价体系与能力评测综述》\n，海报上的时间写 12 月 17 日（周四）20:00，也就是今晚；我在笔记里记了，海报年份印 2027 应是笔误。 已经安排好了： -\n待办\n：已建 item 93「AI 投研能力评测体系（参照中信建投×熵简科技）」。 -\n唤醒\n：Orca 定时任务「中信建投×熵简 AI投研\n主\n清除通知\n将话题标记为已读\nHome\n2026年12月19日 11:53\n接下来我会下载 Anthropic 的 S-1/A1 文件，并从正文提取 Run-Rate Revenue 前后的段落，用于核对 9 月与 10 月的口径。\n投研｜ARR维护\n清除通知\n将话题标记为已读\n[A2Orca快捷键可配置] 快捷键要能在orca里边修改吧 不一定偏要双击option键来激活\n2026年12月19日 11:51\n快捷键可以改，做成 Orca 右侧栏 A2Orca 面板里的一项设置。动手前先跟你确认一下范围： -\n设置位置\n：Orca 右侧栏 A2Orca 面板新增「唤起快捷键」，保存后立即生效，无需重启；默认仍是双击 ⌥，现有习惯不变。 -\n可选方式\n：双击修饰键（⌥ / ⌘ / ⌃ / ⇧），或组合键（预设 + 直接按下录制，例如 ⌥⌘Space、F6）。 -\n冲突处理\n：快捷键被其他\nA2ORCA\n清除通知\n将话题标记为已读\n[系统告警改内部处理] [P2·系统] 已恢复：notion-ingest.service ⟦H-2ab1b8⟧ - jiamu970214@g\n2026年12月19日 11:43\n已改好：系统告警不再通过邮件推送，全部改到 Orca 内部处理。 - 服务器三处统一不再调\nhub_send\n，改写入\n/home/jeromell/self-heal/orca-alerts.jsonl\nheal.py\n的 Needs human / Recovered / Auto-healed、\npatrol.py\n的每日巡检报告、\nbin/notify-failure.sh\n自动化哨兵\n清除通知\n将话题标记为已读\n[thesismethod微信采集告警改内部处理] [P2·系统] 需要人工处理：thesismethod-wechat-link-articles.servi\n2026年12月19日 11:43\n告警以后不再发邮件，只在 Orca 内部处理。这件事已在另一个 chat 里完成，我这边没有重复改动：服务器的\nheal.py\npatrol.py\nnotify-failure.sh\n都已改成写入\n~/self-heal/orca-alerts.jsonl\n，由「定时任务失败自修」每小时读取并处理。 这封邮件指向的 thesismethod-wechat-link-articles.\n自动化哨兵\n清除通知\n将话题标记为已读\n[地产周期跟踪推送来源] [P1·汇总] 地产周期跟踪 · 2026-11 ⟦H-293563⟧ - jiamu970214@gmail.com\n2026年12月19日 11:36\n结论\n：这封邮件来自「地产周期跟踪」月报，与「地产月报」属于同一条地产采集线的不同指标组的邮件推送。 地产采集线原先同日推送四组（2026-08-21 确定的规则是不合并成一封大杂烩），现在活跃的是三组，都从服务器同一套 property-cycle-tracker 代码发出： | 邮件 | 节奏 | 口径 | |---|---|---| | 地产周频 · 核心城成交/挂牌 | 周日 09:\n投研｜数据采集\n清除通知\n将话题标记为已读\n像这种已经被标记已完成的工单 我继续在后面评论的话…\n2026年12月19日 11:32\n会的，但取决于是谁评论、以及工单状态。\n已完成的工单下面评论，会叫醒谁的？\n- 只叫醒\n这个工单所属的 bot\n（这里是 A2Orca）：你评论后，Orca 会把它作为 item mail 发进该 bot 的对话，让它去\nitem show\n看这件事。你截图里 A2Orca 的会话正在「处理中／已工作 4m5s」，就是被这条评论叫起来的样子。 -\n不会\n叫醒 worker。已\n主\n清除通知\n将话题标记为已读\n[Muse模型介绍与报告可视化参考] 他们官方对最新模型的介绍 尤其是可视化内容我们可以多参考放我们自己报告里边\n2026年12月19日 11:25\n我看了你转来的 Meta 官方邮件以及 Muse Image 2、Video 2 的模型页和 cookbook，并把可借鉴的视觉做法记进了\nmemory/report-visuals.md\n（同步一行进 MEMORY.md）。共有四种可借鉴的做法： -\n带引线的标注剖视图\n：浅灰纯底、左右对照，部件旁用细引线加无衬线标签，全图只有 6 条文字；文字逐字写进 prompt（“These si\n主\n清除通知\n将话题标记为已读\n之前还说给A2ORCA重新设计图标 我记得我在哪看到你重新设计的图标了 但是怎么没让我拍板啥的…\n2026年12月19日 11:24\n确实漏了拍板这一步，图标也没有实装。 过程是这样的：12 月 17 日 17:37，你通过 A2Orca 把「找谁来设计一下 A2Orca 的图标」发给「主」bot；17:50，bot 用图像模型生成了三版候选图标，只在聊天里回复了候选链接，没有把它列为「需要你」事项，没有等你拍板，也没有改动仓库或安装包。此后没人继续跟进，这件事就停在候选状态了。 候选页还在：`\nhttp://127.0.0.1（http://127.0.0.1/）\na2orca\nA2orca icon redesign review\n清除通知\n将话题标记为已读\n主聊天, 主聊天：bot 的主要对话。它的记忆、自动化以及他人的请求都会汇集到这里\n[BTCUSDT合约加仓做多] 我觉得我们BTCUSDT的合约持仓规模也翻倍吧 再加一笔500美金保证金 10倍杠杆做多, 支线聊天：与此 bot 讨论另一个话题\n  关闭选项卡 [BTCUSDT合约加仓做多] 我觉得我们BTCUSDT的合约持仓规模也翻倍吧 再加一笔500美金保证金 10倍杠杆做多\n[ANTUSDT合约做多] 从选到市场总龙头的角度来看 ANT确实是现在最符合气质的一家公司 而且ARR数据不及预期还能暴涨12% 这明显是有些人看, 支线聊天：与此 bot 讨论另一个话题\n  关闭选项卡 [ANTUSDT合约做多] 从选到市场总龙头的角度来看 ANT确实是现在最符合气质的一家公司 而且ARR数据不及预期还能暴涨12% 这明显是有些人看\n新标签页\n交接给智能体\n向右拆分\n聊天设置\n[来自 A2Orca]\nSubject: 从选到市场总龙头的角度来看 ANT确实是现在最符合气质的一家公司 而且ARR数据不及预期还能暴涨12% 这明显是有些人看\n来源：27年美股新牛市的龙头不再是NVDA，而是…\n14@gmail.com（mailto:14@gmail.com）\n- Gmail\n来源 App：ego lite\n已附当前窗口截图（AppShot）：\nApp：ego lite（com.citrolabs.ego.lite）\n窗口：27年美股新牛市的龙头不再是NVDA，而是…\n14@gmail.com（mailto:14@gmail.com）\n- Gmail\n窗口截图\n原图文件：/Users/jerome/Library/Application Support/a2orca/screenshots/31f8d8def044a8ca185aeb220a18cbbb899052e8-appshot-1797649395-9246.png\n窗口文字（AX）：\nAXWindow \"27年美股新牛市的龙头不再是NVDA，而是—— -\njiamu970214@gmail.com（mailto:jiamu970214@gmail.com）\n- Gmail\"\nAXGroup \"27年美股新牛市的龙头不再是NVDA，而是—— -\njiamu970214@gmail.com（mailto:jiamu970214@gmail.com）\n- Gmail\"\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXScrollArea\nAXWebArea \"Muse Image 2 | Meta\"\nAXGroup\nAXLink \"Skip to content\" desc=\"Skip to content\"\nAXStaticText value=\"Skip to content\"\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXScrollArea\nAXWebArea \"AITDK：免费 AI SEO 工具与生成器\"\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup \"Notifications alt+T\" desc=\"Notifications alt+T\"\nAXGroup\nAXGroup\nAXButton\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXScrollArea\nAXWebArea \"收件箱 (26) -\njiamu970214@gmail.com（mailto:jiamu970214@gmail.com）\n- Gmail\"\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXWebArea\nAXGroup\nAXGroup\nAXButton\nAXGroup\nAXGroup\nAXStaticText value=\"您有 1 封新邮件。\"\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXToolbar\nAXGroup\nAXGroup\nAXTabGroup\nAXGroup\nAXGroup\nAXSlider \"垂直标签栏大小调整手柄（可拖动）\" desc=\"垂直标签栏大小调整手柄（可拖动）\"\nAXGroup\nAXGroup\nAXGroup\nAXStaticText value=\"bl channel search\"\nAXStaticText value=\"兴佳\"\nAXPopUpButton \"个人资料选项\" desc=\"个人资料选项\"\nAXStaticText value=\"muse-official-visuals\"\nAXStaticText value=\"兴佳\"\nAXPopUpButton \"个人资料选项\" desc=\"个人资料选项\"\nAXButton \"点击按钮以创建新空间\" desc=\"点击按钮以创建新空间\"\nAXButton \"为新空间选择一项个人资料\" desc=\"为新空间选择一项个人资料\"\nAXGroup\nAXButton \"打开空间（⌥S）\" desc=\"打开空间（⌥S）\"\nAXGroup\nAXButton\nAXButton\nA\n…（窗口文字过长已截断：原 12304 字，保留前 7966 字）\n[OCR 补充]\n匈 主聊天\n白 主页\nL曰 HLUI ca」\nQ 搜索\n十\n28V\n< 还没有事项\n当投研|交易执行 为你接手任务时，会在这里显示它正在\n6小时\n显示完整消息\n做什么，以及需要你做什么\nP.投研|数据哨兵\n工作了 17m 59s>\n囗\n已用币安合约做多 ANTUSDT：现价成交，订单 925337568。\n技能提取-每日复盘\n21:10\nC 整理记忆\n• 成交数量 32.26 ANT，成交均价 154.94 USDT，限价 155.11，分 5 笔全部成交。\nP主\n•保证金和杠杆：逐仓 10 倍，名义 4998.36 USDT，手续费 1.9993 USDT。\nt 每日交易日报\n周日8时\n•当前持仓 32.26，开仓价 154.94，逐仓钱包余额 497.84 USDT，强平价 143.09。\n币安可用保证金提醒\n交易账本已补齐：决策（TD-20261219-ANTUSDT-LONG10X500、成交 1笔、新建（币安合约| ANTUSDT 持仓\n瞄［Grok迁］账本按月归档\n1月1日\nP. 参赛\n页与 ANTUSDT 合约页，并已回读确认。\n0 ［Grok迁］每日交易日报\n有一处还需要你补充：你提到的「链上把 ANT 仓位重新加回来」没有写明平台和数量。如果指的是 Hyperliquid\n的链上合约，或富途重新买回 23 股正股，请说明平台和数量；Hyperliquid 按规矩每笔先问一次。周会文档里\n关于 ANT 市场地位的讨论由周会和研究执行负责，不归交易执行。\n7小时\n我说的就是让你去币安上买合约 你已经做了啊\n工作了 1m 24s>\n4 已交给 投研 | 周会•周会文档补 ANT 讨论（主人 12-19 指示）\nP. A20RCA\n个% 个 18:32\nP， 自动化哨兵\n有问题尽管问，@或/\nP.神模•routing group高、C但\n剩余口\n100% 2小时2分钟•3%1天 13小时\nGemini 96% 5h•74%周 Claude/GPT 100% 5h• 83%周/ -\nV A20rca\n多分组\n止 8"
+        },
+        "name": "orca",
+        "newAx": {
+          "chars": 8000,
+          "latencyMs": 93,
+          "status": "ok",
+          "text": "Orca\n切换侧边栏\n返回\n前进\n工作区\n任务\n自动化\n产物\n技能\n插件\nOrca 手机端\n自定义\n账户\n隐藏导航栏\n搜索 bots、工作区和浏览器标签页\n项目\n线程列表选项（1 个筛选条件已启用）\n关闭活动视图 · 1\n  工作中: 4\n新工作区\n搜索\n工作中 工作中 4\n完成 完成 28\n[ANTUSDT合约做多] 从选到市场总龙头的角度来看 ANT确实是现在最符合气质的一家公司 而且ARR数据不及预期还能暴涨12% 这明显是有些人看\n2026年12月19日 18:40\n明白，那笔币安 ANTUSDT 合约做多已经成交，并已回填账本：\n32.26 ANT @ 154.94\n，逐仓 10 倍杠杆，订单\n925337568\n。周会文档里对 ANT 的讨论，我已转交给投研｜周会。\n投研｜交易执行\n清除通知\n将话题标记为已读\n[TSLA机器人消息盯盘] 要盯一下TSLA机器人的消息 这几天重点盯 因为我们持有了TSLAUSDT的合约 他们一旦有新的发布 我们就得考虑平仓了\n2026年12月19日 18:01\n可以，已经改成直接盯推特了。每 30 分钟，我会用 ego lite 已登录的会话去读 X 上的三个官方账号：@Tesla_Optimus 的所有新帖都会看；@Tesla 和 @elonmusk 只看涉及 Optimus 或机器人的帖子。Google News 的中英文报道保留作补充，同一事件只提醒一次。 刚核了一遍当前状态：@Tesla_Optimus 最新一条还是 11 月 18 日，没有新的\n主\n清除通知\n将话题标记为已读\nA2ORCA: 只读代码审查：A2ORCA Swift App 修复（a2orca-fixapp fe3ff70）\n2026年12月19日 16:39\n上一件「面板 UX 剩余项」已经完成收口，没有半途产物要补： - 提示、占位符光标遮挡、底部展开夹进可见屏都已由 A2ORCA 合入并安装；我临时开的重复分支和 worktree 已删除，\n/tmp\n下的临时日志也清掉了。 - 当前主干\n964b3a4\n（3.2.2），\n/Applications/A2Orca.app\n也是 3.2.2，helper 正在运行、权限两项均已授。\n主\n清除通知\n将话题标记为已读\nHome\n2026年12月19日 16:38\n行动日报 · 12-19\n（汇总 12-18）\n要你拍板（7 条）\nTickerTrends 积压读数是否写入 ARR 页\nBot: 投研｜ARR维护\n） — TickerTrends 这批第三方积压读数在 ARR 页怎么处理？ - [FundaAI/GeoScope 文\n主\n清除通知\n将话题标记为已读\n会话哨兵｜失败会话自愈 run 2000\n2026年12月19日 16:37\n我现在读取技能文件，并检查失败会话的当前状态。\n系统｜会话哨兵\n清除通知\n将话题标记为已读\n会话哨兵｜日间巡检 run 140\n2026年12月19日 16:36\n系统｜会话哨兵\n清除通知\n将话题标记为已读\nHome\n2026年12月19日 15:46\nNOTHING_TO_REPORT\n投研｜研究执行\n清除通知\n将话题标记为已读\n[A2Orca工单看板与图标] 工单看板的功能……现在只能纯看啊 哪有什么用；另外这个插件的图标得换一个 跟orca的插件功能的图标重复了\n2026年12月19日 14:12\nAX 读到的内容确实有问题\n：树是对着前台窗口的辅助功能树读的，但格式化把没有文字的容器（\nAXGroup\nAXScrollArea\n）也逐行打印，真正带文字的节点反而被截掉了——当前实现深度只到 12 层、带文字节点上限 401 个，而 Chromium/Electron 的网页层通常有 20 多层\nAXGroup\n包装，预算全被空壳吃掉；另外它把窗口里多个\nAXWebArea\nA2ORCA\n清除通知\n将话题标记为已读\n[ThesisMethod微信展示改进] 这两天也说要改进thesismethod.com里边我们采集的微信消息的展示方式……怎么也没啥回应……到底做好了没有\n2026年12月19日 14:01\n五项都修完并在线上验证通过： -\n引用显示\n：海辛那条现在显示「👍 厉害 / 引用 海辛🎨：GPT 6.3 Astra 发布一周了…」并带引用缩略图，不再裸露 XML；全站可见微信条目已无 XML 残留。可见群重采了 8,011 条引用 + 216 条合并转发。 -\n群昵称\n：微信 4.1 的群昵称存在\nchat_room.ext_buffer\n里，已解析并在采集时优先用群昵称\n主\n清除通知\n将话题标记为已读\n[比特币链上指标周度跟踪] 他们这个PQR的表格我们也需要做一个出来 并且持续跟踪 我觉得频率每周一次 先跟踪一年吧 可以在Notion里边建立数据\n2026年12月19日 12:18\n已建好 PQR 周度跟踪库，并设好每周自动更新，跟踪期为一年。 - Notion 数据库：\nhttps://app.notion.com/p/43b49afb88cd81538c2ffafb50b89482\n- 方案与首期 PQR 表：\nhttps://app.notion.com/p/43b49afb88cd81e6b5d8c2f31e0ff01d\n- 首期快照：2026-12-19 已写入 12\n投研｜数据采集\n清除通知\n将话题标记为已读\nHome\n2026年12月19日 12:13\n三个 failed 单元由同一个原因导致：\n12 月 17 至 18 日，服务器上的模型 provider 路由整体不可用\n（配置中的\nmagpie\nmimo\nopenrouter\n三个 profile 都失败）。三个单元各自不是独立故障，只是那时需要调用 LLM 的步骤都被打断。\nai-frontier-research-watch\n（AI 前沿研究监测，`tracker.\n投研｜数据哨兵\n清除通知\n将话题标记为已读\n[入口] 主\n2026年12月19日 12:03\n这是 Contabo 上的一个独立定时任务，与 Orca 的 bot 或自动化没有关系： -\n由谁运行\n：Contabo 用户级 systemd 任务\ngithub-activity.timer\ngithub-activity.service\n（每天 22:15 CET，即北京时间次日 05:15；昨晚 22:15 刚跑完）。 -\n具体做什么\n：`~/github-activ\n主\n清除通知\n将话题标记为已读\n[Framer奖参赛评估] 这个比赛适合我们参加吗\n2026年12月19日 11:56\nFramer Awards 主要看设计，功能不在评审范围内；访问量只在“Big Site”这一个类别里作为条件。 - 官方规则没有给出打分表，只说明：每个类别由 Framer 团队选出 5 个入围，再由团队选出 Award Winner；入围者中社区投票最多的获得 People's Choice。评审标准写在各分类定义里：Motion & Interaction 看动效，Visual Design\n参赛\n清除通知\n将话题标记为已读\napp:a2orca: 这个纪要出来之后 你来安排参照他们的方法 我们自己也得建立一套评价体系 以后有啥新的模型发出来了 有条件的我们都要去评测\n2026年12月19日 11:54\n你发来的会议是\n中信建投×熵简科技《大模型AI投研能力评测系列会议——AI投研的评价体系与能力评测综述》\n，海报上的时间写 12 月 17 日（周四）20:00，也就是今晚；我在笔记里记了，海报年份印 2027 应是笔误。 已经安排好了： -\n待办\n：已建 item 93「AI 投研能力评测体系（参照中信建投×熵简科技）」。 -\n唤醒\n：Orca 定时任务「中信建投×熵简 AI投研\n主\n清除通知\n将话题标记为已读\nHome\n2026年12月19日 11:53\n接下来我会下载 Anthropic 的 S-1/A1 文件，并从正文提取 Run-Rate Revenue 前后的段落，用于核对 9 月与 10 月的口径。\n投研｜ARR维护\n清除通知\n将话题标记为已读\n[A2Orca快捷键可配置] 快捷键要能在orca里边修改吧 不一定偏要双击option键来激活\n2026年12月19日 11:51\n快捷键可以改，做成 Orca 右侧栏 A2Orca 面板里的一项设置。动手前先跟你确认一下范围： -\n设置位置\n：Orca 右侧栏 A2Orca 面板新增「唤起快捷键」，保存后立即生效，无需重启；默认仍是双击 ⌥，现有习惯不变。 -\n可选方式\n：双击修饰键（⌥ / ⌘ / ⌃ / ⇧），或组合键（预设 + 直接按下录制，例如 ⌥⌘Space、F6）。 -\n冲突处理\n：快捷键被其他\nA2ORCA\n清除通知\n将话题标记为已读\n[系统告警改内部处理] [P2·系统] 已恢复：notion-ingest.service ⟦H-2ab1b8⟧ - jiamu970214@g\n2026年12月19日 11:43\n已改好：系统告警不再通过邮件推送，全部改到 Orca 内部处理。 - 服务器三处统一不再调\nhub_send\n，改写入\n/home/jeromell/self-heal/orca-alerts.jsonl\nheal.py\n的 Needs human / Recovered / Auto-healed、\npatrol.py\n的每日巡检报告、\nbin/notify-failure.sh\n自动化哨兵\n清除通知\n将话题标记为已读\n[thesismethod微信采集告警改内部处理] [P2·系统] 需要人工处理：thesismethod-wechat-link-articles.servi\n2026年12月19日 11:43\n告警以后不再发邮件，只在 Orca 内部处理。这件事已在另一个 chat 里完成，我这边没有重复改动：服务器的\nheal.py\npatrol.py\nnotify-failure.sh\n都已改成写入\n~/self-heal/orca-alerts.jsonl\n，由「定时任务失败自修」每小时读取并处理。 这封邮件指向的 thesismethod-wechat-link-articles.\n自动化哨兵\n清除通知\n将话题标记为已读\n[地产周期跟踪推送来源] [P1·汇总] 地产周期跟踪 · 2026-11 ⟦H-293563⟧ - jiamu970214@gmail.com\n2026年12月19日 11:36\n结论\n：这封邮件来自「地产周期跟踪」月报，与「地产月报」属于同一条地产采集线的不同指标组的邮件推送。 地产采集线原先同日推送四组（2026-08-21 确定的规则是不合并成一封大杂烩），现在活跃的是三组，都从服务器同一套 property-cycle-tracker 代码发出： | 邮件 | 节奏 | 口径 | |---|---|---| | 地产周频 · 核心城成交/挂牌 | 周日 09:\n投研｜数据采集\n清除通知\n将话题标记为已读\n像这种已经被标记已完成的工单 我继续在后面评论的话…\n2026年12月19日 11:32\n会的，但取决于是谁评论、以及工单状态。\n已完成的工单下面评论，会叫醒谁的？\n- 只叫醒\n这个工单所属的 bot\n（这里是 A2Orca）：你评论后，Orca 会把它作为 item mail 发进该 bot 的对话，让它去\nitem show\n看这件事。你截图里 A2Orca 的会话正在「处理中／已工作 4m5s」，就是被这条评论叫起来的样子。 -\n不会\n叫醒 worker。已\n主\n清除通知\n将话题标记为已读\n[Muse模型介绍与报告可视化参考] 他们官方对最新模型的介绍 尤其是可视化内容我们可以多参考放我们自己报告里边\n2026年12月19日 11:25\n我看了你转来的 Meta 官方邮件以及 Muse Image 2、Video 2 的模型页和 cookbook，并把可借鉴的视觉做法记进了\nmemory/report-visuals.md\n（同步一行进 MEMORY.md）。共有四种可借鉴的做法： -\n带引线的标注剖视图\n：浅灰纯底、左右对照，部件旁用细引线加无衬线标签，全图只有 6 条文字；文字逐字写进 prompt（“These si\n主\n清除通知\n将话题标记为已读\n之前还说给A2ORCA重新设计图标 我记得我在哪看到你重新设计的图标了 但是怎么没让我拍板啥的…\n2026年12月19日 11:24\n确实漏了拍板这一步，图标也没有实装。 过程是这样的：12 月 17 日 17:37，你通过 A2Orca 把「找谁来设计一下 A2Orca 的图标」发给「主」bot；17:50，bot 用图像模型生成了三版候选图标，只在聊天里回复了候选链接，没有把它列为「需要你」事项，没有等你拍板，也没有改动仓库或安装包。此后没人继续跟进，这件事就停在候选状态了。 候选页还在：`\nhttp://127.0.0.1（http://127.0.0.1/）\na2orca\nA2orca icon redesign review\n清除通知\n将话题标记为已读\n主聊天, 主聊天：bot 的主要对话。它的记忆、自动化以及他人的请求都会汇集到这里\n[BTCUSDT合约加仓做多] 我觉得我们BTCUSDT的合约持仓规模也翻倍吧 再加一笔500美金保证金 10倍杠杆做多, 支线聊天：与此 bot 讨论另一个话题\n  关闭选项卡 [BTCUSDT合约加仓做多] 我觉得我们BTCUSDT的合约持仓规模也翻倍吧 再加一笔500美金保证金 10倍杠杆做多\n[ANTUSDT合约做多] 从选到市场总龙头的角度来看 ANT确实是现在最符合气质的一家公司 而且ARR数据不及预期还能暴涨12% 这明显是有些人看, 支线聊天：与此 bot 讨论另一个话题\n  关闭选项卡 [ANTUSDT合约做多] 从选到市场总龙头的角度来看 ANT确实是现在最符合气质的一家公司 而且ARR数据不及预期还能暴涨12% 这明显是有些人看\n新标签页\n交接给智能体\n向右拆分\n聊天设置\n[来自 A2Orca]\nSubject: 从选到市场总龙头的角度来看 ANT确实是现在最符合气质的一家公司 而且ARR数据不及预期还能暴涨12% 这明显是有些人看\n来源：27年美股新牛市的龙头不再是NVDA，而是…\n14@gmail.com（mailto:14@gmail.com）\n- Gmail\n来源 App：ego lite\n已附当前窗口截图（AppShot）：\nApp：ego lite（com.citrolabs.ego.lite）\n窗口：27年美股新牛市的龙头不再是NVDA，而是…\n14@gmail.com（mailto:14@gmail.com）\n- Gmail\n窗口截图\n原图文件：/Users/jerome/Library/Application Support/a2orca/screenshots/31f8d8def044a8ca185aeb220a18cbbb899052e8-appshot-1797649395-9246.png\n窗口文字（AX）：\nAXWindow \"27年美股新牛市的龙头不再是NVDA，而是—— -\njiamu970214@gmail.com（mailto:jiamu970214@gmail.com）\n- Gmail\"\nAXGroup \"27年美股新牛市的龙头不再是NVDA，而是—— -\njiamu970214@gmail.com（mailto:jiamu970214@gmail.com）\n- Gmail\"\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXScrollArea\nAXWebArea \"Muse Image 2 | Meta\"\nAXGroup\nAXLink \"Skip to content\" desc=\"Skip to content\"\nAXStaticText value=\"Skip to content\"\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXScrollArea\nAXWebArea \"AITDK：免费 AI SEO 工具与生成器\"\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup \"Notifications alt+T\" desc=\"Notifications alt+T\"\nAXGroup\nAXGroup\nAXButton\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXScrollArea\nAXWebArea \"收件箱 (26) -\njiamu970214@gmail.com（mailto:jiamu970214@gmail.com）\n- Gmail\"\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXWebArea\nAXGroup\nAXGroup\nAXButton\nAXGroup\nAXGroup\nAXStaticText value=\"您有 1 封新邮件。\"\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXToolbar\nAXGroup\nAXGroup\nAXTabGroup\nAXGroup\nAXGroup\nAXSlider \"垂直标签栏大小调整手柄（可拖动）\" desc=\"垂直标签栏大小调整手柄（可拖动）\"\nAXGroup\nAXGroup\nAXGroup\nAXStaticText value=\"bl channel search\"\nAXStaticText value=\"兴佳\"\nAXPopUpButton \"个人资料选项\" desc=\"个人资料选项\"\nAXStaticText value=\"muse-official-visuals\"\nAXStaticText value=\"兴佳\"\nAXPopUpButton \"个人资料选项\" desc=\"个人资料选项\"\nAXButton \"点击按钮以创建新空间\" desc=\"点击按钮以创建新空间\"\nAXButton \"为新空间选择一项个人资料\" desc=\"为新空间选择一项个人资料\"\nAXGroup\nAXButton \"打开空间（⌥S）\" desc=\"打开空间（⌥S）\"\nAXGroup\nAXButton\nAXButton\nA\n…（窗口文字过长已截断：原 12304 字，保留前 7966 字）"
+        },
+        "ocr": {
+          "chars": 1811,
+          "error": "",
+          "latencyMs": 897,
+          "text": "Orca\nD\n匈 主聊天\n［BTCUSDT合约加仓做多］我….\n• C ［ANTUSDT合约做多］从选.×\n+\n白 主页\nL曰 HLUI ca」\nQ 搜索\nSubject： 从选到市场总龙头的角度来看 ANT确实是现在最符合气质的一家公司 而且\n投研|交易执行\nARR数据不及预期还能暴涨12% 这明显是有些人看\n［ANTUSDT合约做多］从选到市场总..\n项目\n十\n来源：27年美股新牛市的龙头不再是NVDA，而是..14@gmail.com - Gmail\n来源 App:ego lite\n筛选...\nEo\n已附当前窗口截图 （AppShot）：\n~ 完成\n28V\n< 还没有事项\nApp: ego lite （com.citrolabs.ego.lite）\n当投研|交易执行 为你接手任务时，会在这里显示它正在\n◎ Home\n6小时\n显示完整消息\n做什么，以及需要你做什么\n日\n三个 failed 单元由同一个原因导致：\n12 月17至18日，服务器上的模型..\nP.投研|数据哨兵\n工作了 17m 59s>\n自动化\n◎［入口］主\n6小时\n囗\n这是 Contabo 上的一个独立定时任\n已用币安合约做多 ANTUSDT：现价成交，订单 925337568。\n技能提取-每日复盘\n21:10\n务，与 Orca 的 bot 或自动化没有关..\nC 整理记忆\n• 成交数量 32.26 ANT，成交均价 154.94 USDT，限价 155.11，分 5 笔全部成交。\nP主\n•保证金和杠杆：逐仓 10 倍，名义 4998.36 USDT，手续费 1.9993 USDT。\nt 每日交易日报\n周日8时\n◎\n［Framer奖参赛评估］这个比.7小时\n•当前持仓 32.26，开仓价 154.94，逐仓钱包余额 497.84 USDT，强平价 143.09。\n币安可用保证金提醒\n周一\nFramer Awards 主要看设计，功能不\n交易账本已补齐：决策（TD-20261219-ANTUSDT-LONG10X500、成交 1笔、新建（币安合约| ANTUSDT 持仓\n瞄［Grok迁］账本按月归档\n1月1日\n在评审范围内；访问量只在\"Big Sit..\nP. 参赛\n页与 ANTUSDT 合约页，并已回读确认。\n0 ［Grok迁］每日交易日报\n有一处还需要你补充：你提到的「链上把 ANT 仓位重新加回来」没有写明平台和数量。如果指的是 Hyperliquid\n◎ app:a2orca：这个纪要出来..7小时\n的链上合约，或富途重新买回 23 股正股，请说明平台和数量；Hyperliquid 按规矩每笔先问一次。周会文档里\n你发来的会议是中信建投x熵简科技\n关于 ANT 市场地位的讨论由周会和研究执行负责，不归交易执行。\n《大模型AI投研能力评测系列会议..\nP.主\n◎ Home\n7小时\n我说的就是让你去币安上买合约 你已经做了啊\n接下来我会下载 Anthropic 的 S-1/A1\n文件，并从正文提取 Run-Rate.\nP，投研| ARR维护\n工作了 1m 24s>\n◎ ［A20rca快捷键可配置］快捷..7小时\n快捷键可以改，做成 Orca 右侧栏\n4 已交给 投研 | 周会•周会文档补 ANT 讨论（主人 12-19 指示）\nA20rca 面板里的一项设置。动手前..\nP. A20RCA\n明白，那笔币安 ANTUSDT 合约做多已经成交，并已回填账本：（32.26 ANT @ 154.94，逐仓 10 倍杠杆，订单\n◎［系统告警改内部处理］［P2⋯ 7小时\n925337568。周会文档里对 ANT 的讨论，我已转交给投研|周会。\n已改好：系统告警不再通过邮件推\n个% 个 18:32\n送，全部改到 Orca 内部处理。-服….\nP， 自动化哨兵\n◎ ［thesismethod微信采集告..\n7小时\n有问题尽管问，@或/\n告警以后不再发邮件，只在Orca 内\n部处理。这件事已在另一个 chat 里..\nP.神模•routing group高、C但\n个\nP， 自动化哨兵\n兴\n剩余口\n100% 2小时2分钟•3%1天 13小时\nGemini 96% 5h•74%周 Claude/GPT 100% 5h• 83%周/ -\n99% 3天 13小时\nV A20rca\n多分组\n¢ 26\n0 2\n止 8",
+          "timedOut": false
+        },
+        "ok": true,
+        "old": {
+          "chars": 1778,
+          "contentNodes": 15,
+          "latencyMs": 28,
+          "text": "AXWindow \"Orca\"\n  AXGroup \"Orca\"\n    AXGroup\n      AXGroup\n        AXGroup\n          AXGroup\n            AXGroup\n              AXScrollArea\n                AXWebArea \"Orca\"\n                  AXGroup\n                    AXGroup\n                      AXGroup\n                        AXGroup\n                        AXGroup\n                        AXGroup\n                      AXGroup\n                        AXGroup\n                      AXGroup\n                        AXButton \"主页\" desc=\"主页\"\n                        AXButton \"连接器\" desc=\"连接器\"\n                        AXButton \"聊天\" desc=\"聊天\"\n                        AXButton \"成员\" desc=\"成员\"\n                        AXButton \"文件 (⌘⇧E)\" desc=\"文件 (⌘⇧E)\"\n                        AXButton \"A2Orca\" desc=\"A2Orca\"\n                        AXButton \"Orca Items Board: 工单看板\" desc=\"Orca Items Board: 工单看板\"\n                        AXButton \"切换右侧边栏\" desc=\"切换右侧边栏\"\n                        AXGroup\n                      AXGroup\n                      AXGroup\n                        AXGroup\n                        AXButton \"A2Orca, A2Orca 3.2.2 运行中 · 双击 ⌥ 派活（点击查看摘要）\" desc=\"A2Orca, A2Orca 3.2.2 运行中 · 双击 ⌥ 派活（点击查看摘要）\"\n                        AXButton \"分组, Bot 分组已启用：点击管理分组与 Bot\" desc=\"分组, Bot 分组已启用：点击管理分组与 Bot\"\n                        AXPopUpButton \"防止电脑休眠，开启 · 生效中\" desc=\"防止电脑休眠，开启 · 生效中\"\n                        AXPopUpButton \"资源管理器，终端数量不可用\" desc=\"资源管理器，终端数量不可用\"\n                        AXPopUpButton \"端口，26 个工作区端口\" desc=\"端口，26 个工作区端口\"\n                        AXPopUpButton \"远程主机连接状态\" desc=\"远程主机连接状态\"\n                        AXPopUpButton \"8 个更新\" desc=\"8 个更新\"\n                    AXGroup \"通知 alt+T\" desc=\"通知 alt+T\"\n                    AXGroup\n            AXGroup\n  AXButton\n  AXButton\n    AXGroup\n      AXGroup\n  AXButton\n…（AX 树深度超过 12 层，已截断）"
+        },
+        "ownerName": "Orca",
+        "pid": 13259,
+        "screenshotPath": "/var/folders/7w/nmx_wd5s1979z671f70_cpp40000gn/T//a2orca-ax-eval.SbRVUp/orca.png",
+        "title": "Orca",
+        "vision": {
+          "addedLines": 49,
+          "completionTokens": 0,
+          "error": "The request timed out.",
+          "latencyMs": 8004,
+          "mergedChars": 8886,
+          "mergedText": "Orca\n切换侧边栏\n返回\n前进\n工作区\n任务\n自动化\n产物\n技能\n插件\nOrca 手机端\n自定义\n账户\n隐藏导航栏\n搜索 bots、工作区和浏览器标签页\n项目\n线程列表选项（1 个筛选条件已启用）\n关闭活动视图 · 1\n  工作中: 4\n新工作区\n搜索\n工作中 工作中 4\n完成 完成 28\n[ANTUSDT合约做多] 从选到市场总龙头的角度来看 ANT确实是现在最符合气质的一家公司 而且ARR数据不及预期还能暴涨12% 这明显是有些人看\n2026年12月19日 18:40\n明白，那笔币安 ANTUSDT 合约做多已经成交，并已回填账本：\n32.26 ANT @ 154.94\n，逐仓 10 倍杠杆，订单\n925337568\n。周会文档里对 ANT 的讨论，我已转交给投研｜周会。\n投研｜交易执行\n清除通知\n将话题标记为已读\n[TSLA机器人消息盯盘] 要盯一下TSLA机器人的消息 这几天重点盯 因为我们持有了TSLAUSDT的合约 他们一旦有新的发布 我们就得考虑平仓了\n2026年12月19日 18:01\n可以，已经改成直接盯推特了。每 30 分钟，我会用 ego lite 已登录的会话去读 X 上的三个官方账号：@Tesla_Optimus 的所有新帖都会看；@Tesla 和 @elonmusk 只看涉及 Optimus 或机器人的帖子。Google News 的中英文报道保留作补充，同一事件只提醒一次。 刚核了一遍当前状态：@Tesla_Optimus 最新一条还是 11 月 18 日，没有新的\n主\n清除通知\n将话题标记为已读\nA2ORCA: 只读代码审查：A2ORCA Swift App 修复（a2orca-fixapp fe3ff70）\n2026年12月19日 16:39\n上一件「面板 UX 剩余项」已经完成收口，没有半途产物要补： - 提示、占位符光标遮挡、底部展开夹进可见屏都已由 A2ORCA 合入并安装；我临时开的重复分支和 worktree 已删除，\n/tmp\n下的临时日志也清掉了。 - 当前主干\n964b3a4\n（3.2.2），\n/Applications/A2Orca.app\n也是 3.2.2，helper 正在运行、权限两项均已授。\n主\n清除通知\n将话题标记为已读\nHome\n2026年12月19日 16:38\n行动日报 · 12-19\n（汇总 12-18）\n要你拍板（7 条）\nTickerTrends 积压读数是否写入 ARR 页\nBot: 投研｜ARR维护\n） — TickerTrends 这批第三方积压读数在 ARR 页怎么处理？ - [FundaAI/GeoScope 文\n主\n清除通知\n将话题标记为已读\n会话哨兵｜失败会话自愈 run 2000\n2026年12月19日 16:37\n我现在读取技能文件，并检查失败会话的当前状态。\n系统｜会话哨兵\n清除通知\n将话题标记为已读\n会话哨兵｜日间巡检 run 140\n2026年12月19日 16:36\n系统｜会话哨兵\n清除通知\n将话题标记为已读\nHome\n2026年12月19日 15:46\nNOTHING_TO_REPORT\n投研｜研究执行\n清除通知\n将话题标记为已读\n[A2Orca工单看板与图标] 工单看板的功能……现在只能纯看啊 哪有什么用；另外这个插件的图标得换一个 跟orca的插件功能的图标重复了\n2026年12月19日 14:12\nAX 读到的内容确实有问题\n：树是对着前台窗口的辅助功能树读的，但格式化把没有文字的容器（\nAXGroup\nAXScrollArea\n）也逐行打印，真正带文字的节点反而被截掉了——当前实现深度只到 12 层、带文字节点上限 401 个，而 Chromium/Electron 的网页层通常有 20 多层\nAXGroup\n包装，预算全被空壳吃掉；另外它把窗口里多个\nAXWebArea\nA2ORCA\n清除通知\n将话题标记为已读\n[ThesisMethod微信展示改进] 这两天也说要改进thesismethod.com里边我们采集的微信消息的展示方式……怎么也没啥回应……到底做好了没有\n2026年12月19日 14:01\n五项都修完并在线上验证通过： -\n引用显示\n：海辛那条现在显示「👍 厉害 / 引用 海辛🎨：GPT 6.3 Astra 发布一周了…」并带引用缩略图，不再裸露 XML；全站可见微信条目已无 XML 残留。可见群重采了 8,011 条引用 + 216 条合并转发。 -\n群昵称\n：微信 4.1 的群昵称存在\nchat_room.ext_buffer\n里，已解析并在采集时优先用群昵称\n主\n清除通知\n将话题标记为已读\n[比特币链上指标周度跟踪] 他们这个PQR的表格我们也需要做一个出来 并且持续跟踪 我觉得频率每周一次 先跟踪一年吧 可以在Notion里边建立数据\n2026年12月19日 12:18\n已建好 PQR 周度跟踪库，并设好每周自动更新，跟踪期为一年。 - Notion 数据库：\nhttps://app.notion.com/p/43b49afb88cd81538c2ffafb50b89482\n- 方案与首期 PQR 表：\nhttps://app.notion.com/p/43b49afb88cd81e6b5d8c2f31e0ff01d\n- 首期快照：2026-12-19 已写入 12\n投研｜数据采集\n清除通知\n将话题标记为已读\nHome\n2026年12月19日 12:13\n三个 failed 单元由同一个原因导致：\n12 月 17 至 18 日，服务器上的模型 provider 路由整体不可用\n（配置中的\nmagpie\nmimo\nopenrouter\n三个 profile 都失败）。三个单元各自不是独立故障，只是那时需要调用 LLM 的步骤都被打断。\nai-frontier-research-watch\n（AI 前沿研究监测，`tracker.\n投研｜数据哨兵\n清除通知\n将话题标记为已读\n[入口] 主\n2026年12月19日 12:03\n这是 Contabo 上的一个独立定时任务，与 Orca 的 bot 或自动化没有关系： -\n由谁运行\n：Contabo 用户级 systemd 任务\ngithub-activity.timer\ngithub-activity.service\n（每天 22:15 CET，即北京时间次日 05:15；昨晚 22:15 刚跑完）。 -\n具体做什么\n：`~/github-activ\n主\n清除通知\n将话题标记为已读\n[Framer奖参赛评估] 这个比赛适合我们参加吗\n2026年12月19日 11:56\nFramer Awards 主要看设计，功能不在评审范围内；访问量只在“Big Site”这一个类别里作为条件。 - 官方规则没有给出打分表，只说明：每个类别由 Framer 团队选出 5 个入围，再由团队选出 Award Winner；入围者中社区投票最多的获得 People's Choice。评审标准写在各分类定义里：Motion & Interaction 看动效，Visual Design\n参赛\n清除通知\n将话题标记为已读\napp:a2orca: 这个纪要出来之后 你来安排参照他们的方法 我们自己也得建立一套评价体系 以后有啥新的模型发出来了 有条件的我们都要去评测\n2026年12月19日 11:54\n你发来的会议是\n中信建投×熵简科技《大模型AI投研能力评测系列会议——AI投研的评价体系与能力评测综述》\n，海报上的时间写 12 月 17 日（周四）20:00，也就是今晚；我在笔记里记了，海报年份印 2027 应是笔误。 已经安排好了： -\n待办\n：已建 item 93「AI 投研能力评测体系（参照中信建投×熵简科技）」。 -\n唤醒\n：Orca 定时任务「中信建投×熵简 AI投研\n主\n清除通知\n将话题标记为已读\nHome\n2026年12月19日 11:53\n接下来我会下载 Anthropic 的 S-1/A1 文件，并从正文提取 Run-Rate Revenue 前后的段落，用于核对 9 月与 10 月的口径。\n投研｜ARR维护\n清除通知\n将话题标记为已读\n[A2Orca快捷键可配置] 快捷键要能在orca里边修改吧 不一定偏要双击option键来激活\n2026年12月19日 11:51\n快捷键可以改，做成 Orca 右侧栏 A2Orca 面板里的一项设置。动手前先跟你确认一下范围： -\n设置位置\n：Orca 右侧栏 A2Orca 面板新增「唤起快捷键」，保存后立即生效，无需重启；默认仍是双击 ⌥，现有习惯不变。 -\n可选方式\n：双击修饰键（⌥ / ⌘ / ⌃ / ⇧），或组合键（预设 + 直接按下录制，例如 ⌥⌘Space、F6）。 -\n冲突处理\n：快捷键被其他\nA2ORCA\n清除通知\n将话题标记为已读\n[系统告警改内部处理] [P2·系统] 已恢复：notion-ingest.service ⟦H-2ab1b8⟧ - jiamu970214@g\n2026年12月19日 11:43\n已改好：系统告警不再通过邮件推送，全部改到 Orca 内部处理。 - 服务器三处统一不再调\nhub_send\n，改写入\n/home/jeromell/self-heal/orca-alerts.jsonl\nheal.py\n的 Needs human / Recovered / Auto-healed、\npatrol.py\n的每日巡检报告、\nbin/notify-failure.sh\n自动化哨兵\n清除通知\n将话题标记为已读\n[thesismethod微信采集告警改内部处理] [P2·系统] 需要人工处理：thesismethod-wechat-link-articles.servi\n2026年12月19日 11:43\n告警以后不再发邮件，只在 Orca 内部处理。这件事已在另一个 chat 里完成，我这边没有重复改动：服务器的\nheal.py\npatrol.py\nnotify-failure.sh\n都已改成写入\n~/self-heal/orca-alerts.jsonl\n，由「定时任务失败自修」每小时读取并处理。 这封邮件指向的 thesismethod-wechat-link-articles.\n自动化哨兵\n清除通知\n将话题标记为已读\n[地产周期跟踪推送来源] [P1·汇总] 地产周期跟踪 · 2026-11 ⟦H-293563⟧ - jiamu970214@gmail.com\n2026年12月19日 11:36\n结论\n：这封邮件来自「地产周期跟踪」月报，与「地产月报」属于同一条地产采集线的不同指标组的邮件推送。 地产采集线原先同日推送四组（2026-08-21 确定的规则是不合并成一封大杂烩），现在活跃的是三组，都从服务器同一套 property-cycle-tracker 代码发出： | 邮件 | 节奏 | 口径 | |---|---|---| | 地产周频 · 核心城成交/挂牌 | 周日 09:\n投研｜数据采集\n清除通知\n将话题标记为已读\n像这种已经被标记已完成的工单 我继续在后面评论的话…\n2026年12月19日 11:32\n会的，但取决于是谁评论、以及工单状态。\n已完成的工单下面评论，会叫醒谁的？\n- 只叫醒\n这个工单所属的 bot\n（这里是 A2Orca）：你评论后，Orca 会把它作为 item mail 发进该 bot 的对话，让它去\nitem show\n看这件事。你截图里 A2Orca 的会话正在「处理中／已工作 4m5s」，就是被这条评论叫起来的样子。 -\n不会\n叫醒 worker。已\n主\n清除通知\n将话题标记为已读\n[Muse模型介绍与报告可视化参考] 他们官方对最新模型的介绍 尤其是可视化内容我们可以多参考放我们自己报告里边\n2026年12月19日 11:25\n我看了你转来的 Meta 官方邮件以及 Muse Image 2、Video 2 的模型页和 cookbook，并把可借鉴的视觉做法记进了\nmemory/report-visuals.md\n（同步一行进 MEMORY.md）。共有四种可借鉴的做法： -\n带引线的标注剖视图\n：浅灰纯底、左右对照，部件旁用细引线加无衬线标签，全图只有 6 条文字；文字逐字写进 prompt（“These si\n主\n清除通知\n将话题标记为已读\n之前还说给A2ORCA重新设计图标 我记得我在哪看到你重新设计的图标了 但是怎么没让我拍板啥的…\n2026年12月19日 11:24\n确实漏了拍板这一步，图标也没有实装。 过程是这样的：12 月 17 日 17:37，你通过 A2Orca 把「找谁来设计一下 A2Orca 的图标」发给「主」bot；17:50，bot 用图像模型生成了三版候选图标，只在聊天里回复了候选链接，没有把它列为「需要你」事项，没有等你拍板，也没有改动仓库或安装包。此后没人继续跟进，这件事就停在候选状态了。 候选页还在：`\nhttp://127.0.0.1（http://127.0.0.1/）\na2orca\nA2orca icon redesign review\n清除通知\n将话题标记为已读\n主聊天, 主聊天：bot 的主要对话。它的记忆、自动化以及他人的请求都会汇集到这里\n[BTCUSDT合约加仓做多] 我觉得我们BTCUSDT的合约持仓规模也翻倍吧 再加一笔500美金保证金 10倍杠杆做多, 支线聊天：与此 bot 讨论另一个话题\n  关闭选项卡 [BTCUSDT合约加仓做多] 我觉得我们BTCUSDT的合约持仓规模也翻倍吧 再加一笔500美金保证金 10倍杠杆做多\n[ANTUSDT合约做多] 从选到市场总龙头的角度来看 ANT确实是现在最符合气质的一家公司 而且ARR数据不及预期还能暴涨12% 这明显是有些人看, 支线聊天：与此 bot 讨论另一个话题\n  关闭选项卡 [ANTUSDT合约做多] 从选到市场总龙头的角度来看 ANT确实是现在最符合气质的一家公司 而且ARR数据不及预期还能暴涨12% 这明显是有些人看\n新标签页\n交接给智能体\n向右拆分\n聊天设置\n[来自 A2Orca]\nSubject: 从选到市场总龙头的角度来看 ANT确实是现在最符合气质的一家公司 而且ARR数据不及预期还能暴涨12% 这明显是有些人看\n来源：27年美股新牛市的龙头不再是NVDA，而是…\n14@gmail.com（mailto:14@gmail.com）\n- Gmail\n来源 App：ego lite\n已附当前窗口截图（AppShot）：\nApp：ego lite（com.citrolabs.ego.lite）\n窗口：27年美股新牛市的龙头不再是NVDA，而是…\n14@gmail.com（mailto:14@gmail.com）\n- Gmail\n窗口截图\n原图文件：/Users/jerome/Library/Application Support/a2orca/screenshots/31f8d8def044a8ca185aeb220a18cbbb899052e8-appshot-1797649395-9246.png\n窗口文字（AX）：\nAXWindow \"27年美股新牛市的龙头不再是NVDA，而是—— -\njiamu970214@gmail.com（mailto:jiamu970214@gmail.com）\n- Gmail\"\nAXGroup \"27年美股新牛市的龙头不再是NVDA，而是—— -\njiamu970214@gmail.com（mailto:jiamu970214@gmail.com）\n- Gmail\"\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXScrollArea\nAXWebArea \"Muse Image 2 | Meta\"\nAXGroup\nAXLink \"Skip to content\" desc=\"Skip to content\"\nAXStaticText value=\"Skip to content\"\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXScrollArea\nAXWebArea \"AITDK：免费 AI SEO 工具与生成器\"\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup \"Notifications alt+T\" desc=\"Notifications alt+T\"\nAXGroup\nAXGroup\nAXButton\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXScrollArea\nAXWebArea \"收件箱 (26) -\njiamu970214@gmail.com（mailto:jiamu970214@gmail.com）\n- Gmail\"\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXWebArea\nAXGroup\nAXGroup\nAXButton\nAXGroup\nAXGroup\nAXStaticText value=\"您有 1 封新邮件。\"\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXGroup\nAXToolbar\nAXGroup\nAXGroup\nAXTabGroup\nAXGroup\nAXGroup\nAXSlider \"垂直标签栏大小调整手柄（可拖动）\" desc=\"垂直标签栏大小调整手柄（可拖动）\"\nAXGroup\nAXGroup\nAXGroup\nAXStaticText value=\"bl channel search\"\nAXStaticText value=\"兴佳\"\nAXPopUpButton \"个人资料选项\" desc=\"个人资料选项\"\nAXStaticText value=\"muse-official-visuals\"\nAXStaticText value=\"兴佳\"\nAXPopUpButton \"个人资料选项\" desc=\"个人资料选项\"\nAXButton \"点击按钮以创建新空间\" desc=\"点击按钮以创建新空间\"\nAXButton \"为新空间选择一项个人资料\" desc=\"为新空间选择一项个人资料\"\nAXGroup\nAXButton \"打开空间（⌥S）\" desc=\"打开空间（⌥S）\"\nAXGroup\nAXButton\nAXButton\nA\n…（窗口文字过长已截断：原 12304 字，保留前 7966 字）\n[OCR 补充]\n匈 主聊天\n白 主页\nL曰 HLUI ca」\nQ 搜索\n十\n28V\n< 还没有事项\n当投研|交易执行 为你接手任务时，会在这里显示它正在\n6小时\n显示完整消息\n做什么，以及需要你做什么\nP.投研|数据哨兵\n工作了 17m 59s>\n囗\n已用币安合约做多 ANTUSDT：现价成交，订单 925337568。\n技能提取-每日复盘\n21:10\nC 整理记忆\n• 成交数量 32.26 ANT，成交均价 154.94 USDT，限价 155.11，分 5 笔全部成交。\nP主\n•保证金和杠杆：逐仓 10 倍，名义 4998.36 USDT，手续费 1.9993 USDT。\nt 每日交易日报\n周日8时\n•当前持仓 32.26，开仓价 154.94，逐仓钱包余额 497.84 USDT，强平价 143.09。\n币安可用保证金提醒\n交易账本已补齐：决策（TD-20261219-ANTUSDT-LONG10X500、成交 1笔、新建（币安合约| ANTUSDT 持仓\n瞄［Grok迁］账本按月归档\n1月1日\nP. 参赛\n页与 ANTUSDT 合约页，并已回读确认。\n0 ［Grok迁］每日交易日报\n有一处还需要你补充：你提到的「链上把 ANT 仓位重新加回来」没有写明平台和数量。如果指的是 Hyperliquid\n的链上合约，或富途重新买回 23 股正股，请说明平台和数量；Hyperliquid 按规矩每笔先问一次。周会文档里\n关于 ANT 市场地位的讨论由周会和研究执行负责，不归交易执行。\n7小时\n我说的就是让你去币安上买合约 你已经做了啊\n工作了 1m 24s>\n4 已交给 投研 | 周会•周会文档补 ANT 讨论（主人 12-19 指示）\nP. A20RCA\n个% 个 18:32\nP， 自动化哨兵\n有问题尽管问，@或/\nP.神模•routing group高、C但\n剩余口\n100% 2小时2分钟•3%1天 13小时\nGemini 96% 5h•74%周 Claude/GPT 100% 5h• 83%周/ -\nV A20rca\n多分组\n止 8",
+          "model": "group/god",
+          "ok": false,
+          "promptTokens": 0,
+          "recallSource": "ax+ocr+vision",
+          "source": "ax+ocr",
+          "text": "",
+          "timedOut": false
+        },
+        "windowId": 88530
+      }
+    },
+    {
+      "name": "web",
+      "title": "AX-EVAL-WEB-2026 网页样例",
+      "bundleId": "com.apple.Safari",
+      "windowId": 90374,
+      "screenshotPath": "/var/folders/7w/nmx_wd5s1979z671f70_cpp40000gn/T//a2orca-ax-eval.SbRVUp/web.png",
+      "frontmostBefore": "com.bytedance.douyin.desktop",
+      "frontmostAfter": "com.bytedance.douyin.desktop",
+      "metrics": {
+        "old": {
+          "chars": 607,
+          "recall": {
+            "weighted": 0.4446,
+            "line": 0.0909,
+            "covered": 1,
+            "total": 11,
+            "missing": [
+              {
+                "line": "第一段正文：本页用于验证 A20rca 新版全量 AX 遍历与截图 OCR合并后的可见文字覆盖率。关键词 web-alpha-42。",
+                "coverage": 0.167
+              },
+              {
+                "line": "function evalRecall（x） ｛ return x * 0.985；｝",
+                "coverage": 0.296
+              },
+              {
+                "line": "AX-EVAL-WEB-2026 可见文字评测页",
+                "coverage": 0.632
+              },
+              {
+                "line": "• 列表项二：自由现金流利润率 18.5%",
+                "coverage": 0.0
+              },
+              {
+                "line": "页尾唯一标识：WEB-TAIL-7788。",
+                "coverage": 0.25
+              },
+              {
+                "line": "• 列表项一：季度营收同比增长 42%",
+                "coverage": 0.0
+              },
+              {
+                "line": "外部链接：AX-EVAL详情链接",
+                "coverage": 0.417
+              },
+              {
+                "line": "AX-EVAL 提交按钮",
+                "coverage": 0.556
+              },
+              {
+                "line": "列表与链接",
+                "coverage": 0.0
+              },
+              {
+                "line": "代码块",
+                "coverage": 0.0
+              }
+            ]
+          },
+          "noise_ratio": 0.52,
+          "noise_lines": 13,
+          "total_lines": 25,
+          "latency_ms": 31,
+          "key_coverage": 0.4611
+        },
+        "new_ax": {
+          "chars": 412,
+          "status": "ok",
+          "recall": {
+            "weighted": 0.9765,
+            "line": 1.0,
+            "covered": 11,
+            "total": 11,
+            "missing": []
+          },
+          "latency_ms": 18,
+          "key_coverage": 1.0
+        },
+        "merged": {
+          "chars": 425,
+          "source": "ax+ocr",
+          "recall": {
+            "weighted": 0.9765,
+            "line": 1.0,
+            "covered": 11,
+            "total": 11,
+            "missing": []
+          },
+          "noise_ratio": 0.0,
+          "noise_lines": 0,
+          "total_lines": 25,
+          "latency_ms": 398,
+          "key_coverage": 1.0
+        },
+        "ocr": {
+          "chars": 335,
+          "latency_ms": 349,
+          "timed_out": false
+        },
+        "almaOcr": {
+          "chars": 335,
+          "latency_ms": 378,
+          "error": "",
+          "recall": {
+            "weighted": 1.0,
+            "line": 1.0,
+            "covered": 11,
+            "total": 11,
+            "missing": []
+          },
+          "note": "Alma server.mjs 内嵌 Swift frontWindow 助手只返回焦点窗口标题/URL，不提供整窗 AX 正文；此处复跑其随包的 Vision OCR 助手 alma-ocr 作为同类读取对照。"
+        },
+        "vision": {
+          "ok": false,
+          "model": "group/god",
+          "error": "The request timed out.",
+          "timed_out": false,
+          "latency_ms": 8006,
+          "chars": 425,
+          "added_lines": 2,
+          "source": "ax+ocr",
+          "recall": {
+            "weighted": 0.9765,
+            "line": 1.0,
+            "covered": 11,
+            "total": 11,
+            "missing": []
+          },
+          "key_coverage": 1.0,
+          "prompt_tokens": 0,
+          "completion_tokens": 0,
+          "cost_usd": 0.0
+        }
+      },
+      "raw": {
+        "almaOcr": {
+          "chars": 335,
+          "error": "",
+          "latencyMs": 378,
+          "note": "Alma server.mjs 内嵌 Swift frontWindow 助手只返回焦点窗口标题/URL，不提供整窗 AX 正文；此处复跑其随包的 Vision OCR 助手 alma-ocr 作为同类读取对照。",
+          "text": "◎ file:///Users/ierome/orca/workspaces/a2orca/murex/test/fixtures/ax-eval/webpage.html Pz C\n凸\n十\nAX-EVAL-WEB-2026 可见文字评测页\n第一段正文：本页用于验证 A20rca 新版全量 AX 遍历与截图 OCR合并后的可见文字覆盖率。关键词 web-alpha-42。\n列表与链接\n• 列表项一：季度营收同比增长 42%\n• 列表项二：自由现金流利润率 18.5%\n外部链接：AX-EVAL详情链接\n代码块\nfunction evalRecall（x） ｛ return x * 0.985；｝\nAX-EVAL 提交按钮\n页尾唯一标识：WEB-TAIL-7788。"
+        },
+        "bounds": {
+          "h": 1020,
+          "w": 1510,
+          "x": 218,
+          "y": 33
+        },
+        "bundleId": "com.apple.Safari",
+        "frontmostAfter": "com.bytedance.douyin.desktop",
+        "frontmostBefore": "com.bytedance.douyin.desktop",
+        "merged": {
+          "addedLines": 2,
+          "chars": 425,
+          "latencyMs": 0,
+          "source": "ax+ocr",
+          "text": "AX-EVAL-WEB-2026 可见文字评测页\n第一段正文：本页用于验证 A2Orca 新版全量 AX 遍历与截图 OCR 合并后的可见文字覆盖率。关键词 web-alpha-42。\n列表与链接\n列表项一：季度营收同比增长 42%\n列表项二：自由现金流利润率 18.5%\n外部链接：\nAX-EVAL 详情链接（https://example.test/ax-eval）\n代码块\nfunction evalRecall(x) { return x * 0.985; }\nAX-EVAL 提交按钮\n页尾唯一标识：WEB-TAIL-7788。\n显示边栏\n标签页组选择器\n返回\n前进\n智能搜索栏：file:///Users/jerome/orca/workspaces/a2orca/murex/test/fixtures/ax-eval/webpage.html\n网站图标\n翻译可用\n重新加载此页面\n共享\n新建标签页\n标签页概览\n[OCR 补充]\n凸\n十"
+        },
+        "name": "web",
+        "newAx": {
+          "chars": 412,
+          "latencyMs": 18,
+          "status": "ok",
+          "text": "AX-EVAL-WEB-2026 可见文字评测页\n第一段正文：本页用于验证 A2Orca 新版全量 AX 遍历与截图 OCR 合并后的可见文字覆盖率。关键词 web-alpha-42。\n列表与链接\n列表项一：季度营收同比增长 42%\n列表项二：自由现金流利润率 18.5%\n外部链接：\nAX-EVAL 详情链接（https://example.test/ax-eval）\n代码块\nfunction evalRecall(x) { return x * 0.985; }\nAX-EVAL 提交按钮\n页尾唯一标识：WEB-TAIL-7788。\n显示边栏\n标签页组选择器\n返回\n前进\n智能搜索栏：file:///Users/jerome/orca/workspaces/a2orca/murex/test/fixtures/ax-eval/webpage.html\n网站图标\n翻译可用\n重新加载此页面\n共享\n新建标签页\n标签页概览"
+        },
+        "ocr": {
+          "chars": 335,
+          "error": "",
+          "latencyMs": 349,
+          "text": "◎ file:///Users/ierome/orca/workspaces/a2orca/murex/test/fixtures/ax-eval/webpage.html Pz C\n凸\n十\nAX-EVAL-WEB-2026 可见文字评测页\n第一段正文：本页用于验证 A20rca 新版全量 AX 遍历与截图 OCR合并后的可见文字覆盖率。关键词 web-alpha-42。\n列表与链接\n• 列表项一：季度营收同比增长 42%\n• 列表项二：自由现金流利润率 18.5%\n外部链接：AX-EVAL详情链接\n代码块\nfunction evalRecall（x） ｛ return x * 0.985；｝\nAX-EVAL 提交按钮\n页尾唯一标识：WEB-TAIL-7788。",
+          "timedOut": false
+        },
+        "ok": true,
+        "old": {
+          "chars": 607,
+          "contentNodes": 11,
+          "latencyMs": 31,
+          "text": "AXWindow \"AX-EVAL-WEB-2026 网页样例\"\n  AXSplitGroup\n    AXTabGroup\n      AXGroup\n  AXImage\n  AXToolbar\n    AXGroup\n      AXButton desc=\"显示边栏\"\n      AXMenuButton desc=\"标签页组选择器\"\n    AXGroup\n      AXGroup\n        AXButton desc=\"返回\"\n        AXButton desc=\"前进\"\n    AXGroup\n      AXTextField value=\"file:///Users/jerome/orca/workspaces/a2orca/murex/test/fixtures/ax-eval/webpage.html\" desc=\"智能搜索栏\"\n      AXImage desc=\"网站图标\"\n      AXButton \"翻译可用\" desc=\"翻译可用\"\n      AXButton \"重新加载此页面\" desc=\"重新加载此页面\"\n    AXButton desc=\"共享\"\n    AXButton desc=\"新建标签页\"\n    AXButton desc=\"标签页概览\"\n  AXButton\n  AXButton\n    AXGroup\n  AXButton"
+        },
+        "ownerName": "Safari浏览器",
+        "pid": 67097,
+        "screenshotPath": "/var/folders/7w/nmx_wd5s1979z671f70_cpp40000gn/T//a2orca-ax-eval.SbRVUp/web.png",
+        "title": "AX-EVAL-WEB-2026 网页样例",
+        "vision": {
+          "addedLines": 2,
+          "completionTokens": 0,
+          "error": "The request timed out.",
+          "latencyMs": 8006,
+          "mergedChars": 425,
+          "mergedText": "AX-EVAL-WEB-2026 可见文字评测页\n第一段正文：本页用于验证 A2Orca 新版全量 AX 遍历与截图 OCR 合并后的可见文字覆盖率。关键词 web-alpha-42。\n列表与链接\n列表项一：季度营收同比增长 42%\n列表项二：自由现金流利润率 18.5%\n外部链接：\nAX-EVAL 详情链接（https://example.test/ax-eval）\n代码块\nfunction evalRecall(x) { return x * 0.985; }\nAX-EVAL 提交按钮\n页尾唯一标识：WEB-TAIL-7788。\n显示边栏\n标签页组选择器\n返回\n前进\n智能搜索栏：file:///Users/jerome/orca/workspaces/a2orca/murex/test/fixtures/ax-eval/webpage.html\n网站图标\n翻译可用\n重新加载此页面\n共享\n新建标签页\n标签页概览\n[OCR 补充]\n凸\n十",
+          "model": "group/god",
+          "ok": false,
+          "promptTokens": 0,
+          "recallSource": "ax+ocr+vision",
+          "source": "ax+ocr",
+          "text": "",
+          "timedOut": false
+        },
+        "windowId": 90374
+      }
+    },
+    {
+      "name": "pdf",
+      "title": "AX-EVAL-PDF-2026.pdf",
+      "bundleId": "com.apple.Preview",
+      "windowId": 90378,
+      "screenshotPath": "/var/folders/7w/nmx_wd5s1979z671f70_cpp40000gn/T//a2orca-ax-eval.SbRVUp/pdf.png",
+      "frontmostBefore": "com.bytedance.douyin.desktop",
+      "frontmostAfter": "com.bytedance.douyin.desktop",
+      "metrics": {
+        "old": {
+          "chars": 1080,
+          "recall": {
+            "weighted": 0.75,
+            "line": 0.5,
+            "covered": 2,
+            "total": 4,
+            "missing": [
+              {
+                "line": "Qv搜索",
+                "coverage": 0.0
+              },
+              {
+                "line": "i凸",
+                "coverage": 0.0
+              }
+            ]
+          },
+          "noise_ratio": 0.5366,
+          "noise_lines": 22,
+          "total_lines": 41,
+          "latency_ms": 52,
+          "key_coverage": 1.0
+        },
+        "new_ax": {
+          "chars": 195,
+          "status": "ok",
+          "recall": {
+            "weighted": 0.75,
+            "line": 0.5,
+            "covered": 2,
+            "total": 4,
+            "missing": [
+              {
+                "line": "Qv搜索",
+                "coverage": 0.0
+              },
+              {
+                "line": "i凸",
+                "coverage": 0.0
+              }
+            ]
+          },
+          "latency_ms": 14,
+          "key_coverage": 1.0
+        },
+        "merged": {
+          "chars": 215,
+          "source": "ax+ocr",
+          "recall": {
+            "weighted": 1.0,
+            "line": 1.0,
+            "covered": 4,
+            "total": 4,
+            "missing": []
+          },
+          "noise_ratio": 0.0,
+          "noise_lines": 0,
+          "total_lines": 19,
+          "latency_ms": 332,
+          "key_coverage": 1.0
+        },
+        "ocr": {
+          "chars": 34,
+          "latency_ms": 266,
+          "timed_out": false
+        },
+        "almaOcr": {
+          "chars": 34,
+          "latency_ms": 288,
+          "error": "",
+          "recall": {
+            "weighted": 1.0,
+            "line": 1.0,
+            "covered": 4,
+            "total": 4,
+            "missing": []
+          },
+          "note": "Alma server.mjs 内嵌 Swift frontWindow 助手只返回焦点窗口标题/URL，不提供整窗 AX 正文；此处复跑其随包的 Vision OCR 助手 alma-ocr 作为同类读取对照。"
+        },
+        "vision": {
+          "ok": false,
+          "model": "group/god",
+          "error": "The request timed out.",
+          "timed_out": false,
+          "latency_ms": 8007,
+          "chars": 215,
+          "added_lines": 3,
+          "source": "ax+ocr",
+          "recall": {
+            "weighted": 1.0,
+            "line": 1.0,
+            "covered": 4,
+            "total": 4,
+            "missing": []
+          },
+          "key_coverage": 1.0,
+          "prompt_tokens": 0,
+          "completion_tokens": 0,
+          "cost_usd": 0.0
+        }
+      },
+      "raw": {
+        "almaOcr": {
+          "chars": 34,
+          "error": "",
+          "latencyMs": 288,
+          "note": "Alma server.mjs 内嵌 Swift frontWindow 助手只返回焦点窗口标题/URL，不提供整窗 AX 正文；此处复跑其随包的 Vision OCR 助手 alma-ocr 作为同类读取对照。",
+          "text": "巴～\nAX-EVAL-PDF-2026.pdf\n1页\ni凸\nQv搜索"
+        },
+        "bounds": {
+          "h": 976,
+          "w": 1113,
+          "x": 4,
+          "y": 37
+        },
+        "bundleId": "com.apple.Preview",
+        "frontmostAfter": "com.bytedance.douyin.desktop",
+        "frontmostBefore": "com.bytedance.douyin.desktop",
+        "merged": {
+          "addedLines": 3,
+          "chars": 215,
+          "latencyMs": 0,
+          "source": "ax+ocr",
+          "text": "AX-EVAL-PDF-2026 文档样例\n第一页正文：这是用于评测预览 PDF 窗口可见文字读取的固定样例。 关键数字：营收 1,234.5 百万元，同比增长 27.8%。 唯一标识 PDF-KEY-2718。\n显示\n缩小\n缩放至实际大小\n放大\n0 · 高亮标记\n移除背景\n0 · 旋转\n0 · 表单填充\n0 · 标记\n0 · 检查器\n共享\nAX-EVAL-PDF-2026.pdf\n1页\n[OCR 补充]\n巴～\ni凸\nQv搜索"
+        },
+        "name": "pdf",
+        "newAx": {
+          "chars": 195,
+          "latencyMs": 14,
+          "status": "ok",
+          "text": "AX-EVAL-PDF-2026 文档样例\n第一页正文：这是用于评测预览 PDF 窗口可见文字读取的固定样例。 关键数字：营收 1,234.5 百万元，同比增长 27.8%。 唯一标识 PDF-KEY-2718。\n显示\n缩小\n缩放至实际大小\n放大\n0 · 高亮标记\n移除背景\n0 · 旋转\n0 · 表单填充\n0 · 标记\n0 · 检查器\n共享\nAX-EVAL-PDF-2026.pdf\n1页"
+        },
+        "ocr": {
+          "chars": 34,
+          "error": "",
+          "latencyMs": 266,
+          "text": "AX-EVAL-PDF-2026.pdf\n巴～\ni凸\nQv搜索\n1页",
+          "timedOut": false
+        },
+        "ok": true,
+        "old": {
+          "chars": 1080,
+          "contentNodes": 15,
+          "latencyMs": 52,
+          "text": "AXWindow \"AX-EVAL-PDF-2026.pdf – 1页\"\n  AXSplitGroup\n    AXScrollArea\n      AXGroup desc=\"文稿\"\n          AXGroup\n            AXGroup\n              AXGroup\n                AXGroup\n                  AXStaticText value=\"AX-EVAL-PDF-2026 文档样例\"\n                AXGroup\n                  AXStaticText value=\"第一页正文：这是用于评测预览 PDF 窗口可见文字读取的固定样例。 关键数字：营收 1,234.5 百万元，同比增长 27.8%。 唯一标识 PDF-KEY-2718。\"\n        AXButton\n        AXButton\n        AXButton\n        AXButton\n  AXToolbar\n    AXMenuButton desc=\"显示\"\n    AXGroup\n      AXGroup desc=\"缩放\"\n        AXButton desc=\"缩小\"\n        AXButton desc=\"缩放至实际大小\"\n        AXButton desc=\"放大\"\n    AXGroup\n      AXRadioGroup desc=\"高亮标记所选\"\n        AXRadioButton value=\"0\" desc=\"高亮标记\"\n        AXMenuButton\n    AXButton desc=\"移除背景\"\n    AXRadioButton value=\"0\" desc=\"旋转\"\n    AXCheckBox value=\"0\" desc=\"表单填充\"\n    AXCheckBox value=\"0\" desc=\"标记\"\n    AXCheckBox value=\"0\" desc=\"检查器\"\n    AXButton desc=\"共享\"\n    AXGroup\n      AXTextField\n        AXButton\n  AXButton\n  AXButton\n    AXGroup\n  AXButton\n  AXStaticText value=\"AX-EVAL-PDF-2026.pdf\"\n  AXStaticText value=\"1页\""
+        },
+        "ownerName": "预览",
+        "pid": 67200,
+        "screenshotPath": "/var/folders/7w/nmx_wd5s1979z671f70_cpp40000gn/T//a2orca-ax-eval.SbRVUp/pdf.png",
+        "title": "AX-EVAL-PDF-2026.pdf",
+        "vision": {
+          "addedLines": 3,
+          "completionTokens": 0,
+          "error": "The request timed out.",
+          "latencyMs": 8007,
+          "mergedChars": 215,
+          "mergedText": "AX-EVAL-PDF-2026 文档样例\n第一页正文：这是用于评测预览 PDF 窗口可见文字读取的固定样例。 关键数字：营收 1,234.5 百万元，同比增长 27.8%。 唯一标识 PDF-KEY-2718。\n显示\n缩小\n缩放至实际大小\n放大\n0 · 高亮标记\n移除背景\n0 · 旋转\n0 · 表单填充\n0 · 标记\n0 · 检查器\n共享\nAX-EVAL-PDF-2026.pdf\n1页\n[OCR 补充]\n巴～\ni凸\nQv搜索",
+          "model": "group/god",
+          "ok": false,
+          "promptTokens": 0,
+          "recallSource": "ax+ocr+vision",
+          "source": "ax+ocr",
+          "text": "",
+          "timedOut": false
+        },
+        "windowId": 90378
+      }
+    },
+    {
+      "name": "notes",
+      "title": "AX-EVAL-NOTES-2026.txt",
+      "bundleId": "com.apple.TextEdit",
+      "windowId": 90381,
+      "screenshotPath": "/var/folders/7w/nmx_wd5s1979z671f70_cpp40000gn/T//a2orca-ax-eval.SbRVUp/notes.png",
+      "frontmostBefore": "com.bytedance.douyin.desktop",
+      "frontmostAfter": "com.bytedance.douyin.desktop",
+      "metrics": {
+        "old": {
+          "chars": 349,
+          "recall": {
+            "weighted": 1.0,
+            "line": 1.0,
+            "covered": 6,
+            "total": 6,
+            "missing": []
+          },
+          "noise_ratio": 0.5,
+          "noise_lines": 5,
+          "total_lines": 10,
+          "latency_ms": 40,
+          "key_coverage": 1.0
+        },
+        "new_ax": {
+          "chars": 175,
+          "status": "ok",
+          "recall": {
+            "weighted": 1.0,
+            "line": 1.0,
+            "covered": 6,
+            "total": 6,
+            "missing": []
+          },
+          "latency_ms": 8,
+          "key_coverage": 1.0
+        },
+        "merged": {
+          "chars": 175,
+          "source": "ax",
+          "recall": {
+            "weighted": 1.0,
+            "line": 1.0,
+            "covered": 6,
+            "total": 6,
+            "missing": []
+          },
+          "noise_ratio": 0.0,
+          "noise_lines": 0,
+          "total_lines": 4,
+          "latency_ms": 317,
+          "key_coverage": 1.0
+        },
+        "ocr": {
+          "chars": 148,
+          "latency_ms": 269,
+          "timed_out": false
+        },
+        "almaOcr": {
+          "chars": 148,
+          "latency_ms": 289,
+          "error": "",
+          "recall": {
+            "weighted": 1.0,
+            "line": 1.0,
+            "covered": 6,
+            "total": 6,
+            "missing": []
+          },
+          "note": "Alma server.mjs 内嵌 Swift frontWindow 助手只返回焦点窗口标题/URL，不提供整窗 AX 正文；此处复跑其随包的 Vision OCR 助手 alma-ocr 作为同类读取对照。"
+        },
+        "vision": {
+          "ok": false,
+          "model": "group/god",
+          "error": "The request timed out.",
+          "timed_out": false,
+          "latency_ms": 8006,
+          "chars": 175,
+          "added_lines": 0,
+          "source": "ax",
+          "recall": {
+            "weighted": 1.0,
+            "line": 1.0,
+            "covered": 6,
+            "total": 6,
+            "missing": []
+          },
+          "key_coverage": 1.0,
+          "prompt_tokens": 0,
+          "completion_tokens": 0,
+          "cost_usd": 0.0
+        }
+      },
+      "raw": {
+        "almaOcr": {
+          "chars": 148,
+          "error": "",
+          "latencyMs": 289,
+          "note": "Alma server.mjs 内嵌 Swift frontWindow 助手只返回焦点窗口标题/URL，不提供整窗 AX 正文；此处复跑其随包的 Vision OCR 助手 alma-ocr 作为同类读取对照。",
+          "text": "AX-EVAL-NOTES-2026.txt~\nAX-EVAL-NOTES-2026 备忘录样例\n第一行：新版窗口文字需要覆盖正文段落与列表。\n第二行：苹果 Vision OCR 与 AX 文本合并去重。\n第三行：唯一标识 NOTES-KEY-31415。\n第四行：交易纪律：退出按计划不按情绪。"
+        },
+        "bounds": {
+          "h": 439,
+          "w": 673,
+          "x": 185,
+          "y": 83
+        },
+        "bundleId": "com.apple.TextEdit",
+        "frontmostAfter": "com.bytedance.douyin.desktop",
+        "frontmostBefore": "com.bytedance.douyin.desktop",
+        "merged": {
+          "addedLines": 0,
+          "chars": 175,
+          "latencyMs": 0,
+          "source": "ax",
+          "text": "AX-EVAL-NOTES-2026 备忘录样例 第一行：新版窗口文字需要覆盖正文段落与列表。 第二行：苹果 Vision OCR 与 AX 文本合并去重。 第三行：唯一标识 NOTES-KEY-31415。 第四行：交易纪律：退出按计划不按情绪。\n文稿操作\nAX-EVAL-NOTES-2026.txt\nAX-EVAL-NOTES-2026.txt"
+        },
+        "name": "notes",
+        "newAx": {
+          "chars": 175,
+          "latencyMs": 8,
+          "status": "ok",
+          "text": "AX-EVAL-NOTES-2026 备忘录样例 第一行：新版窗口文字需要覆盖正文段落与列表。 第二行：苹果 Vision OCR 与 AX 文本合并去重。 第三行：唯一标识 NOTES-KEY-31415。 第四行：交易纪律：退出按计划不按情绪。\n文稿操作\nAX-EVAL-NOTES-2026.txt\nAX-EVAL-NOTES-2026.txt"
+        },
+        "ocr": {
+          "chars": 148,
+          "error": "",
+          "latencyMs": 269,
+          "text": "AX-EVAL-NOTES-2026.txt~\nAX-EVAL-NOTES-2026 备忘录样例\n第一行：新版窗口文字需要覆盖正文段落与列表。\n第二行：苹果 Vision OCR 与 AX 文本合并去重。\n第三行：唯一标识 NOTES-KEY-31415。\n第四行：交易纪律：退出按计划不按情绪。",
+          "timedOut": false
+        },
+        "ok": true,
+        "old": {
+          "chars": 349,
+          "contentNodes": 4,
+          "latencyMs": 40,
+          "text": "AXWindow \"AX-EVAL-NOTES-2026.txt\"\n  AXScrollArea\n    AXTextArea value=\"AX-EVAL-NOTES-2026 备忘录样例 第一行：新版窗口文字需要覆盖正文段落与列表。 第二行：苹果 Vision OCR 与 AX 文本合并去重。 第三行：唯一标识 NOTES-KEY-31415。 第四行：交易纪律：退出按计划不按情绪。\"\n  AXButton\n  AXButton\n    AXGroup\n  AXButton\n  AXMenuButton desc=\"文稿操作\"\n  AXImage \"AX-EVAL-NOTES-2026.txt\"\n  AXStaticText value=\"AX-EVAL-NOTES-2026.txt\""
+        },
+        "ownerName": "文本编辑",
+        "pid": 67245,
+        "screenshotPath": "/var/folders/7w/nmx_wd5s1979z671f70_cpp40000gn/T//a2orca-ax-eval.SbRVUp/notes.png",
+        "title": "AX-EVAL-NOTES-2026.txt",
+        "vision": {
+          "addedLines": 0,
+          "completionTokens": 0,
+          "error": "The request timed out.",
+          "latencyMs": 8006,
+          "mergedChars": 175,
+          "mergedText": "AX-EVAL-NOTES-2026 备忘录样例 第一行：新版窗口文字需要覆盖正文段落与列表。 第二行：苹果 Vision OCR 与 AX 文本合并去重。 第三行：唯一标识 NOTES-KEY-31415。 第四行：交易纪律：退出按计划不按情绪。\n文稿操作\nAX-EVAL-NOTES-2026.txt\nAX-EVAL-NOTES-2026.txt",
+          "model": "group/god",
+          "ok": false,
+          "promptTokens": 0,
+          "recallSource": "ax+ocr+vision",
+          "source": "ax",
+          "text": "",
+          "timedOut": false
+        },
+        "windowId": 90381
+      }
+    },
+    {
+      "name": "finder",
+      "title": "ax-eval",
+      "bundleId": "com.apple.finder",
+      "windowId": 90382,
+      "screenshotPath": "/var/folders/7w/nmx_wd5s1979z671f70_cpp40000gn/T//a2orca-ax-eval.SbRVUp/finder.png",
+      "frontmostBefore": "com.bytedance.douyin.desktop",
+      "frontmostAfter": "com.bytedance.douyin.desktop",
+      "metrics": {
+        "old": {
+          "chars": 5251,
+          "recall": {
+            "weighted": 0.9354,
+            "line": 0.8947,
+            "covered": 34,
+            "total": 38,
+            "missing": [
+              {
+                "line": "C9 共享",
+                "coverage": 0.333
+              },
+              {
+                "line": "口桌面",
+                "coverage": 0.5
+              }
+            ]
+          },
+          "noise_ratio": 0.5742,
+          "noise_lines": 120,
+          "total_lines": 209,
+          "latency_ms": 300,
+          "key_coverage": 1.0
+        },
+        "new_ax": {
+          "chars": 514,
+          "status": "ok",
+          "recall": {
+            "weighted": 0.9468,
+            "line": 0.8684,
+            "covered": 33,
+            "total": 38,
+            "missing": [
+              {
+                "line": "C9 共享",
+                "coverage": 0.333
+              },
+              {
+                "line": "C 文稿",
+                "coverage": 0.5
+              },
+              {
+                "line": "口桌面",
+                "coverage": 0.5
+              }
+            ]
+          },
+          "latency_ms": 274,
+          "key_coverage": 1.0
+        },
+        "merged": {
+          "chars": 569,
+          "source": "ax+ocr",
+          "recall": {
+            "weighted": 0.9877,
+            "line": 1.0,
+            "covered": 38,
+            "total": 38,
+            "missing": []
+          },
+          "noise_ratio": 0.0,
+          "noise_lines": 0,
+          "total_lines": 92,
+          "latency_ms": 916,
+          "key_coverage": 1.0
+        },
+        "ocr": {
+          "chars": 362,
+          "latency_ms": 342,
+          "timed_out": false
+        },
+        "almaOcr": {
+          "chars": 362,
+          "latency_ms": 360,
+          "error": "",
+          "recall": {
+            "weighted": 1.0,
+            "line": 1.0,
+            "covered": 38,
+            "total": 38,
+            "missing": []
+          },
+          "note": "Alma server.mjs 内嵌 Swift frontWindow 助手只返回焦点窗口标题/URL，不提供整窗 AX 正文；此处复跑其随包的 Vision OCR 助手 alma-ocr 作为同类读取对照。"
+        },
+        "vision": {
+          "ok": false,
+          "model": "group/god",
+          "error": "The request timed out.",
+          "timed_out": false,
+          "latency_ms": 8007,
+          "chars": 569,
+          "added_lines": 7,
+          "source": "ax+ocr",
+          "recall": {
+            "weighted": 0.9877,
+            "line": 1.0,
+            "covered": 38,
+            "total": 38,
+            "missing": []
+          },
+          "key_coverage": 1.0,
+          "prompt_tokens": 0,
+          "completion_tokens": 0,
+          "cost_usd": 0.0
+        }
+      },
+      "raw": {
+        "almaOcr": {
+          "chars": 362,
+          "error": "",
+          "latencyMs": 360,
+          "note": "Alma server.mjs 内嵌 Swift frontWindow 助手只返回焦点窗口标题/URL，不提供整窗 AX 正文；此处复跑其随包的 Vision OCR 助手 alma-ocr 作为同类读取对照。",
+          "text": "①\n最近使用\nC9 共享\n个人收藏\n人 应用程序\n口桌面\nC 文稿\ny Downloads\nResearch\n同步空间\n位置\niCloud云盘\nOneDrive\n仁 ierome\nax-eval\n名称\n≥ AX-EVAL-NOTES-2026.txt\nAX-EVAL-PDF-2026.pdf\n≥ document-src.txt\n© webpage.html\n^\n修改日期\n今天 下午6:34\n今天 下午6:34\n今天 下午6:34\n今天 下午6:34\n大小\n• Macintosh HD>@ 用户〉國 jeron>\norca〉一 work>\n| a2or >\nmure〉\n••。\n<\n种类\n264字节 文本\n21KB\nPDF文稿\n214字节 文本\n932字节 HTML文本\ntest>\nfixtures>\nax-eval"
+        },
+        "bounds": {
+          "h": 464,
+          "w": 920,
+          "x": 404,
+          "y": 172
+        },
+        "bundleId": "com.apple.finder",
+        "frontmostAfter": "com.bytedance.douyin.desktop",
+        "frontmostBefore": "com.bytedance.douyin.desktop",
+        "merged": {
+          "addedLines": 7,
+          "chars": 569,
+          "latencyMs": 0,
+          "source": "ax+ocr",
+          "text": "最近使用\n时钟\n共享\n共享文件夹\n个人收藏\n应用程序\n桌面\n文稿\n文稿\nDownloads\n箭头向下圆圈\nResearch\n移动\n同步空间\n移动\n位置\niCloud云盘\niCloud\nOneDrive\n移动\njerome\n主页\nMacintosh HD\n同花顺\n推出\nL3250 Series (EM)\n推出\n隔空投送\n废纸篓\n删除\n标签\n红色\n橙色\n黄色\n绿色\n蓝色\n紫色\n灰色\n所有标签…\n名称\n向上移动\n修改日期\n大小\n种类\nAX-EVAL-NOTES-2026.txt\n今天 下午6:34\n264 字节\n文本\nAX-EVAL-PDF-2026.pdf\n今天 下午6:34\n21 KB\nPDF文稿\ndocument-src.txt\n今天 下午6:34\n214 字节\n文本\nwebpage.html\n今天 下午6:34\n932 字节\nHTML文本\n名称\n修改日期\n大小\n种类\n4个项目，85.8 GB可用\nMacintosh HD\n用户\njerome\norca\nworkspaces\na2orca\nmurex\ntest\nfixtures\nax-eval\n返回\n前进\n列表视图\n群组\n共享\n编辑标签\n操作\n搜索\nax-eval\n[OCR 补充]\n①\nC9 共享\n人 应用程序\n口桌面\nC 文稿\n仁 ierome\norca〉一 work>"
+        },
+        "name": "finder",
+        "newAx": {
+          "chars": 514,
+          "latencyMs": 274,
+          "status": "ok",
+          "text": "最近使用\n时钟\n共享\n共享文件夹\n个人收藏\n应用程序\n桌面\n文稿\n文稿\nDownloads\n箭头向下圆圈\nResearch\n移动\n同步空间\n移动\n位置\niCloud云盘\niCloud\nOneDrive\n移动\njerome\n主页\nMacintosh HD\n同花顺\n推出\nL3250 Series (EM)\n推出\n隔空投送\n废纸篓\n删除\n标签\n红色\n橙色\n黄色\n绿色\n蓝色\n紫色\n灰色\n所有标签…\n名称\n向上移动\n修改日期\n大小\n种类\nAX-EVAL-NOTES-2026.txt\n今天 下午6:34\n264 字节\n文本\nAX-EVAL-PDF-2026.pdf\n今天 下午6:34\n21 KB\nPDF文稿\ndocument-src.txt\n今天 下午6:34\n214 字节\n文本\nwebpage.html\n今天 下午6:34\n932 字节\nHTML文本\n名称\n修改日期\n大小\n种类\n4个项目，85.8 GB可用\nMacintosh HD\n用户\njerome\norca\nworkspaces\na2orca\nmurex\ntest\nfixtures\nax-eval\n返回\n前进\n列表视图\n群组\n共享\n编辑标签\n操作\n搜索\nax-eval"
+        },
+        "ocr": {
+          "chars": 362,
+          "error": "",
+          "latencyMs": 342,
+          "text": "ax-eval\n••。\n<\n名称\n①\n最近使用\n修改日期\n大小\n种类\n^\n≥ AX-EVAL-NOTES-2026.txt\n今天 下午6:34\n264字节 文本\nC9 共享\nAX-EVAL-PDF-2026.pdf\n今天 下午6:34\n21KB\nPDF文稿\n≥ document-src.txt\n今天 下午6:34\n214字节 文本\n个人收藏\n今天 下午6:34\n© webpage.html\n932字节 HTML文本\n人 应用程序\n口桌面\nC 文稿\ny Downloads\nResearch\n同步空间\n位置\niCloud云盘\nOneDrive\n仁 ierome\n• Macintosh HD>@ 用户〉國 jeron>\norca〉一 work>\n| a2or >\nmure〉\ntest>\nfixtures>\nax-eval",
+          "timedOut": false
+        },
+        "ok": true,
+        "old": {
+          "chars": 5251,
+          "contentNodes": 84,
+          "latencyMs": 300,
+          "text": "AXWindow \"ax-eval\"\n  AXSplitGroup\n    AXScrollArea\n      AXOutline desc=\"边栏\"\n        AXRow\n          AXCell\n            AXStaticText value=\"最近使用\"\n            AXImage desc=\"时钟\"\n        AXRow\n          AXCell\n            AXStaticText value=\"共享\"\n            AXImage desc=\"共享文件夹\"\n        AXRow\n          AXCell\n            AXStaticText value=\"个人收藏\"\n        AXRow\n          AXCell\n            AXStaticText value=\"应用程序\"\n            AXImage\n        AXRow\n          AXCell\n            AXStaticText value=\"桌面\"\n            AXImage\n            AXButton\n        AXRow\n          AXCell\n            AXStaticText value=\"文稿\"\n            AXImage desc=\"文稿\"\n            AXButton\n        AXRow\n          AXCell\n            AXStaticText value=\"Downloads\"\n            AXImage desc=\"箭头向下圆圈\"\n        AXRow\n          AXCell\n            AXStaticText value=\"Research\"\n            AXImage desc=\"移动\"\n        AXRow\n          AXCell\n            AXStaticText value=\"同步空间\"\n            AXImage desc=\"移动\"\n        AXRow\n          AXCell\n            AXStaticText value=\"位置\"\n        AXRow\n          AXCell\n            AXStaticText value=\"iCloud云盘\"\n            AXImage desc=\"iCloud\"\n            AXButton\n        AXRow\n          AXCell\n            AXStaticText value=\"OneDrive\"\n            AXImage desc=\"移动\"\n        AXRow\n          AXCell\n            AXStaticText value=\"jerome\"\n            AXImage desc=\"主页\"\n        AXRow\n          AXCell\n            AXStaticText value=\"Macintosh HD\"\n            AXImage\n        AXRow\n          AXCell\n            AXStaticText value=\"同花顺\"\n            AXImage\n            AXButton \"推出\" desc=\"推出\"\n        AXRow\n          AXCell\n            AXStaticText value=\"L3250 Series (EM)\"\n            AXImage\n            AXButton \"推出\" desc=\"推出\"\n        AXRow\n          AXCell\n            AXStaticText value=\"隔空投送\"\n            AXImage\n        AXRow\n          AXCell\n            AXStaticText value=\"废纸篓\"\n            AXImage desc=\"删除\"\n        AXRow\n          AXCell\n            AXStaticText value=\"标签\"\n        AXRow\n          AXCell\n            AXStaticText value=\"红色\"\n            AXImage\n        AXRow\n          AXCell\n            AXStaticText value=\"橙色\"\n            AXImage\n        AXRow\n          AXCell\n            AXStaticText value=\"黄色\"\n            AXImage\n        AXRow\n          AXCell\n            AXStaticText value=\"绿色\"\n            AXImage\n        AXRow\n          AXCell\n            AXStaticText value=\"蓝色\"\n            AXImage\n        AXRow\n          AXCell\n            AXStaticText value=\"紫色\"\n            AXImage\n        AXRow\n          AXCell\n            AXStaticText value=\"灰色\"\n            AXImage\n        AXRow\n          AXCell\n            AXStaticText value=\"所有标签…\"\n            AXImage\n        AXColumn\n        AXButton\n        AXButton\n        AXButton\n        AXButton\n    AXSplitGroup\n      AXScrollArea\n        AXOutline desc=\"列表视图\"\n          AXRow\n            AXCell\n              AXStaticText value=\"名称\"\n              AXImage desc=\"向上移动\"\n              AXStaticText value=\"修改日期\"\n              AXStaticText value=\"大小\"\n              AXStaticText value=\"种类\"\n          AXRow\n            AXCell\n              AXImage\n              AXTextField value=\"AX-EVAL-NOTES-2026.txt\"\n            AXCell\n              AXStaticText value=\"今天 下午6:34\"\n            AXCell\n              AXStaticText value=\"264 字节\"\n            AXCell\n              AXStaticText value=\"文本\"\n          AXRow\n            AXCell\n              AXImage\n              AXTextField value=\"AX-EVAL-PDF-2026.pdf\"\n            AXCell\n              AXStaticText value=\"今天 下午6:34\"\n            AXCell\n              AXStaticText value=\"21 KB\"\n            AXCell\n              AXStaticText value=\"PDF文稿\"\n          AXRow\n            AXCell\n              AXImage\n              AXTextField value=\"document-src.txt\"\n            AXCell\n              AXStaticText value=\"今天 下午6:34\"\n            AXCell\n              AXStaticText value=\"214 字节\"\n            AXCell\n              AXStaticText value=\"文本\"\n          AXRow\n            AXCell\n              AXImage\n              AXTextField value=\"webpage.html\"\n            AXCell\n              AXStaticText value=\"今天 下午6:34\"\n            AXCell\n              AXStaticText value=\"932 字节\"\n            AXCell\n              AXStaticText value=\"HTML文本\"\n          AXColumn\n          AXColumn\n          AXColumn\n          AXColumn\n          AXGroup\n            AXButton \"名称\"\n            AXButton \"修改日期\"\n            AXButton \"大小\"\n            AXButton \"种类\"\n        AXStaticText value=\"4个项目，85.8 GB可用\"\n      AXList desc=\"路径\"\n        AXStaticText value=\"Macintosh HD\"\n        AXStaticText value=\"用户\"\n        AXStaticText value=\"jerome\"\n        AXStaticText value=\"orca\"\n        AXStaticText value=\"workspaces\"\n        AXStaticText value=\"a2orca\"\n        AXStaticText value=\"murex\"\n        AXStaticText value=\"test\"\n        AXStaticText value=\"fixtures\"\n        AXStaticText value=\"ax-eval\"\n  AXToolbar\n    AXGroup\n      AXGroup desc=\"返回/前进\"\n        AXButton desc=\"返回\"\n        AXButton desc=\"前进\"\n    AXGroup\n      AXPopUpButton value=\"列表视图\" desc=\"列表视图\"\n    AXMenuButton desc=\"群组\"\n    AXButton desc=\"共享\"\n    AXButton desc=\"编辑标签\"\n    AXMenuButton desc=\"操作\"\n    AXMenuButton\n    AXGroup\n      AXButton desc=\"搜索\"\n  AXButton\n  AXButton\n    AXGroup\n  AXButton\n  AXStaticText value=\"ax-eval\""
+        },
+        "ownerName": "访达",
+        "pid": 759,
+        "screenshotPath": "/var/folders/7w/nmx_wd5s1979z671f70_cpp40000gn/T//a2orca-ax-eval.SbRVUp/finder.png",
+        "title": "ax-eval",
+        "vision": {
+          "addedLines": 7,
+          "completionTokens": 0,
+          "error": "The request timed out.",
+          "latencyMs": 8007,
+          "mergedChars": 569,
+          "mergedText": "最近使用\n时钟\n共享\n共享文件夹\n个人收藏\n应用程序\n桌面\n文稿\n文稿\nDownloads\n箭头向下圆圈\nResearch\n移动\n同步空间\n移动\n位置\niCloud云盘\niCloud\nOneDrive\n移动\njerome\n主页\nMacintosh HD\n同花顺\n推出\nL3250 Series (EM)\n推出\n隔空投送\n废纸篓\n删除\n标签\n红色\n橙色\n黄色\n绿色\n蓝色\n紫色\n灰色\n所有标签…\n名称\n向上移动\n修改日期\n大小\n种类\nAX-EVAL-NOTES-2026.txt\n今天 下午6:34\n264 字节\n文本\nAX-EVAL-PDF-2026.pdf\n今天 下午6:34\n21 KB\nPDF文稿\ndocument-src.txt\n今天 下午6:34\n214 字节\n文本\nwebpage.html\n今天 下午6:34\n932 字节\nHTML文本\n名称\n修改日期\n大小\n种类\n4个项目，85.8 GB可用\nMacintosh HD\n用户\njerome\norca\nworkspaces\na2orca\nmurex\ntest\nfixtures\nax-eval\n返回\n前进\n列表视图\n群组\n共享\n编辑标签\n操作\n搜索\nax-eval\n[OCR 补充]\n①\nC9 共享\n人 应用程序\n口桌面\nC 文稿\n仁 ierome\norca〉一 work>",
+          "model": "group/god",
+          "ok": false,
+          "promptTokens": 0,
+          "recallSource": "ax+ocr+vision",
+          "source": "ax+ocr",
+          "text": "",
+          "timedOut": false
+        },
+        "windowId": 90382
+      }
+    }
+  ],
+  "assertions": {
+    "passed": true,
+    "failures": []
+  }
+}

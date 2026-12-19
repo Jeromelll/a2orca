@@ -678,6 +678,7 @@ if [ -f "$OFFSCREEN_HARNESS_SRC" ]; then
     "$ROOT/app/Sources/SelectionReader.swift" \
     "$ROOT/app/Sources/Capture.swift" \
     "$ROOT/app/Sources/AXWindowText.swift" \
+    "$ROOT/app/Sources/WindowEnrichment.swift" \
     "$ROOT/app/Sources/AppShotCapture.swift" \
     "$ROOT/app/Sources/HotKey.swift" \
     "$ROOT/app/Sources/AppMainMenu.swift" \

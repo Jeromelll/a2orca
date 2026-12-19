@@ -1,5 +1,5 @@
 // Panel <-> Worker typed contract for a2orca-control.
-export type HelperPrefKey = 'defaultNewChat' | 'autoAppShot' | 'showInDock' | 'launchAtLogin'
+export type HelperPrefKey = 'defaultNewChat' | 'autoAppShot' | 'showInDock' | 'launchAtLogin' | 'visionWindowText'
 export type PrivacyKind = 'accessibility' | 'screen'
 export type TriggerKind = 'compose' | 'shot'
 
@@ -8,6 +8,7 @@ export type HelperSettings = {
   autoAppShot: boolean
   showInDock: boolean
   launchAtLogin: boolean
+  visionWindowText?: boolean
   targetBot: string | null
 }
 

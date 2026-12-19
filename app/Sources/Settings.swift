@@ -164,6 +164,39 @@ enum Settings {
         }
     }
 
+    /// 可选：用本机 Magpie 网关视觉模型补充窗口文字（默认关闭，推荐默认关）。
+    /// 环境变量 `A2ORCA_VISION_WINDOW_TEXT=1/false` 优先于 UserDefaults，`A2ORCA_VISION_MODEL` 可指定模型。
+    static var useVisionWindowText: Bool {
+        get {
+            let env = ProcessInfo.processInfo.environment
+            if let raw = env["A2ORCA_VISION_WINDOW_TEXT"] {
+                if let parsed = parseVisionEnv(raw) { return parsed }
+            }
+            return storage.bool(forKey: "visionWindowText")
+        }
+        set {
+            storage.set(newValue, forKey: "visionWindowText")
+        }
+    }
+
+    static func parseVisionEnv(_ raw: String?) -> Bool? {
+        guard let raw else { return nil }
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "1", "true", "yes", "on":
+            return true
+        case "0", "false", "no", "off":
+            return false
+        default:
+            return nil
+        }
+    }
+
+    /// 纯判定：环境变量显式值 > 已存设置（默认 false）。
+    static func visionEnabled(envValue: String?, stored: Bool) -> Bool {
+        if let parsed = parseVisionEnv(envValue) { return parsed }
+        return stored
+    }
+
     /// 兼容旧版的偏好默认 bot；新版本以桥 config.json 的 targetBot 为主。
     /// 该值作为默认目标 Bot 的旧版兼容候选，参与自动路由兜底与 CLI / 旧入口的默认 Bot 解析。
     static var defaultBot: String? {
