@@ -26,7 +26,7 @@ a2orca ping
 a2orca target
 ```
 
-期望 `目标 bot：主`、`入口会话：还没有（首次发送时自动建）`、以及配置文件路径。首次运行会建 `~/Library/Application Support/a2orca/config.json`（0644）。
+期望 `目标 bot：<当前解析出的默认 Bot 名>`（例如列表里存在 `主` 时会显示 `主`，否则取配置有效的 `targetBot` 或列表第一个）、`入口会话：还没有（首次发送时自动建）`、以及配置文件路径。首次运行会建 `~/Library/Application Support/a2orca/config.json`（0644）。
 
 ## 2. 试一次不发送的拼装
 

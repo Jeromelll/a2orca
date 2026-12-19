@@ -137,7 +137,7 @@ test('renders all four control sections without detail pane, jumps to Orca chat 
   // Must NOT render old 记录详情 pane
   assert.equal(view.find({ text: '记录详情' }), null)
   assert.ok(view.find({ text: '运行中' }))
-  assert.ok(view.find({ text: /仅 CLI \/ 旧入口使用；派活面板固定自动路由/ }))
+  assert.ok(view.find({ text: /自动路由未命中专职 Bot 时的默认兜底 Bot/ }))
   const failedItem = view.find({ label: '失败任务摘要' })
   assert.ok(failedItem)
   assert.match(String(failedItem.props.description ?? ''), /orca unreachable/)

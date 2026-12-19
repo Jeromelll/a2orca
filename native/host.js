@@ -96,7 +96,7 @@ function handleRequest(request, deps) {
 
   if (type === "ask") {
     const mode = req.mode === "new" ? "new" : "entry";
-    const bot = String(req.bot || "主").trim() || "主";
+    const bot = String(req.bot || "").trim();
     const hasRawFields =
       req.text !== undefined ||
       req.title !== undefined ||

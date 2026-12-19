@@ -170,6 +170,20 @@ test("core：状态机 —— 发送中忽略关闭，草稿不丢（滚动/点�
   assert.equal(s.status, "本地桥没装好");
 });
 
+test("core：buildSendRequest 未指定 bot 时不硬编码「主」", () => {
+  const req = core.buildSendRequest({ text: "x", title: "T" });
+  assert.notEqual(req.bot, "主");
+  assert.equal(req.bot, "");
+});
+
+test("扩展源码不再把「主」写死为兜底 Bot", () => {
+  const dir = path.join(__dirname, "..", "extension");
+  for (const f of ["core.js", "background.js", "content.js", "options.js", "options.html"]) {
+    const src = fs.readFileSync(path.join(dir, f), "utf8");
+    assert.equal(/["'>]主["'<]/.test(src), false, `${f} 仍把「主」写死为 Bot`);
+  }
+});
+
 test("core：buildSendRequest 把页面标题带给宿主", () => {
   const req = core.buildSendRequest({ text: "x", title: "重要财报标题", sourceApp: "Chrome" });
   assert.equal(req.title, "重要财报标题");

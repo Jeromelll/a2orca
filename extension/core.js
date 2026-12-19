@@ -217,7 +217,7 @@
     });
     const req = {
       type: "ask",
-      bot: String(src.bot || "主"),
+      bot: String(src.bot || "").trim(),
       mode,
       // title 必须一起传：宿主要用原始字段重拼 subject/正文，
       // 缺了它就丢掉页面标题，会话标题退化成「选中内容 N 字」。

@@ -24,6 +24,7 @@ import {
 } from 'orca'
 import {
   formatLocalDateTime,
+  resolveDefaultBotName,
   type A2OrcaSnapshot,
   type HelperPrefKey,
   type HistoryEntryItem,
@@ -277,10 +278,8 @@ export default function A2OrcaControlPanel() {
     snap.bots.length > 0
       ? snap.bots.map((name) => ({ value: name, label: name }))
       : [{ value: '__none__', label: '未找到 Bot', disabled: true }]
-  const selectedBot =
-    snap.targetBot && snap.bots.includes(snap.targetBot)
-      ? snap.targetBot
-      : (snap.bots[0] ?? '__none__')
+  const resolvedDefaultBot = resolveDefaultBotName(snap.bots, snap.targetBot)
+  const selectedBot = resolvedDefaultBot || '__none__' 
 
   const entries = history?.entries ?? []
   const stats = history?.stats ?? { total: 0, sent: 0, failed: 0, pending: 0 }
@@ -457,7 +456,7 @@ export default function A2OrcaControlPanel() {
               onChange={(value) => void onTargetBotChange(value)}
             />
             <Text size="xs" muted>
-              仅 CLI / 旧入口使用；派活面板固定自动路由，不受此项影响。
+              自动路由未命中专职 Bot 时的默认兜底 Bot，同时兼容 CLI / 旧入口。
             </Text>
           </Stack>
           <Select

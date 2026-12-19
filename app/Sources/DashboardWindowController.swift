@@ -439,7 +439,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
 
         let botRowControl = NSStackView(views: [
             botPopup,
-            makeMutedNote("仅 CLI / 旧入口使用；派活面板固定自动路由，不受此项影响"),
+            makeMutedNote("自动路由未命中专职 Bot 时的默认兜底 Bot，同时兼容 CLI / 旧入口"),
         ])
         botRowControl.orientation = .horizontal
         botRowControl.alignment = .centerY
@@ -450,7 +450,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
         settingsStack.addArrangedSubview(makeSettingRow(label: "在 Dock 显示图标", control: dockRowControl))
         settingsStack.addArrangedSubview(makeSettingRow(label: "开机自动启动", control: launchRowControl))
 
-        let shortcutHint = NSTextField(wrappingLabelWithString: "唤起提示：双击 ⌥（左或右 Option）— 默认自动附带当前窗口截图（AppShot），有选字一并附带强调；面板可点「框选」替换或「×」移除；Enter 新建（自动路由）、⌘Enter 固定主入口、⇧Enter 换行、Esc 取消。点红叉或按 ⌘W 仅关闭窗口，后台持续监听。")
+        let shortcutHint = NSTextField(wrappingLabelWithString: "唤起提示：双击 ⌥（左或右 Option）— 默认自动附带当前窗口截图（AppShot），有选字一并附带强调；面板可点「框选」替换或「×」移除；Enter 新建（自动路由）、⌘Enter 固定入口、⇧Enter 换行、Esc 取消。点红叉或按 ⌘W 仅关闭窗口，后台持续监听。")
         shortcutHint.font = NSFont.systemFont(ofSize: 11)
         shortcutHint.textColor = .secondaryLabelColor
         shortcutHint.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -900,7 +900,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
                 case .success:
                     self.lastSavedBot = title
                     Settings.defaultBot = title
-                    self.showSettingsFeedback("已将默认目标 Bot 更新为「\(title)」并同步写入 config.json（仅 CLI / 旧入口使用；派活面板仍自动路由）。", isError: false)
+                    self.showSettingsFeedback("已将默认目标 Bot 更新为「\(title)」并同步写入 config.json（自动路由兜底与 CLI / 旧入口使用）。", isError: false)
                 case .failure(let error):
                     if let previousBot, self.botPopup.itemTitles.contains(previousBot) {
                         self.botPopup.selectItem(withTitle: previousBot)
@@ -919,7 +919,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate, NST
     @objc private func enterModeChanged() {
         let newChat = enterModeControl.selectedSegment == 0
         Settings.defaultNewChat = newChat
-        let desc = newChat ? "Enter 新建（自动路由），⌘Enter 固定主入口（跳过自动路由）" : "Enter 固定主入口（跳过自动路由），⌘Enter 新建（自动路由）"
+        let desc = newChat ? "Enter 新建（自动路由），⌘Enter 固定入口（跳过自动路由）" : "Enter 固定入口（跳过自动路由），⌘Enter 新建（自动路由）"
         showSettingsFeedback("已切换默认投递方式（下次打开面板生效）：\(desc)。", isError: false)
     }
 

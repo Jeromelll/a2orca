@@ -330,9 +330,9 @@ do {
 do {
     let (controller, _) = makeController()
     check(
-        "面板底部快捷键提示写明 Enter 新建（自动路由）与 ⌘Enter 入口（固定主入口）",
+        "面板底部快捷键提示写明 Enter 新建（自动路由）与 ⌘Enter 入口（固定入口）",
         controller.testShortcutHintText.contains("Enter 新建（自动路由）")
-            && controller.testShortcutHintText.contains("⌘Enter 入口（固定主入口）"),
+            && controller.testShortcutHintText.contains("⌘Enter 入口（固定入口）"),
         controller.testShortcutHintText
     )
     check(
@@ -1394,6 +1394,14 @@ do {
     let emptyResult = HistoryStore(directory: emptyDir).load()
     check("HistoryStore 空目录返回空数组", emptyResult.entries.isEmpty && emptyResult.stats.total == 0)
 
+    let missingBotFile = v22TmpDir.appendingPathComponent("missing-bot-entry.json")
+    try? #"{"id":"no-bot","status":"sent","createdAt":"2026-12-14T08:00:00.000Z","updatedAt":"2026-12-14T08:00:01.000Z","attempts":1,"subject":"缺 bot 字段","body":"来源：Safari\n\n指令：测试","chatMode":"new"}"#.write(to: missingBotFile, atomically: true, encoding: .utf8)
+    check(
+        "HistoryStore 缺 bot 字段时不硬编码「主」",
+        HistoryStore.parseFile(at: missingBotFile).map { $0.bot != "主" && !$0.bot.isEmpty } == true,
+        HistoryStore.parseFile(at: missingBotFile)?.bot ?? "nil"
+    )
+
     let outboxDir = v22TmpDir.appendingPathComponent("mixed-outbox")
     try? fm.createDirectory(at: outboxDir, withIntermediateDirectories: true)
 
@@ -1632,8 +1640,8 @@ do {
         completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
     }
     check(
-        "defaultNewChat=false 时面板快捷键提示反转为 Enter 入口（固定主入口）· ⌘Enter 新建（自动路由）且整行可容纳",
-        cEnter.testShortcutHintText.contains("Enter 入口（固定主入口）")
+        "defaultNewChat=false 时面板快捷键提示反转为 Enter 入口（固定入口）· ⌘Enter 新建（自动路由）且整行可容纳",
+        cEnter.testShortcutHintText.contains("Enter 入口（固定入口）")
             && cEnter.testShortcutHintText.contains("⌘Enter 新建（自动路由）")
             && cEnter.testShortcutHintFits,
         "text=\(cEnter.testShortcutHintText) labelW=\(cEnter.testShortcutHintLabelWidth) requiredW=\(cEnter.testShortcutHintRequiredWidth)"
@@ -3412,11 +3420,11 @@ do {
     check("3.2.0 面板不展示 Bot 选择器（无 NSPopUpButton、无「发给」标签、无固定「主」目标）",
           !controller.testHasBotPicker && !panelLabels.contains("发给") && !panelLabels.contains("主"),
           "hasPicker=\(controller.testHasBotPicker) labels=\(panelLabels)")
-    check("3.2.1 面板展示自动路由提示（强调指令开头写 @主 / @新会话 / @Bot名）且整行宽度内完整可见",
+    check("3.2.1 面板展示自动路由提示（强调指令开头写 @Bot名 / @新会话）且整行宽度内完整可见",
           controller.testRoutingHintText == ComposePanelController.routingHintText
             && controller.testRoutingHintText.contains("自动路由")
             && controller.testRoutingHintText.contains("指令开头写")
-            && controller.testRoutingHintText.contains("@主 / @新会话 / @Bot名")
+            && controller.testRoutingHintText.contains("@Bot名 / @新会话")
             && controller.testRoutingHintFits
             && controller.testRoutingHintLabelWidth + 0.5 >= controller.testRoutingHintRequiredWidth,
           "text=\(controller.testRoutingHintText) labelW=\(controller.testRoutingHintLabelWidth) requiredW=\(controller.testRoutingHintRequiredWidth)")
@@ -3434,9 +3442,9 @@ do {
             && controller.testScreenshotPreviewVisible
             && controller.testContentSectionVisible
             && controller.testContentCaptionText == "选中内容 · 重点强调")
-    check("3.2.1 底部快捷键提示写明新建自动路由 / 入口固定主入口（整行完整可见）",
+    check("3.2.1 底部快捷键提示写明新建自动路由 / 入口固定入口（整行完整可见）",
           controller.testShortcutHintText.contains("Enter 新建（自动路由）")
-            && controller.testShortcutHintText.contains("⌘Enter 入口（固定主入口）")
+            && controller.testShortcutHintText.contains("⌘Enter 入口（固定入口）")
             && controller.testShortcutHintText.contains("⇧Enter 换行")
             && controller.testShortcutHintText.contains("Esc 取消")
             && controller.testShortcutHintFits
@@ -3455,7 +3463,7 @@ do {
           closer.sendCount == 1 && closer.closeCount == 1 && closer.lastBot == "主"
             && !controller.testPanel.isVisible,
           "send=\(closer.sendCount) close=\(closer.closeCount) visible=\(controller.testPanel.isVisible) lastBot=\(String(describing: closer.lastBot))")
-    check("3.2.0 自动路由面板发送 bot == 主：不被隐藏 context.initialBot（开发）劫持",
+    check("3.2.0 自动路由面板发送解析出的默认 Bot 主：不被隐藏 context.initialBot（开发）劫持",
           captured?.bot == "主" && captured?.instruction == "总结一下" && captured?.images == [redesignPng.path],
           "req=\(String(describing: captured))")
 
@@ -3486,6 +3494,80 @@ do {
             && emptyController.testStatusVisible
             && emptyController.testStatusText.contains("没有可发的内容"),
           "sent=\(emptySendCount) status=\(emptyController.testStatusText)")
+}
+
+// 非「主」用户回归：Bot 列表只有「助理」「翻译」时，提示/默认路由/配置解析都不假设存在「主」
+do {
+    let nonMainBots = [
+        BotInfo(name: "助理", directory: v22TmpDir.appendingPathComponent("nm-b1")),
+        BotInfo(name: "翻译", directory: v22TmpDir.appendingPathComponent("nm-b2")),
+    ]
+    check(
+        "默认 Bot 解析（非主用户）：配置有效优先、失效/空配置取第一个、空列表返回空、有「主」时才兼容「主」",
+        BotCatalog.resolveDefaultBot(bots: nonMainBots, configured: "翻译") == "翻译"
+            && BotCatalog.resolveDefaultBot(bots: nonMainBots, configured: "已删除") == "助理"
+            && BotCatalog.resolveDefaultBot(bots: nonMainBots, configured: nil) == "助理"
+            && BotCatalog.resolveDefaultBot(bots: [BotInfo(name: "助理", directory: URL(fileURLWithPath: "/tmp/nm-x")), BotInfo(name: "主", directory: URL(fileURLWithPath: "/tmp/nm-y"))], configured: nil) == "主"
+            && BotCatalog.resolveDefaultBot(bots: [], configured: "主") == ""
+            && Settings.initialBot(bots: nonMainBots, configured: "翻译") == "翻译"
+            && Settings.initialBot(bots: nonMainBots, configured: "已删除") == "助理"
+    )
+
+    var captured: SendRequest?
+    let ctx = ComposeContext(
+        sourceAppName: "Safari",
+        sourceAppIcon: nil,
+        text: "需要整理的文本",
+        screenshot: nil,
+        bots: nonMainBots,
+        initialBot: "不存在",
+        notice: nil,
+        restoreApp: nil
+    )
+    let controller = ComposePanelController(context: ctx) { req, completion in
+        captured = req
+        completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
+    }
+    controller.prepareOffscreenForTesting()
+    check(
+        "非主用户面板：自动路由提示不含 @主，快捷键与 tooltip 不写「主入口」",
+        !controller.testRoutingHintText.contains("@主")
+            && controller.testRoutingHintText.contains("@Bot名 / @新会话")
+            && !controller.testShortcutHintText.contains("固定主入口")
+            && !ComposePanelController.sendButtonToolTip(defaultNewChat: true).contains("固定主入口")
+    )
+    controller.testInstructionTextView.string = "整理一下"
+    controller.testSendButton.performClick(nil)
+    check(
+        "非主用户面板：自动路由发送解析出的默认 Bot「助理」",
+        captured?.bot == "助理" && captured?.instruction == "整理一下",
+        "req=\(String(describing: captured))"
+    )
+
+    var capturedConfigured: SendRequest?
+    let configuredCtx = ComposeContext(
+        sourceAppName: "Safari",
+        sourceAppIcon: nil,
+        text: "翻译这段",
+        screenshot: nil,
+        bots: nonMainBots,
+        initialBot: "开发",
+        notice: nil,
+        restoreApp: nil,
+        configuredTargetBot: "翻译"
+    )
+    let configuredController = ComposePanelController(context: configuredCtx) { req, completion in
+        capturedConfigured = req
+        completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
+    }
+    configuredController.prepareOffscreenForTesting()
+    configuredController.testInstructionTextView.string = "翻译一下"
+    configuredController.testSendButton.performClick(nil)
+    check(
+        "非主用户面板：配置 targetBot 有效时自动路由发送「翻译」",
+        capturedConfigured?.bot == "翻译",
+        "req=\(String(describing: capturedConfigured))"
+    )
 }
 
 
@@ -3528,7 +3610,7 @@ do {
 
     placeholderView.string = "@开发 总结一下"
     controller.testSendButton.performClick(nil)
-    check("自动路由面板保留显式 @Bot 覆盖文本，同时请求 bot 仍为 主",
+    check("自动路由面板保留显式 @Bot 覆盖文本，同时请求 bot 仍为解析出的默认 Bot 主",
           captured?.bot == "主" && captured?.instruction == "@开发 总结一下",
           "req=\(String(describing: captured))")
 }

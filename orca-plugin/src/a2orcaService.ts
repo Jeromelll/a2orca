@@ -4,6 +4,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import {
   formatLocalDateTime,
+  resolveDefaultBotName,
   type A2OrcaSnapshot,
   type ActionResult,
   type HelperPrefKey,
@@ -16,7 +17,7 @@ import {
   type TriggerKind
 } from './protocol.ts'
 
-export { formatLocalDateTime }
+export { formatLocalDateTime, resolveDefaultBotName }
 
 export const DEFAULT_APP_PATH = '/Applications/A2Orca.app'
 export const DEFAULT_ORCA_BIN_PATH = '/Applications/Orca.app/Contents/Resources/bin/orca'
@@ -258,7 +259,7 @@ function parseOutboxJson(filename: string, rawText: string): HistoryEntryItem | 
   const createdAt = typeof obj.createdAt === 'string' ? obj.createdAt : ''
   const updatedAt = typeof obj.updatedAt === 'string' ? obj.updatedAt : createdAt
   const attempts = typeof obj.attempts === 'number' && Number.isFinite(obj.attempts) ? obj.attempts : 0
-  const bot = nonEmptyString(obj.bot) ?? '主'
+  const bot = nonEmptyString(obj.bot) ?? '未知 Bot'
   const subject = typeof obj.subject === 'string' ? obj.subject : ''
   const body = typeof obj.body === 'string' ? obj.body : ''
   const chatMode = nonEmptyString(obj.chatMode) ?? 'entry'
@@ -405,6 +406,7 @@ export function createA2OrcaService(deps: A2OrcaServiceDeps = {}): A2OrcaService
       readInstalledVersion()
     ])
     const checkedAt = now()
+    const resolvedTargetBot = resolveDefaultBotName(bots, configTargetBot) || null
 
     if (!installInfo.installed) {
       return {
@@ -417,9 +419,9 @@ export function createA2OrcaService(deps: A2OrcaServiceDeps = {}): A2OrcaService
         helperPids: [],
         accessibilityTrusted: null,
         screenCaptureGranted: null,
-        settings: defaultSettings(configTargetBot),
+        settings: defaultSettings(resolvedTargetBot),
         bots,
-        targetBot: configTargetBot,
+        targetBot: resolvedTargetBot,
         checkedAt,
         error: null
       }
@@ -437,9 +439,9 @@ export function createA2OrcaService(deps: A2OrcaServiceDeps = {}): A2OrcaService
         helperPids: legacyPids,
         accessibilityTrusted: null,
         screenCaptureGranted: null,
-        settings: defaultSettings(configTargetBot),
+        settings: defaultSettings(resolvedTargetBot),
         bots,
-        targetBot: configTargetBot,
+        targetBot: resolvedTargetBot,
         checkedAt,
         error: `已安装的 A2Orca 版本（${installInfo.version ?? '未知'}）低于 3.0.0，请升级到 3.0.0 后再由插件托管。`
       }
@@ -464,9 +466,9 @@ export function createA2OrcaService(deps: A2OrcaServiceDeps = {}): A2OrcaService
         helperPids: fallbackPids,
         accessibilityTrusted: null,
         screenCaptureGranted: null,
-        settings: defaultSettings(configTargetBot),
+        settings: defaultSettings(resolvedTargetBot),
         bots,
-        targetBot: configTargetBot,
+        targetBot: resolvedTargetBot,
         checkedAt,
         error: reason
       }
@@ -478,7 +480,10 @@ export function createA2OrcaService(deps: A2OrcaServiceDeps = {}): A2OrcaService
       const rawSettings = (parsed.settings && typeof parsed.settings === 'object'
         ? parsed.settings
         : {}) as Record<string, unknown>
-      const mergedTargetBot = nonEmptyString(rawSettings.targetBot) ?? configTargetBot
+      const mergedTargetBot = resolveDefaultBotName(
+        bots,
+        nonEmptyString(rawSettings.targetBot) ?? configTargetBot
+      ) || null
       const helperPids = Array.isArray(parsed.helperPids)
         ? parsed.helperPids.filter((n): n is number => typeof n === 'number' && Number.isInteger(n))
         : []
@@ -526,9 +531,9 @@ export function createA2OrcaService(deps: A2OrcaServiceDeps = {}): A2OrcaService
         helperPids: fallbackPids,
         accessibilityTrusted: null,
         screenCaptureGranted: null,
-        settings: defaultSettings(configTargetBot),
+        settings: defaultSettings(resolvedTargetBot),
         bots,
-        targetBot: configTargetBot,
+        targetBot: resolvedTargetBot,
         checkedAt,
         error: 'A2Orca --status-json 返回了无法解析的 JSON。'
       }

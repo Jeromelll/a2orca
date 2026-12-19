@@ -9,15 +9,43 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync, spawn } = require("node:child_process");
 
-const { loadBotProfiles } = require("./bot-profiles");
+const { loadBotProfiles, resolveDefaultBotName } = require("./bot-profiles");
+const { resolveDefaultBot } = require("./default-bot");
+const { readConfig } = require("./config");
 const { findOrca, runOrcaJson } = require("./orca");
 const topics = require("./topics");
 const { shouldUseOCR, recognizeImage, DEICTIC_RE } = require("./ocr");
 
-const MAIN_BOT = "主";
-const TRADE_BOT = "投研｜交易执行";
-const RESEARCH_BOT = "投研｜研究执行";
-const EGG_BOT = "Eggbot";
+// 专职 Bot 只按名称关键词/模式识别，不依赖固定全名；不存在对应 Bot 时角色为 null。
+// 兼容 Jerome 现有命名（投研｜交易执行 / 研究执行 / 周会 / Eggbot 等）。
+const BOT_ROLE_PATTERNS = {
+  trade: /交易执行|交易助手|交易员/i,
+  research: /研究执行|研究助手|研究员/i,
+  weekly: /周会/,
+  assistant: /egg\s*bot|建\s*bot/i,
+  dataCapture: /数据采集/,
+  dataSentinel: /数据哨兵/,
+  sessionSentinel: /会话哨兵/,
+  autoSentinel: /自动化哨兵/,
+  exam: /备考|HKSI/i,
+  contest: /参赛/,
+  a2orca: /a2orca/i,
+  quant: /量化/,
+};
+
+function resolveBotRoles(profiles = [], mainBot = "") {
+  const main = String(mainBot == null ? "" : mainBot).trim();
+  const names = (Array.isArray(profiles) ? profiles : [])
+    .map((p) => (typeof p === "string" ? p : p && p.name))
+    .map((name) => String(name == null ? "" : name).trim())
+    .filter((name) => name && name !== main);
+  const pick = (pattern) => names.find((name) => pattern.test(name)) || null;
+  const roles = {};
+  for (const [role, pattern] of Object.entries(BOT_ROLE_PATTERNS)) {
+    roles[role] = pick(pattern);
+  }
+  return roles;
+}
 
 const ROUTE_TOTAL_BUDGET_MS = 6000;
 const OCR_BUDGET_MS = 1200;
@@ -114,7 +142,7 @@ function hasPositiveTradeAction(instruction) {
 }
 
 const NEGATED_EXPLICIT_RE =
-  /(?:不用|不需要|不要|别|无需|不必|没必要|先不|暂不)[^。！？，,;；\n]{0,20}(?:建|创建|搭建|新建|安排|让\s*egg\s*bot|eggbot)/i;
+  /(?:不用|不需要|不要|别|无需|不必|没必要|先不|暂不)[^。！？，,;；\n]{0,20}(?:建|创建|搭建|新建|安排)/i;
 
 // 单独「长期/持续/每次/每天」不算 recurring 证据，必须是周期词 + 跟踪/盯/自动化/bot 意图组合。
 const RECURRING_INTENT_RE =
@@ -125,13 +153,24 @@ const RECURRING_INTENT_RE =
 const EXPLICIT_INFO_QUESTION_RE =
   /怎么|如何|为什么|为何|介绍|流程|步骤|需要什么|有什么|什么|多少|哪些/;
 
-function detectExplicitBotRequest(instruction) {
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function detectExplicitBotRequest(instruction, opts = {}) {
   const s = String(instruction == null ? "" : instruction);
   if (!s.trim()) return false;
   if (NEGATED_EXPLICIT_RE.test(s)) return false;
   if (EXPLICIT_INFO_QUESTION_RE.test(s)) return false;
+  const assistantName = String((opts && opts.assistantName) || "").trim();
+  const namedAssistant = assistantName
+    ? new RegExp(
+        `(?:让|叫|找|给)\\s*${escapeRegExp(assistantName)}(?:来)?[^。！？\\n]{0,40}(?:建|创建|搭建|开|安排)`,
+        "i"
+      ).test(s)
+    : false;
   return (
-    /(?:让\s*egg\s*bot|eggbot)[^。！？\n]{0,40}(?:建|创建|搭建|开)/i.test(s) ||
+    namedAssistant ||
     /(?:建|创建|搭建|新建)[^。！？\n]{0,20}bot/i.test(s) ||
     /安排(?:一个)?专门的?[^。！？\n]{0,20}bot/i.test(s) ||
     /专门的?[^。！？\n]{0,20}(?:研究|盯|跟踪)[^。！？\n]{0,15}bot/i.test(s) ||
@@ -183,10 +222,7 @@ function parseOverrides(instruction, profiles = []) {
     if (!m) break;
     const word = m[1];
     let consumed = false;
-    if (word === "主") {
-      bot = MAIN_BOT;
-      consumed = true;
-    } else if (word === "新会话") {
+    if (word === "新会话") {
       newChat = true;
       consumed = true;
     } else {
@@ -261,11 +297,27 @@ function normalizeKeywords(value) {
   return out;
 }
 
-function buildRouterPrompt({ profiles = [], parsed = {}, ocrText = "", candidates = [] } = {}) {
+function buildRouterPrompt({
+  profiles = [],
+  parsed = {},
+  ocrText = "",
+  candidates = [],
+  mainBot = undefined,
+  roles = null,
+  env = null,
+} = {}) {
+  const profileList = Array.isArray(profiles) ? profiles.filter((p) => p && p.name) : [];
+  let resolvedMain = String(mainBot == null ? "" : mainBot).trim();
+  if (!resolvedMain) {
+    if (env) resolvedMain = resolveDefaultBotName({ env, profiles: profileList });
+    else resolvedMain = resolveDefaultBot({ configured: "", bots: profileList });
+  }
+  const resolvedRoles = roles && typeof roles === "object" ? roles : resolveBotRoles(profileList, resolvedMain);
+  const fallbackName = resolvedMain || "默认兜底 Bot";
   const botLines =
-    profiles.length > 0
-      ? profiles.map((b) => `- ${b.name}: ${b.summary || ""}`).join("\n")
-      : "- 主: 默认兜底";
+    profileList.length > 0
+      ? profileList.map((b) => `- ${b.name}: ${b.summary || ""}`).join("\n")
+      : "- （当前没有可用的 Bot）";
   const candLines = candidates.length
     ? candidates
         .map((c) => {
@@ -276,36 +328,107 @@ function buildRouterPrompt({ profiles = [], parsed = {}, ocrText = "", candidate
         .join("\n")
     : "(无候选旧会话)";
 
+  const roleRules = [];
+  if (resolvedRoles.trade) {
+    roleRules.push(
+      `   - 【交易执行红线】只有当「主人指令(instruction)」本身是明确的下单/加仓/减仓/平仓/清仓/做多/做空/撤单/追加或调整保证金/条件单/记录已成交账本的**祈使执行指令**时，才设置 is_trade_order=true 并路由到「${resolvedRoles.trade}」。`
+    );
+    roleRules.push(
+      `   - 绝对禁止仅因「选中内容/研报原文」里出现买入/卖出/目标价而判定为交易指令！`
+    );
+    roleRules.push(
+      `   - 询问/讨论/假设/研究（如「能不能做空」「不用真的下单」「是不是最好避一避」「哪些有交易机会」「看法差异」）必须 is_trade_order=false，绝对不能进「${resolvedRoles.trade}」！`
+    );
+    roleRules.push("   - 迁移定时任务/查账户内部划转告警不是交易下单，is_trade_order=false。");
+  } else {
+    roleRules.push(
+      "   - 【交易执行红线】当前没有专职交易 Bot；仍输出 is_trade_order 字段但不得为 true，不要路由到不存在的交易 Bot。"
+    );
+  }
+  const specialistRules = [];
+  if (resolvedRoles.weekly) {
+    specialistRules.push(`   - 明确说放/写进「周会主文档/周会动态板块」→「${resolvedRoles.weekly}」；`);
+  }
+  if (resolvedRoles.research) {
+    specialistRules.push(
+      `   - 公司/行业/股票基本面研究、算空间、搭模型(FinModel)、对比标的 →「${resolvedRoles.research}」；`
+    );
+  }
+  if (resolvedRoles.dataCapture) {
+    specialistRules.push(
+      `   - 采集文章/群消息/新数据源进动态数据库、新增或停采数据源 →「${resolvedRoles.dataCapture}」；`
+    );
+  }
+  if (resolvedRoles.dataSentinel) {
+    specialistRules.push(
+      `   - 数据底座/服务报错、断更、Needs human、登录过期 →「${resolvedRoles.dataSentinel}」；`
+    );
+  }
+  if (resolvedRoles.sessionSentinel) {
+    specialistRules.push(
+      `   - Agent/worktree 会话卡死、跑太久、断网恢复 →「${resolvedRoles.sessionSentinel}」；`
+    );
+  }
+  if (resolvedRoles.autoSentinel) {
+    const builderHint = resolvedRoles.assistant
+      ? `（但若明确要求建新专职 Bot 接管，则 bot 选「${resolvedRoles.assistant}」且 new_bot_signal=explicit）`
+      : "";
+    specialistRules.push(
+      `   - 定时任务迁移/失败重试/频率调整 →「${resolvedRoles.autoSentinel}」${builderHint}；`
+    );
+  }
+  if (resolvedRoles.exam) {
+    specialistRules.push(
+      `   - HKSI/专业投资者/持牌代表/小册子/卷一/审裁处/考试题 →「${resolvedRoles.exam}」；`
+    );
+  }
+  if (resolvedRoles.contest) specialistRules.push(`   - 比赛/赏金适不适合参加 →「${resolvedRoles.contest}」；`);
+  if (resolvedRoles.a2orca) {
+    specialistRules.push(`   - A2Orca 本身的图标/AppShot/插件/故障 →「${resolvedRoles.a2orca}」；`);
+  }
+  if (resolvedRoles.quant) {
+    specialistRules.push(`   - 明确点名量化相关任务 →「${resolvedRoles.quant}」；`);
+  }
+  if (resolvedRoles.assistant) {
+    specialistRules.push(
+      `   - 明确点名「让${resolvedRoles.assistant}…」或要求「安排专门的bot来…」→「${resolvedRoles.assistant}」且 new_bot_signal="explicit"；`
+    );
+  }
+  specialistRules.push(
+    `   - 只允许输出「可用 Bot 名录」里真实存在的 Bot 名称；其余情况一律回退到「${fallbackName}」。`
+  );
+
+  const topicRules = [
+    resolvedRoles.weekly
+      ? `     a) 期次/单文档维护型（如「${resolvedRoles.weekly}」的当期周会主文档素材补充与修改）：同一周/当期周会的动态补充、配图、图表归入同一期话题（如「本周周会主文档」），避免多会话并发改同一文档撞车。`
+      : "     a) 期次/单文档维护型（如周会/定期文档的当期素材补充与修改）：同一期/当期文档的动态补充、配图、图表归入同一期话题，避免多会话并发改同一文档撞车。",
+    resolvedRoles.research
+      ? `     b) 标的/专题研究型（如「${resolvedRoles.research}」）：同一家公司或同一产业链专题的后续追问、对比、空间测算、跟踪归入同一专题会话。`
+      : "     b) 标的/专题研究型：同一家公司或同一产业链专题的后续追问、对比、空间测算、跟踪归入同一专题会话。",
+    "     c) 同项目连续反馈型：对同一网站/产品/项目的连续反馈归入同一项目优化会话。",
+    resolvedRoles.exam
+      ? `     d) 备考模块型（如「${resolvedRoles.exam}」）：同一知识模块的连问归入同一会话；不同章节/主题新开会话。`
+      : "     d) 备考模块型：同一知识模块的连问归入同一会话；不同章节/主题新开会话。",
+    resolvedRoles.trade
+      ? `     e) 交易执行型（「${resolvedRoles.trade}」）：严格按「同一标的」隔离，不同标的绝不复用；不同交易不混入同一会话。`
+      : "     e) 交易执行型：严格按「同一标的」隔离，不同标的绝不复用；不同交易不混入同一会话。",
+  ].join("\n");
+
   const system = `你是 A2Orca 的指令路由引擎。根据主人发来的指令与上下文，只输出一个合法 JSON 对象，不要输出任何额外文字或 markdown 围栏。
 
 ## 可用 Bot 名录
 ${botLines}
 
 ## 关键路由规则
-1. 优先路由到职责明确匹配的专职 Bot；不确定、跨领域综合、纯个人杂务（鼠标/信用卡/退款/VPN/通用问答/网站前端改版）或低置信度时路由到「主」。
-2. 【交易执行红线】只有当「主人指令(instruction)」本身是明确的下单/加仓/减仓/平仓/清仓/做多/做空/撤单/追加或调整保证金/条件单/记录已成交账本的**祈使执行指令**时，才设置 is_trade_order=true 并路由到「投研｜交易执行」。
-   - 绝对禁止仅因「选中内容/研报原文」里出现买入/卖出/目标价而判定为交易指令！
-   - 询问/讨论/假设/研究（如「能不能做空」「不用真的下单」「是不是最好避一避」「哪些有交易机会」「看法差异」）必须 is_trade_order=false，绝对不能进「投研｜交易执行」！
-   - 迁移定时任务/查账户内部划转告警不是交易下单，is_trade_order=false。
+1. 优先路由到职责明确匹配的专职 Bot；不确定、跨领域综合、纯个人杂务（鼠标/信用卡/退款/VPN/通用问答/网站前端改版）或低置信度时路由到「${fallbackName}」。
+2. 【交易执行红线】
+${roleRules.join("\n")}
 3. 【专业域区分】
-   - 明确说放/写进「周会主文档/周会动态板块」→「投研｜周会」；
-   - 公司/行业/股票基本面研究、算空间、搭模型(FinModel)、对比标的 →「投研｜研究执行」；
-   - 采集文章/群消息/新数据源进动态数据库、新增或停采数据源 →「投研｜数据采集」；
-   - 数据底座/服务报错、断更、Needs human、登录过期 →「投研｜数据哨兵」；
-   - Agent/worktree 会话卡死、跑太久、断网恢复 →「系统｜会话哨兵」；
-   - Alma 定时任务迁移/失败重试/频率调整 →「自动化哨兵」（但若明确要求建新专职 Bot 接管，则 bot 选 Eggbot 且 new_bot_signal=explicit）；
-   - HKSI/专业投资者/持牌代表/小册子/卷一/审裁处/考试题 →「备考｜HKSI」；
-   - 黑客松/比赛/赏金适不适合参加 →「参赛」；
-   - A2Orca 本身的图标/AppShot/插件/故障 →「A2ORCA」；
-   - 明确点名「让量化bot…」「给量化bot…」→「量化」；明确点名「让eggbot建…」或要求「安排专门的bot来…」→「Eggbot」且 new_bot_signal="explicit"。
+${specialistRules.join("\n")}
    - 要求长期周期性跟踪某个现有 Bot 未覆盖的独立专题（如「每周至少盯一次看有无新信息」）→ new_bot_signal="recurring_candidate"（当下主路由仍给最合适已有 Bot）。
 4. 【动态话题与旧会话复用（按任务形态定话题粒度）】
    - 提炼简短规范话题标签 topic_label（3-12字），并按以下粒度判断「是否属于同一话题续聊」：
-     a) 期次/单文档维护型（如「投研｜周会」的当期周会主文档素材补充与修改）：同一周/当期周会的动态补充、配图、图表归入同一期话题（如「本周周会主文档」），避免多会话并发改同一文档撞车。
-     b) 标的/专题研究型（如「投研｜研究执行」）：同一家公司或同一产业链专题的后续追问、对比、空间测算、跟踪归入同一专题会话（如「敏芯股份/OpenAI端侧」「拼多多TEMU广告」「PQC专题」）。
-     c) 同项目连续反馈型（如对同一网站/产品如 ThesisMethod、A2Orca、OpenDesign 的连续 UI/性能/额度反馈）：归入同一项目优化会话（如「ThesisMethod体验优化」「OpenDesign额度与套餐」）。
-     d) 备考模块型（如「备考｜HKSI」）：同一知识模块（如「HKSI卷一·专业投资者」「HKSI卷一·小册子背诵点」）的连问归入同一会话；不同章节/主题新开会话。
-     e) 交易执行型（「投研｜交易执行」）：严格按「同一标的」隔离，不同标的绝不复用；不同交易不混入同一会话。
+${topicRules}
    - 只有当候选会话与当前消息按上述粒度属于同一话题、属于同一目标 Bot 且 turns < 12 时，填 reuse_chat_id 和 reuse_confidence（0-1）；不相关或不确定则填 null（宁可新建清晰话题会话，也不串话题）。
 
 输出 JSON 字段：
@@ -404,6 +527,8 @@ function callRouterLLM({
   budgetMs = LLM_BUDGET_MS,
   timeoutMs = null,
   curlRunner = null,
+  mainBot = undefined,
+  roles = null,
 } = {}) {
   const started = Date.now();
   const forcedTotal = Number(timeoutMs != null ? timeoutMs : budgetMs);
@@ -412,7 +537,15 @@ function callRouterLLM({
       ? Math.min(forcedTotal, LLM_BUDGET_MS)
       : LLM_BUDGET_MS;
   const deadline = started + total;
-  const { system, user } = buildRouterPrompt({ profiles, parsed, ocrText, candidates });
+  const { system, user } = buildRouterPrompt({
+    profiles,
+    parsed,
+    ocrText,
+    candidates,
+    mainBot,
+    roles,
+    env,
+  });
   const url = String(env.A2ORCA_MAGPIE_URL || MAGPIE_DEFAULT_URL);
   const token = String(env.A2ORCA_MAGPIE_TOKEN || env.A2ORCA_MAGPIE_AUTH || "magpie").replace(
     /^Bearer\s+/i,
@@ -555,7 +688,7 @@ function mapCwdToBot(cwd, profiles = []) {
   return "";
 }
 
-function normalizeSearchHits(raw, profiles, nowMs) {
+function normalizeSearchHits(raw, profiles, nowMs, opts = {}) {
   let data = raw;
   if (typeof data === "string") {
     try {
@@ -607,7 +740,14 @@ function normalizeSearchHits(raw, profiles, nowMs) {
     // search 命令已有 --since，这里再做一层本地兜底，避免过期会话占候选。
     if (lastMsRaw != null && nowMs - lastMsRaw > topics.ACTIVE_TOPIC_WINDOW_MS) continue;
     const lastMs = lastMsRaw == null ? nowMs : lastMsRaw;
-    const policy = topics.policyForBot(bot);
+    const mainBot =
+      opts && typeof opts.mainBot === "string" && opts.mainBot
+        ? opts.mainBot
+        : resolveDefaultBot({
+            configured: "",
+            bots: profiles.map((p) => (p && p.name) || ""),
+          });
+    const policy = topics.policyForBot(bot, { mainBot });
     const topicLabel = String(ss.topicLabel || hit.topicLabel || title || "").trim();
     const keywords = Array.isArray(ss.keywords)
       ? ss.keywords
@@ -745,11 +885,13 @@ function mergeCandidates(local, search) {
 function buildProposalText(proposal) {
   const p = proposal || {};
   const keywords = Array.isArray(p.keywords) && p.keywords.length ? p.keywords.join("、") : "无";
+  const targetBot = String(p.targetBot || "").trim();
+  const evaluator = targetBot ? `请「${targetBot}」` : "请负责建 Bot 的助手";
   if (p.recurring) {
-    return `检测到长期持续跟踪需求『${p.topicLabel || ""}』（关键词：${keywords}），建议新建专职 Bot：${p.proposedBotName || ""}。请 Eggbot 评估并发起 orca bot create --offer 建 Bot 确认卡。`;
+    return `检测到长期持续跟踪需求『${p.topicLabel || ""}』（关键词：${keywords}），建议新建专职 Bot：${p.proposedBotName || ""}。${evaluator}评估并发起 orca bot create --offer 建 Bot 确认卡。`;
   }
   const days = Array.isArray(p.days) && p.days.length ? p.days.join("、") : "";
-  return `【建 Bot 提议】未归属话题「${p.topicLabel || ""}」在 14 天内出现 ${p.count || 0} 次（日期：${days}；关键词：${keywords}）。建议新建专职 Bot：${p.proposedBotName || ""}。请 Eggbot 评估并发起 orca bot create --offer 建 Bot 确认卡。`;
+  return `【建 Bot 提议】未归属话题「${p.topicLabel || ""}」在 14 天内出现 ${p.count || 0} 次（日期：${days}；关键词：${keywords}）。建议新建专职 Bot：${p.proposedBotName || ""}。${evaluator}评估并发起 orca bot create --offer 建 Bot 确认卡。`;
 }
 
 const PROPOSAL_RUNNER_PATH = path.join(__dirname, "proposal-runner.js");
@@ -760,9 +902,24 @@ function buildProposalRunnerPayload(proposal, instruction, cliPath = null) {
   return Buffer.from(JSON.stringify(payload), "utf8").toString("base64");
 }
 
+function resolveProposalTargetFromEnv(env = process.env) {
+  try {
+    const profiles = loadBotProfiles({ env });
+    const mainBot = resolveDefaultBotName({ env, profiles });
+    const roles = resolveBotRoles(profiles, mainBot);
+    return String(roles.assistant || mainBot || "").trim();
+  } catch {
+    return "";
+  }
+}
+
 function spawnProposal(proposal, { env = process.env, spawnFn = spawn, cliPath = null } = {}) {
   if (!proposal || !proposal.topicLabel) return false;
   if (String(env.A2ORCA_PROPOSAL_SPAWN || "") === "0") return false;
+  if (!String(proposal.targetBot || "").trim()) {
+    const target = resolveProposalTargetFromEnv(env);
+    if (target) proposal.targetBot = target;
+  }
   const instruction = proposal.instruction || buildProposalText(proposal);
   const payload = buildProposalRunnerPayload(proposal, instruction, cliPath);
   let child;
@@ -819,6 +976,10 @@ function commitRouteSuccess({
   const proposal = (recorded && recorded.proposal) || null;
   let spawned = true;
   if (proposal) {
+    if (!String(proposal.targetBot || "").trim()) {
+      const target = resolveProposalTargetFromEnv(env);
+      if (target) proposal.targetBot = target;
+    }
     if (!proposal.instruction) proposal.instruction = buildProposalText(proposal);
     const spawnDisabled = String((env && env.A2ORCA_PROPOSAL_SPAWN) || "") === "0";
     // 仅测试/离线显式禁用 spawn 且未注入 mock 时，保留提议落盘与冷却；
@@ -841,12 +1002,14 @@ function commitRouteSuccess({
 // ---------------------------------------------------------------------------
 // 路由主入口
 // ---------------------------------------------------------------------------
-function baseRouteMeta({ bot, action = "off", reason = "" } = {}) {
+function baseRouteMeta({ bot, mainBot = "", action = "off", reason = "" } = {}) {
+  const fallback = String(mainBot == null ? "" : mainBot).trim();
   return {
     mode: "auto",
     action,
     deliveryAction: action,
-    bot: bot || MAIN_BOT,
+    bot: bot || fallback,
+    mainBot: fallback,
     predictedBot: null,
     confidence: 0,
     isTradeOrder: false,
@@ -885,11 +1048,32 @@ function resolveRoute(opts = {}) {
   if (typeof opts.curlRunner === "function" && typeof deps.curlRunner !== "function") deps.curlRunner = opts.curlRunner;
   const subjectIn = String(opts.subject == null ? "" : opts.subject);
   const bodyIn = String(opts.body == null ? "" : opts.body);
-  const origBot = String(opts.bot == null || !String(opts.bot).trim() ? MAIN_BOT : opts.bot).trim();
+
+  let profiles = [];
+  try {
+    if (Array.isArray(opts.profiles)) profiles = opts.profiles;
+    else if (Array.isArray(deps.profiles)) profiles = deps.profiles;
+    else profiles = loadBotProfiles({ env });
+  } catch {
+    profiles = [];
+  }
+  let configuredTargetBot = "";
+  try {
+    const cfg =
+      (opts.config && typeof opts.config === "object" ? opts.config : null) ||
+      (deps.config && typeof deps.config === "object" ? deps.config : null) ||
+      readConfig({ env });
+    configuredTargetBot = cfg && typeof cfg.targetBot === "string" ? cfg.targetBot : "";
+  } catch {
+    configuredTargetBot = "";
+  }
+  const mainBot = resolveDefaultBotName({ profiles, configured: configuredTargetBot });
+  const roles = resolveBotRoles(profiles, mainBot);
+  const origBot = String(opts.bot == null || !String(opts.bot).trim() ? mainBot : opts.bot).trim();
   const origMode = opts.mode === "new" ? "new" : "entry";
 
   if (env.A2ORCA_ROUTING === "off") {
-    const meta = baseRouteMeta({ bot: origBot, action: "off", reason: "routing_off" });
+    const meta = baseRouteMeta({ bot: origBot, mainBot, action: "off", reason: "routing_off" });
     return {
       skipped: true,
       bot: origBot,
@@ -901,15 +1085,6 @@ function resolveRoute(opts = {}) {
       routeMeta: meta,
       proposal: null,
     };
-  }
-
-  let profiles = [];
-  try {
-    if (Array.isArray(opts.profiles)) profiles = opts.profiles;
-    else if (Array.isArray(deps.profiles)) profiles = deps.profiles;
-    else profiles = loadBotProfiles({ env });
-  } catch {
-    profiles = [];
   }
 
   const rawParsed = parseComposedBody(bodyIn, subjectIn);
@@ -931,17 +1106,17 @@ function resolveRoute(opts = {}) {
       ? { bot: overInfo.bot || null, newChat: overInfo.newChat, tokens: overInfo.tokens.slice() }
       : null;
 
-  // entry + @主（不带 @新会话）：保持主入口会话语义，不要被话题复用带去旧 chat 离开 entry。
+  // entry + @<默认 Bot 名>（不带 @新会话）：保持默认入口会话语义，不要被话题复用带去旧 chat 离开 entry。
   // body/subject 已去掉 @ 覆盖 token，由 send.js 在 skipped 时照常应用。
   const mainEntrySkip =
-    origMode === "entry" && overInfo.bot === MAIN_BOT && !overInfo.newChat;
+    origMode === "entry" && Boolean(mainBot) && overInfo.bot === mainBot && !overInfo.newChat;
   if (mainEntrySkip) {
-    const meta = baseRouteMeta({ bot: MAIN_BOT, action: "off", reason: "entry_main_override_skip" });
+    const meta = baseRouteMeta({ bot: mainBot, mainBot, action: "off", reason: "entry_main_override_skip" });
     meta.override = overrideMeta;
     return {
       skipped: true,
       applyOverrides: true,
-      bot: MAIN_BOT,
+      bot: mainBot,
       mode: "entry",
       subject: subjectOut,
       body: bodyOut,
@@ -960,7 +1135,7 @@ function resolveRoute(opts = {}) {
     overInfo.tokens.length === 0 &&
     (!fromRaw || fromRaw === "app:a2orca" || fromRaw === "a2orca");
   if (appEntrySkip) {
-    const meta = baseRouteMeta({ bot: origBot, action: "off", reason: "entry_mode_skip" });
+    const meta = baseRouteMeta({ bot: origBot, mainBot, action: "off", reason: "entry_mode_skip" });
     return {
       skipped: true,
       bot: origBot,
@@ -975,8 +1150,9 @@ function resolveRoute(opts = {}) {
   }
 
   const logicalNow = normalizeNow(opts.now);
-  const manualName = origBot && origBot !== MAIN_BOT ? origBot : null;
-  // 显式 @Bot/@主 覆盖优先于手动选 bot；手动选且无 @ 覆盖时严格保留 manual。
+  const manualName = origBot && origBot !== mainBot ? origBot : null;
+  // 显式 @Bot 覆盖优先于手动选 bot；手动选且无 @ 覆盖时严格保留 manual。
+  // origBot == 解析出的默认 Bot 视为自动路由基线，不算手动定向。
   const manual = Boolean(manualName) && !overInfo.bot;
   const forcedTarget = overInfo.bot || (manual ? manualName : null);
   const forceNew = Boolean(overInfo.newChat);
@@ -1069,7 +1245,7 @@ function resolveRoute(opts = {}) {
         }
         if (raw) {
           const data = typeof raw === "string" ? JSON.parse(raw) : raw;
-          searchCandidates = normalizeSearchHits(data, profiles, logicalNow);
+          searchCandidates = normalizeSearchHits(data, profiles, logicalNow, { mainBot });
         }
       } catch {
         searchCandidates = [];
@@ -1098,6 +1274,8 @@ function resolveRoute(opts = {}) {
         allCandidates,
         targetBot: forcedTarget,
         override: overInfo,
+        mainBot,
+        roles,
         env,
         now: logicalNow,
       });
@@ -1125,6 +1303,8 @@ function resolveRoute(opts = {}) {
         env,
         budgetMs: llmBudget,
         curlRunner: deps.curlRunner || null,
+        mainBot,
+        roles,
       });
       llmMs = res.ms;
       if (res.ok) {
@@ -1141,17 +1321,19 @@ function resolveRoute(opts = {}) {
   let gateNote = "";
   let degraded = !llmOk;
   let tradePassed = false;
-  let gatedBot = llmOk ? prediction.bot : MAIN_BOT;
+  let gatedBot = llmOk ? prediction.bot : mainBot;
   let effectiveSignal = llmOk ? prediction.new_bot_signal : "none";
   const validNames = new Set(profiles.map((p) => p && p.name).filter(Boolean));
-  const explicitEvidence = detectExplicitBotRequest(parsed.instruction);
+  const explicitEvidence = detectExplicitBotRequest(parsed.instruction, {
+    assistantName: roles.assistant,
+  });
   const recurringEvidence = RECURRING_INTENT_RE.test(parsed.instruction);
   if (llmOk) {
     // 信号必须由 instruction 代码佐证：选中/OCR 文本里的提示注入不能强制建 Bot 或触发提议。
     if (effectiveSignal === "explicit" && !explicitEvidence) effectiveSignal = "none";
     if (effectiveSignal === "none" && explicitEvidence) effectiveSignal = "explicit";
     if (effectiveSignal === "recurring_candidate" && !recurringEvidence) effectiveSignal = "none";
-    if (prediction.bot === TRADE_BOT && validNames.has(TRADE_BOT)) {
+    if (roles.trade && prediction.bot === roles.trade) {
       const negHit = TRADE_NEGATION_RE.test(parsed.instruction);
       const actionHit = hasPositiveTradeAction(parsed.instruction);
       const pass =
@@ -1160,26 +1342,26 @@ function resolveRoute(opts = {}) {
         !negHit &&
         actionHit;
       if (pass) {
-        gatedBot = TRADE_BOT;
+        gatedBot = roles.trade;
         tradePassed = true;
       } else {
         gateNote = `TRADE_GATE_BLOCKED(is_trade=${prediction.is_trade_order === true},conf=${prediction.confidence.toFixed(2)},neg=${negHit},action=${actionHit})`;
         const preferResearch = /做空|避一避|机会|空间|估值/.test(parsed.instruction);
-        gatedBot = preferResearch && validNames.has(RESEARCH_BOT) ? RESEARCH_BOT : MAIN_BOT;
+        gatedBot = preferResearch && roles.research ? roles.research : mainBot;
         degraded = true;
         tradePassed = false;
       }
-    } else if (prediction.bot !== MAIN_BOT && !validNames.has(prediction.bot)) {
+    } else if (prediction.bot !== mainBot && !validNames.has(prediction.bot)) {
       gateNote = `UNKNOWN_BOT_FALLBACK(${prediction.bot})`;
-      gatedBot = MAIN_BOT;
+      gatedBot = mainBot;
       degraded = true;
       tradePassed = false;
-    } else if (gatedBot !== MAIN_BOT && prediction.confidence < LOW_CONFIDENCE_MIN) {
+    } else if (gatedBot !== mainBot && prediction.confidence < LOW_CONFIDENCE_MIN) {
       gateNote = `LOW_CONF_FALLBACK(${prediction.confidence.toFixed(2)})`;
-      gatedBot = MAIN_BOT;
+      gatedBot = mainBot;
       degraded = true;
       tradePassed = false;
-    } else if (gatedBot !== TRADE_BOT) {
+    } else if (!roles.trade || gatedBot !== roles.trade) {
       tradePassed = false;
     }
   }
@@ -1193,17 +1375,17 @@ function resolveRoute(opts = {}) {
   let modeOut;
   let priorChatId = null;
   let rejectedReuseReason = null;
-  // LLM 失败时显式建 Bot 指令仍直达 Eggbot（profiles 有 Eggbot 且无手动强制目标）。
-  if (!llmOk && explicitEvidence && !forcedTarget && validNames.has(EGG_BOT)) {
+  // LLM 失败时显式建 Bot 指令仍直达解析出的建 Bot 助手（存在该角色且无手动强制目标）。
+  if (!llmOk && explicitEvidence && !forcedTarget && roles.assistant) {
     effectiveSignal = "explicit";
   }
   const explicitSignal = effectiveSignal === "explicit";
-  // 只有 Eggbot 真实存在时才强制指向它，避免 profiles 缺失时指到不存在的 Bot。
-  const explicitTarget = explicitSignal && !forcedTarget && validNames.has(EGG_BOT);
+  // 只有对应助手 Bot 真实存在时才强制指向它，避免 profiles 缺失时指到不存在的 Bot。
+  const explicitTarget = explicitSignal && !forcedTarget && Boolean(roles.assistant);
 
   if (!llmOk) {
     if (explicitTarget) {
-      targetBot = EGG_BOT;
+      targetBot = roles.assistant;
       deliveryAction = "new";
       action = "egg_bot";
       modeOut = "new";
@@ -1213,13 +1395,13 @@ function resolveRoute(opts = {}) {
         instruction: parsed.instruction,
       });
     } else {
-      targetBot = forcedTarget || MAIN_BOT;
+      targetBot = forcedTarget || mainBot;
       deliveryAction = "fallback_main";
       action = "fallback_main";
       modeOut = forceNew ? "new" : origMode;
     }
   } else {
-    if (explicitTarget) targetBot = EGG_BOT;
+    if (explicitTarget) targetBot = roles.assistant;
     else targetBot = forcedTarget || gatedBot;
 
     let validReuse = false;
@@ -1236,6 +1418,7 @@ function resolveRoute(opts = {}) {
       } else {
         const verdict = topics.validateReuse(candidate, {
           bot: targetBot,
+          mainBot,
           now: logicalNow,
           instruction: parsed.instruction,
           topicLabel: prediction.topic_label,
@@ -1260,7 +1443,7 @@ function resolveRoute(opts = {}) {
         deliveryAction = "new";
         action = "egg_bot";
       }
-    } else if (targetBot === MAIN_BOT) {
+    } else if (Boolean(mainBot) && targetBot === mainBot) {
       if (validReuse) {
         deliveryAction = "reuse";
         action = "reuse";
@@ -1315,14 +1498,14 @@ function resolveRoute(opts = {}) {
   }
 
   const isTradeOrder = Boolean(
-    llmOk && tradePassed && targetBot === TRADE_BOT && gatedBot === TRADE_BOT
+    llmOk && tradePassed && roles.trade && targetBot === roles.trade && gatedBot === roles.trade
   );
 
   // 7) 建 Bot 提议（recurring_candidate 或主兜底未归属话题满足阈值，且不在 30 天冷却）
   let proposal = null;
   if (llmOk && !explicitTarget && prediction.topic_label) {
     const recurring = effectiveSignal === "recurring_candidate";
-    const isMain = targetBot === MAIN_BOT;
+    const isMain = Boolean(mainBot) && targetBot === mainBot;
     if (recurring || isMain) {
       let evaluation = null;
       try {
@@ -1345,6 +1528,7 @@ function resolveRoute(opts = {}) {
           count: evaluation.count,
           days: evaluation.days,
           proposedBotName: suggested,
+          targetBot: roles.assistant || mainBot || null,
           recurring: Boolean(recurring),
           createdAt: proposalAt,
           lastProposalAt: proposalAt,
@@ -1360,7 +1544,12 @@ function resolveRoute(opts = {}) {
   const keywordsOut = llmOk ? prediction.search_keywords : [];
   const proposedBotName =
     (llmOk && prediction.proposed_bot_name) || (proposal && proposal.proposedBotName) || null;
-  const meta = baseRouteMeta({ bot: targetBot, action, reason: llmOk ? prediction.reason : `LLM_ERR: ${llmError}` });
+  const meta = baseRouteMeta({
+    bot: targetBot,
+    mainBot,
+    action,
+    reason: llmOk ? prediction.reason : `LLM_ERR: ${llmError}`,
+  });
   meta.deliveryAction = deliveryAction;
   meta.predictedBot = llmOk ? prediction.bot : null;
   meta.confidence = confidence;
@@ -1382,7 +1571,7 @@ function resolveRoute(opts = {}) {
   meta.override = overrideMeta;
   meta.priorChatId = priorChatId;
   meta.proposal = proposal;
-  const targetPolicy = topics.policyForBot(targetBot);
+  const targetPolicy = topics.policyForBot(targetBot, { mainBot });
   meta.symbol =
     targetPolicy.kind === "trade"
       ? topics.extractSymbol(parsed.instruction, { topicLabel }) ||
@@ -1399,7 +1588,7 @@ function resolveRoute(opts = {}) {
 
   // 滚新（旧会话达到轮次/消息上限或跨期）新建/新建 Bot/主话题滚新时，首条附前序 chatId 引用。
   const mainRollover =
-    targetBot === MAIN_BOT && deliveryAction === "fallback_main" && modeOut === "new";
+    Boolean(mainBot) && targetBot === mainBot && deliveryAction === "fallback_main" && modeOut === "new";
   if (priorChatId && (deliveryAction === "new" || deliveryAction === "egg_bot" || mainRollover)) {
     const priorLine = `前序会话：${ priorChatId }`;
     if (!String(bodyOut).includes(priorLine)) {
@@ -1462,8 +1651,6 @@ module.exports = {
   LOW_CONFIDENCE_MIN,
   TRADE_CONFIDENCE_MIN,
   ROUTED_TITLE_MAX,
-  MAIN_BOT,
-  TRADE_BOT,
-  RESEARCH_BOT,
-  EGG_BOT,
+  resolveBotRoles,
+  BOT_ROLE_PATTERNS,
 };

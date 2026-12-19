@@ -476,20 +476,34 @@ enum SelfCheck {
                 && ComposePanelController.resolvedNewChat(isCommandModifier: true, defaultNewChat: true) == false
                 && ComposePanelController.resolvedNewChat(isCommandModifier: false, defaultNewChat: false) == false
                 && ComposePanelController.resolvedNewChat(isCommandModifier: true, defaultNewChat: false) == true
-                && ComposePanelController.shortcutHintText(defaultNewChat: false).contains("Enter 入口（固定主入口）")
+                && ComposePanelController.shortcutHintText(defaultNewChat: false).contains("Enter 入口（固定入口）")
                 && ComposePanelController.shortcutHintText(defaultNewChat: false).contains("⌘Enter 新建（自动路由）")
         )
+        let selfCheckBots = [BotInfo(name: "助理", directory: URL(fileURLWithPath: "/tmp/bot-assistant")), BotInfo(name: "翻译", directory: URL(fileURLWithPath: "/tmp/bot-translator"))]
+        let selfCheckBotsWithLegacy = [BotInfo(name: "助理", directory: URL(fileURLWithPath: "/tmp/bot-assistant")), BotInfo(name: "主", directory: URL(fileURLWithPath: "/tmp/bot-main"))]
         check(
-            "3.2.1 面板自动路由提示（指令开头 @）与 Enter/⌘Enter 入口分流文案",
+            "3.2.1 面板自动路由提示（指令开头 @，不写死 Bot 名）与 Enter/⌘Enter 入口分流文案",
             ComposePanelController.routingHintText.contains("自动路由")
                 && ComposePanelController.routingHintText.contains("指令开头写")
-                && ComposePanelController.routingHintText.contains("@主 / @新会话 / @Bot名")
+                && ComposePanelController.routingHintText.contains("@Bot名 / @新会话")
+                && !ComposePanelController.routingHintText.contains("@主")
                 && ComposePanelController.instructionPlaceholder == "要它做什么…"
                 && ComposePanelController.shortcutHintText(defaultNewChat: true).contains("Enter 新建（自动路由）")
-                && ComposePanelController.shortcutHintText(defaultNewChat: true).contains("⌘Enter 入口（固定主入口）")
+                && ComposePanelController.shortcutHintText(defaultNewChat: true).contains("⌘Enter 入口（固定入口）")
+                && !ComposePanelController.shortcutHintText(defaultNewChat: true).contains("固定主入口")
                 && ComposePanelController.sendButtonToolTip(defaultNewChat: true).contains("跳过自动路由")
-                && ComposePanelController.sendButtonToolTip(defaultNewChat: false).contains("固定主入口")
-                && ComposePanelController.autoRouteBot == "主"
+                && ComposePanelController.sendButtonToolTip(defaultNewChat: false).contains("固定入口")
+                && !ComposePanelController.sendButtonToolTip(defaultNewChat: false).contains("固定主入口")
+        )
+        check(
+            "默认 Bot 动态解析：配置有效优先 → 有「主」兼容 → 否则列表第一个 → 空列表返回空",
+            BotCatalog.resolveDefaultBot(bots: selfCheckBots, configured: "翻译") == "翻译"
+                && BotCatalog.resolveDefaultBot(bots: selfCheckBots, configured: "已删除") == "助理"
+                && BotCatalog.resolveDefaultBot(bots: selfCheckBots, configured: nil) == "助理"
+                && BotCatalog.resolveDefaultBot(bots: selfCheckBotsWithLegacy, configured: nil) == "主"
+                && BotCatalog.resolveDefaultBot(bots: [], configured: "主") == ""
+                && ComposePanelController.autoRouteBot(bots: selfCheckBots) == "助理"
+                && Settings.initialBot(bots: selfCheckBots, configured: "翻译") == "翻译"
         )
         check(
             "HistoryStore 来源与摘要提取纯逻辑",

@@ -5,6 +5,7 @@ import {
   formatLocalDateTime,
   isCliSupportedVersion,
   parseBundleShortVersionFromPlist,
+  resolveDefaultBotName,
   type ExecResult
 } from './a2orcaService.ts'
 
@@ -634,4 +635,42 @@ test('openHistoryChat validates chatId, strips non-whitelisted ORCA_* env, and i
   const failRes = await svc.openHistoryChat({ bot: '主', chatId: 'missing-id' })
   assert.equal(failRes.ok, false)
   assert.match(failRes.message, /chat not found/)
+})
+
+
+test('resolveDefaultBotName：配置有效优先 → 存在「主」兼容 → 列表第一个 → 空列表返回空', () => {
+  assert.equal(resolveDefaultBotName(['助理', '翻译'], '翻译'), '翻译')
+  assert.equal(resolveDefaultBotName(['助理', '翻译'], '已删除'), '助理')
+  assert.equal(resolveDefaultBotName(['助理', '主', '翻译'], null), '主')
+  assert.equal(resolveDefaultBotName(['助理', '翻译'], null), '助理')
+  assert.equal(resolveDefaultBotName([], '主'), '')
+  assert.equal(resolveDefaultBotName([], null), '')
+})
+
+test('listHistory 缺 bot 字段时不硬编码「主」', async () => {
+  const svc = createA2OrcaService({
+    homeDir: '/Users/tester',
+    isExecutable: async () => false,
+    pathExists: async () => true,
+    readDir: async () => ['20261215T010000000Z-no-bot.json'],
+    readTextFile: async (p) => {
+      if (p.endsWith('no-bot.json')) {
+        return JSON.stringify({
+          id: '20261215T010000000Z-no-bot',
+          status: 'sent',
+          createdAt: '2026-12-15T01:00:00.000Z',
+          updatedAt: '2026-12-15T01:00:01.000Z',
+          attempts: 1,
+          subject: '缺 bot 字段',
+          body: '来源：Safari\n\n指令：测试',
+          chatMode: 'new'
+        })
+      }
+      throw new Error('ENOENT')
+    }
+  })
+  const res = await svc.listHistory()
+  assert.equal(res.entries.length, 1)
+  assert.notEqual(res.entries[0].bot, '主')
+  assert.equal(res.entries[0].bot, '未知 Bot')
 })

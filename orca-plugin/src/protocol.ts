@@ -61,6 +61,27 @@ export type HistoryResult = {
   outboxDir: string
 }
 
+/**
+ * 默认/兜底 Bot 共享解析规则（与 bridge/lib/default-bot.js、App 一致）：
+ * 配置的 targetBot 有效时优先 → 存在名为「主」的 Bot 时兼容用它 → 列表第一个；
+ * 列表为空返回空字符串，绝不凭空发明「主」。
+ */
+export function resolveDefaultBotName(
+  bots: readonly string[],
+  configured: string | null | undefined
+): string {
+  const names: string[] = []
+  for (const raw of Array.isArray(bots) ? bots : []) {
+    const name = String(raw ?? '').trim()
+    if (name && !names.includes(name)) names.push(name)
+  }
+  if (names.length === 0) return ''
+  const wanted = String(configured ?? '').trim()
+  if (wanted && names.includes(wanted)) return wanted
+  if (names.includes('主')) return '主'
+  return names[0]
+}
+
 export type ActionResult = {
   ok: boolean
   message: string

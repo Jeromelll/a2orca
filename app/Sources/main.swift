@@ -526,9 +526,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         // 放在 bots.isEmpty 检查之后，确保无 Bot 时不会白白隐藏控制台。
         dashboard?.hideForTransientOverlay()
 
-        // 3.2.0 起面板不再展示 Bot 下拉：固定以「主」发送进入 bridge 自动路由入口，
-        // 不让隐藏的 config.targetBot 把自动路由变成手动定向；显式 @Bot 覆盖仍由 bridge 解析。
-        let initial = ComposePanelController.autoRouteBot
+        // 3.2.0 起面板不再展示 Bot 下拉：发送按当前 Bot 列表 + config.targetBot 动态解析出的
+        // 默认 Bot 进入 bridge 自动路由（默认 Bot 是自动路由兜底，不算手动定向）。
+        let configuredTargetBot = BotCatalog.configuredTargetBot()
+        let initial = ComposePanelController.autoRouteBot(bots: bots, configured: configuredTargetBot)
         let name = sourceAppName(sourceApp)
         let context = ComposeContext(
             sourceAppName: name,
@@ -543,7 +544,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
             initialBot: initial,
             notice: notice,
             restoreApp: restoreApp,
-            appshot: appshot
+            appshot: appshot,
+            configuredTargetBot: configuredTargetBot
         )
         let controller = ComposePanelController(context: context)
         controller.delegate = self

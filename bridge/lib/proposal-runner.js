@@ -7,9 +7,26 @@
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const topics = require("./topics");
+const { loadBotProfiles, resolveDefaultBotName } = require("./bot-profiles");
+const { resolveBotRoles } = require("./router");
 
-const EGG_BOT = "Eggbot";
 const PROPOSAL_RUN_TIMEOUT_MS = 45000;
+
+function resolveProposalTargetBot(proposal, data, env) {
+  const explicit = String(
+    (proposal && proposal.targetBot) || (data && data.targetBot) || ""
+  ).trim();
+  if (explicit) return explicit;
+  let profiles = [];
+  try {
+    profiles = loadBotProfiles({ env });
+  } catch {
+    profiles = [];
+  }
+  const mainBot = resolveDefaultBotName({ env, profiles });
+  const roles = resolveBotRoles(profiles, mainBot);
+  return String(roles.assistant || mainBot || "").trim();
+}
 
 function decodePayload(raw) {
   const text = String(raw == null ? "" : raw).trim();
@@ -47,12 +64,24 @@ function runProposal({
     return { ok: false, invalid: true, error: "invalid proposal", rolledBack: false };
   }
   const instruction = String(data.instruction || proposal.instruction || "");
+  const targetBot = resolveProposalTargetBot(proposal, data, env);
+  if (!targetBot) {
+    topics.rollbackProposalSpawn(proposal, { env, now });
+    return {
+      ok: false,
+      invalid: false,
+      status: null,
+      signal: null,
+      error: "找不到可接收提议的 Bot",
+      rolledBack: true,
+    };
+  }
   const cli = cliPath || (data.cliPath ? String(data.cliPath) : path.join(__dirname, "..", "a2orca"));
   const args = [
     cli,
     "send",
     "--bot",
-    EGG_BOT,
+    targetBot,
     "--new-chat",
     "--from",
     "app:a2orca",
@@ -101,6 +130,6 @@ module.exports = {
   decodePayload,
   runProposal,
   main,
+  resolveProposalTargetBot,
   PROPOSAL_RUN_TIMEOUT_MS,
-  EGG_BOT,
 };

@@ -21,7 +21,7 @@
   let selRect = null;
   let isOpen = false;
   let toastTimer = null;
-  let currentBot = "主";
+  let currentBot = "";
   let ui = core.initialState();
 
   const ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3"/></svg>`;
@@ -153,7 +153,7 @@
     shadow.querySelector("[data-cancel]").addEventListener("click", hidePanel);
     sendBtn.addEventListener("click", () => submit("entry"));
     selectEl.addEventListener("change", () => {
-      currentBot = selectEl.value || "主";
+      currentBot = selectEl.value || "";
       chrome.storage.sync.set({ bot: currentBot });
     });
     ta.addEventListener("keydown", (e) => {
@@ -240,12 +240,14 @@
       if (clean && !list.includes(clean)) list.push(clean);
     }
     if (currentBot && !list.includes(currentBot)) list.unshift(currentBot);
-    if (!list.length) list.push("主");
+    // 没有明确选过 Bot 时保留空值选项，提交后由桥按共享规则动态解析默认 Bot。
+    if (!currentBot) list.unshift("");
+    if (!list.length) list.push("");
     selectEl.textContent = "";
     for (const name of list) {
       const option = document.createElement("option");
       option.value = name;
-      option.textContent = name;
+      option.textContent = name || "默认 Bot";
       if (name === currentBot) option.selected = true;
       selectEl.appendChild(option);
     }
@@ -312,7 +314,7 @@
     render();
 
     const request = core.buildSendRequest({
-      bot: (selectEl && selectEl.value) || currentBot || "主",
+      bot: (selectEl && selectEl.value) || currentBot || "",
       mode,
       text: selText,
       title: document.title,
@@ -350,8 +352,8 @@
     }, 10);
   }
 
-  chrome.storage.sync.get({ bot: "主" }, (cfg) => {
-    currentBot = (cfg && cfg.bot) || "主";
+  chrome.storage.sync.get({ bot: "" }, (cfg) => {
+    currentBot = (cfg && cfg.bot) || "";
     if (selectEl) fillBotOptions([currentBot]);
   });
 

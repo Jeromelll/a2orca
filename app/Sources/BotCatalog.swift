@@ -78,6 +78,38 @@ enum BotCatalog {
         return bot
     }
 
+    /// 兼容老用户（含 Jerome 现有环境）的 Bot 名：仅当列表里确实存在这个 Bot 时才作为默认回退。
+    static let legacyMainBotName = "主"
+
+    /// 默认/兜底 Bot 的共享解析规则（与 bridge/lib/default-bot.js、扩展与 Orca 插件一致）：
+    /// 1) 配置的 targetBot 非空且存在于当前 Bot 列表 → 用它；
+    /// 2) 否则存在名为「主」的 Bot → 用它（兼容老用户）；
+    /// 3) 否则取当前 Bot 列表第一个（按现有排序）；
+    /// 4) 列表为空 → 返回空字符串，绝不凭空发明「主」。
+    static func resolveDefaultBot(bots: [BotInfo], configured: String? = nil) -> String {
+        let names = bots.map(\.name)
+        if let trimmed = configured?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !trimmed.isEmpty,
+           names.contains(trimmed) {
+            return trimmed
+        }
+        if names.contains(legacyMainBotName) {
+            return legacyMainBotName
+        }
+        return names.first ?? ""
+    }
+
+    /// 按当前环境的 Bot 列表与 config.json 解析默认 Bot。
+    static func resolvedDefaultBot(
+        configURL: URL? = nil,
+        env: [String: String] = environment()
+    ) -> String {
+        resolveDefaultBot(
+            bots: load(env: env),
+            configured: configuredTargetBot(configURL: configURL, env: env)
+        )
+    }
+
     /// 与 `bridge/lib/config.js` 完全一致的目录锁路径（`config.json.lock`）。
     static func configLockPath(for configURL: URL) -> URL {
         URL(fileURLWithPath: configURL.path + ".lock")

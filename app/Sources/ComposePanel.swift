@@ -14,14 +14,16 @@ struct ComposeContext {
     var keepScreenshotHeaderWhenEmpty: Bool = false
     var bots: [BotInfo]
     /// 历史兼容字段（旧版 Bot 下拉的初值）。3.2.0 起面板不再展示 Bot 下拉，
-    /// 派活面板固定以 `ComposePanelController.autoRouteBot`（主）进入自动路由入口，
-    /// 目标 Bot 只由正文/指令里的 `@Bot` 覆盖决定，避免隐藏 config.targetBot 劫持路由。
+    /// 派活面板以当前 Bot 列表 + 配置解析出的默认 Bot 进入自动路由入口，
+    /// 目标 Bot 也可由正文/指令里的 `@Bot` 覆盖决定。
     var initialBot: String
     var notice: String?
     /// 面板关掉后要把焦点还给的外部 App。
     var restoreApp: NSRunningApplication?
     /// AppShot 窗口上下文（App/bundle id/窗口标题/AX 状态与文本）；无 AppShot 或框选截图为 nil。
     var appshot: AppShotContext? = nil
+    /// 配置里的 targetBot（自动路由兜底 Bot 的候选；由 main 注入，测试可显式传入）。
+    var configuredTargetBot: String? = nil
 }
 
 /// 从面板点击「框选」替换默认 AppShot 时保留的用户草稿快照。
@@ -229,10 +231,12 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
     /// 指令输入框占位文案；Bot 路由由桥自动完成，面板不再展示固定目标 Bot。
     static let instructionPlaceholder = "要它做什么…"
     /// router.parseOverrides 只匹配指令开头的连续 @ token，提示必须写清「指令开头写」。
-    static let routingHintText = "自动路由 · 指令开头写 @主 / @新会话 / @Bot名 可指定"
-    /// 自动路由面板发送的默认 bot：router 仅在 origBot == "主" 时走自动路由，
-    /// 其它值会被当成显式手动目标绕过路由；目标 Bot 只由 `@Bot` 文本覆盖决定。
-    static let autoRouteBot = "主"
+    static let routingHintText = "自动路由 · 指令开头写 @Bot名 / @新会话 可指定"
+    /// 自动路由面板发送的默认 Bot：按当前 Bot 列表 + 配置动态解析（共享规则见 BotCatalog）。
+    /// 发送解析出的默认 Bot 时，router 会把它视为自动路由基线而不是手动定向。
+    static func autoRouteBot(bots: [BotInfo], configured: String? = nil) -> String {
+        BotCatalog.resolveDefaultBot(bots: bots, configured: configured)
+    }
 
     var isVisible: Bool { panel.isVisible }
     var screenshotURL: URL? { currentScreenshot }
@@ -329,10 +333,12 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
 
     init(context: ComposeContext, sendHandler: SendHandler? = nil) {
         self.context = context
-        // 面板已移除 Bot 下拉：固定发送「主」进入 router 自动路由入口。
-        // 不再采用 context.initialBot / config.targetBot，避免隐藏目标把自动路由变成手动定向；
-        // 显式 @Bot 覆盖由 bridge/lib/router.js 在正文解析时处理。
-        self.selectedBot = ComposePanelController.autoRouteBot
+        // 面板已移除 Bot 下拉：发送按当前 Bot 列表 + 配置动态解析出的默认 Bot，
+        // 让 router 把它视为自动路由基线；显式 @Bot 覆盖由 bridge/lib/router.js 解析。
+        self.selectedBot = ComposePanelController.autoRouteBot(
+            bots: context.bots,
+            configured: context.configuredTargetBot
+        )
         self.currentScreenshot = context.screenshot
         self.currentScreenshotKind = context.screenshotKind
         self.currentWindowTitle = context.windowTitle
@@ -848,16 +854,16 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
 
     static func shortcutHintText(defaultNewChat: Bool = Settings.defaultNewChat) -> String {
         if defaultNewChat {
-            return "Enter 新建（自动路由）· ⌘Enter 入口（固定主入口）· ⇧Enter 换行 · Esc 取消"
+            return "Enter 新建（自动路由）· ⌘Enter 入口（固定入口）· ⇧Enter 换行 · Esc 取消"
         }
-        return "Enter 入口（固定主入口）· ⌘Enter 新建（自动路由）· ⇧Enter 换行 · Esc 取消"
+        return "Enter 入口（固定入口）· ⌘Enter 新建（自动路由）· ⇧Enter 换行 · Esc 取消"
     }
 
     static func sendButtonToolTip(defaultNewChat: Bool = Settings.defaultNewChat) -> String {
         if defaultNewChat {
-            return "Enter 新建会话（自动路由）· ⌘Enter 复用固定主入口（跳过自动路由）"
+            return "Enter 新建会话（自动路由）· ⌘Enter 复用固定入口（跳过自动路由）"
         }
-        return "Enter 复用固定主入口（跳过自动路由）· ⌘Enter 新建会话（自动路由）"
+        return "Enter 复用固定入口（跳过自动路由）· ⌘Enter 新建会话（自动路由）"
     }
 
     static func sendIntent(for event: NSEvent, defaultNewChat: Bool = Settings.defaultNewChat) -> SendShortcutIntent? {

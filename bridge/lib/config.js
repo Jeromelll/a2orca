@@ -7,7 +7,8 @@ const path = require("node:path");
 
 const { DEFAULT_INSTRUCTION } = require("./compose");
 
-const DEFAULT_TARGET_BOT = "主";
+// 默认不写死任何 Bot 名；运行时按当前 Bot 列表动态解析（见 default-bot.js）。
+const DEFAULT_TARGET_BOT = "";
 
 // A2ORCA_HOME 让测试和临时运行落到别处；正常运行时是 ~/Library/Application Support/a2orca。
 function paths(env = process.env) {

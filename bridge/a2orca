@@ -13,6 +13,7 @@ const { loadConfig, readConfig, setTarget, paths } = require("./lib/config");
 const { planScreenshots, storeScreenshots } = require("./lib/screenshots");
 const { resolveChat } = require("./lib/entry");
 const { resolveBot } = require("./lib/bots");
+const { resolveDefaultBotName } = require("./lib/bot-profiles");
 const { listEntries, retryableEntries, isRetryable, STALE_PENDING_MS } = require("./lib/outbox");
 const {
   performSend,
@@ -196,7 +197,9 @@ function cmdSend(argv, env) {
     return 3;
   }
 
-  const bot = String(opts.bot || config.targetBot || "主").trim() || "主";
+  const bot =
+    String(opts.bot || "").trim() ||
+    resolveDefaultBotName({ env, configured: config.targetBot });
   const mode = opts.newChat ? "new" : "entry";
   const from = opts.from || DEFAULT_FROM;
   const appshot = readAppshotContext(opts.appshotContext);
@@ -228,6 +231,10 @@ function cmdSend(argv, env) {
   };
 
   if (opts.dryRun) {
+    if (!bot) {
+      process.stderr.write("a2orca：没有可用的 Bot（未配置默认目标 Bot，且当前 Bot 列表为空）\n");
+      return 2;
+    }
     // dry-run 只规划持久路径，不落盘（不创建 screenshots 目录、不复制文件、不调用 orca）。
     const { body, subject } = buildMessage(planScreenshots(images, { env }));
     const resolved = resolveChat({ config, bot, mode });
@@ -277,7 +284,10 @@ function cmdTarget(argv, env) {
   const name = String(argv[0] == null ? "" : argv[0]).trim();
   if (!name) {
     const config = loadConfig({ env });
-    process.stdout.write(`目标 bot：${config.targetBot}\n`);
+    const resolved =
+      resolveDefaultBotName({ env, configured: config.targetBot }) ||
+      "（未找到可用 Bot）";
+    process.stdout.write(`目标 bot：${resolved}\n`);
     const entries = Object.entries(config.entryChats || {});
     if (!entries.length) process.stdout.write("入口会话：还没有（首次发送时自动建）\n");
     else for (const [bot, chat] of entries) process.stdout.write(`入口会话：${bot} → ${chat}\n`);

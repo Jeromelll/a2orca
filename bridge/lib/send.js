@@ -9,6 +9,7 @@ const { spawn } = require("node:child_process");
 const { loadConfig, updateConfig, acquireDirLock, paths } = require("./config");
 const { resolveChat, withEntry, entryName } = require("./entry");
 const { resolveBot } = require("./bots");
+const { resolveDefaultBotName } = require("./bot-profiles");
 const { truncate } = require("./compose");
 const outbox = require("./outbox");
 const { findOrca, runOrca, runOrcaJson } = require("./orca");
@@ -934,11 +935,37 @@ function processEntry({ entry, env, notify, opts = {} }) {
   const ctx = deliveryContext({ ...opts, env, from: entry.from });
   const config = loadConfig({ env: ctx.env });
   const id = entry.id;
-  const requestedBot = String(entry.bot || config.targetBot || "主").trim() || "主";
+  const requestedBot =
+    String(entry.bot || "").trim() ||
+    resolveDefaultBotName({ env: ctx.env, configured: config.targetBot });
   const requestedMode = entry.chatMode === "new" ? "new" : "entry";
   const requestedSubject = String(entry.subject || "").trim() || "未命名";
   const requestedBody = entry.body == null ? "" : String(entry.body);
   const shouldNotify = notify === undefined ? entry.notify !== false : notify !== false;
+
+  if (!requestedBot) {
+    const error = "没有可用的 Bot：请先在 Orca 创建 Bot，或用 a2orca target <bot> 指定默认目标 Bot";
+    outbox.updateEntry(ctx.paths.outbox, id, { status: "failed", error, attempts: 0 });
+    if (shouldNotify) {
+      try {
+        notifyFailure(error, { env: ctx.env });
+      } catch {
+        /* ignore */
+      }
+    }
+    appendSendLog(ctx.env, {
+      event: "delivery",
+      outboxId: id,
+      ok: false,
+      status: "failed",
+      bot: "",
+      mode: requestedMode,
+      attempts: 0,
+      error,
+      errorCode: "no_bot",
+    });
+    return { ok: false, queued: true, error, outboxId: id, attempts: 0 };
+  }
 
   // 找不到 orca 时直接失败，不再先花最长 6 秒跑自动路由（OCR/检索/LLM 都不做）。
   if (!ctx.bin) {
@@ -1010,7 +1037,7 @@ function processEntry({ entry, env, notify, opts = {} }) {
           llmOk: meta && typeof meta.llmOk === "boolean" ? meta.llmOk : null,
         };
         // skipped 只表示「不切换路由/复用目标」；显式标记 applyOverrides 时
-        // （entry + @主 返回 skipped）仍应用去 token 后的 bot/subject/body/mode。
+        // （entry + @<默认 Bot> 返回 skipped）仍应用去 token 后的 bot/subject/body/mode。
         const applyFields = !route.skipped || route.applyOverrides === true;
         if (applyFields) {
           if (route.bot) bot = String(route.bot).trim() || bot;
@@ -1282,7 +1309,9 @@ function performSend(opts = {}) {
   const env = opts.env || process.env;
   const p = paths(env);
   const config = loadConfig({ env });
-  const requestedBot = String(opts.bot || config.targetBot || "主").trim() || "主";
+  const requestedBot =
+    String(opts.bot || "").trim() ||
+    resolveDefaultBotName({ env, configured: config.targetBot });
   const requestedMode = opts.mode === "new" ? "new" : "entry";
   const requestedSubject = String(opts.subject || "").trim() || "未命名";
   const requestedBody = opts.body == null ? "" : String(opts.body);
@@ -1341,7 +1370,9 @@ function processRetryEntry({ entry, env, opts = {} }) {
   const ctx = deliveryContext({ ...opts, env });
   const config = loadConfig({ env: ctx.env });
   const routeMeta = entry.routeMeta && typeof entry.routeMeta === "object" ? entry.routeMeta : null;
-  const bot = entry.bot || (routeMeta && routeMeta.bot) || config.targetBot || "主";
+  const bot =
+    String((entry.bot || (routeMeta && routeMeta.bot) || "").trim()) ||
+    resolveDefaultBotName({ env: ctx.env, configured: config.targetBot });
   const routedAction = routeMeta && ["reuse", "new", "egg_bot", "suggest_bot"].includes(routeMeta.action);
   const intent =
     entry.chatMode === "new"

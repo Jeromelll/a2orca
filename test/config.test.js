@@ -34,7 +34,8 @@ test("loadConfig：文件不存在时自动建，写默认值，0644", () => {
   const env = tmpEnv();
   const p = paths(env);
   const cfg = loadConfig({ env });
-  assert.equal(cfg.targetBot, "主");
+  assert.notEqual(cfg.targetBot, "主");
+  assert.equal(cfg.targetBot, "");
   assert.deepEqual(cfg.entryChats, {});
   assert.equal(cfg.defaultInstruction, DEFAULT_INSTRUCTION);
   assert.ok(fs.existsSync(p.config));

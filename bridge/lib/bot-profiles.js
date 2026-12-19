@@ -23,6 +23,25 @@ function readMeta(file) {
   }
 }
 
+function resolveDefaultBotName({ env = process.env, profiles = null, configured } = {}) {
+  const { resolveDefaultBot } = require("./default-bot");
+  const list = Array.isArray(profiles) ? profiles : loadBotProfiles({ env });
+  const names = list
+    .map((p) => (typeof p === "string" ? p : p && p.name))
+    .map((name) => String(name == null ? "" : name).trim())
+    .filter(Boolean);
+  let targetBot = configured;
+  if (targetBot === undefined) {
+    try {
+      const { readConfig } = require("./config");
+      targetBot = readConfig({ env }).targetBot;
+    } catch {
+      targetBot = "";
+    }
+  }
+  return resolveDefaultBot({ configured: targetBot, bots: names });
+}
+
 function isPaused(meta) {
   if (!meta || typeof meta !== "object") return false;
   if (meta.paused === true) return true;
@@ -101,6 +120,7 @@ function findBotProfile(name, opts = {}) {
 module.exports = {
   loadBotProfiles,
   findBotProfile,
+  resolveDefaultBotName,
   botsRoot,
   readSoulSummary,
   SUMMARY_MAX,

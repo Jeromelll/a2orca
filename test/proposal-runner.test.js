@@ -18,7 +18,16 @@ function setupEnv() {
     A2ORCA_HOME: path.join(root, "home"),
     A2ORCA_ROUTING: "on",
   };
-  fs.mkdirSync(env.HOME, { recursive: true });
+  fs.mkdirSync(path.join(env.HOME, ".orca", "bots", "bot-egg"), { recursive: true });
+  fs.writeFileSync(
+    path.join(env.HOME, ".orca", "bots", "bot-egg", "bot.json"),
+    JSON.stringify({ name: "Eggbot", agent: "pi" })
+  );
+  fs.mkdirSync(path.join(env.HOME, ".orca", "bots", "bot-main"), { recursive: true });
+  fs.writeFileSync(
+    path.join(env.HOME, ".orca", "bots", "bot-main", "bot.json"),
+    JSON.stringify({ name: "主", agent: "pi" })
+  );
   return env;
 }
 

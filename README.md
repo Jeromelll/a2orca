@@ -76,7 +76,7 @@ a2orca ping                    # orca 命令与运行时是否可达
 
 发送不再走 `orca orchestration send --to bot:<名>`（服务端会自动往消息里塞 `[Reply: orca orchestration reply ...]` 与 `botRequest`，Bot 一调用就报 `terminal_not_found`）。现在直接调用 Orca 的普通聊天通道：
 
-- 解析 bot 主目录：扫描 `$HOME/.orca/bots/<目录>/bot.json`，按 `name` 匹配目标 bot，取目录路径（`--worktree path:<bot 主目录>`）和 `agent`。真实环境里「主」是 `~/.orca/bots/bot`、agent `pi`。
+- 解析 bot 主目录：扫描 `$HOME/.orca/bots/<目录>/bot.json`，按 `name` 匹配目标 bot，取目录路径（`--worktree path:<bot 主目录>`）和 `agent`。例如一个 Bot 名为 `助理` 时，它的目录是 `~/.orca/bots/<目录>`，agent 取自该目录 `bot.json`。
 - 新会话：`orca agent launch --environment local --agent <agent> --worktree path:<bot 主目录> --surface chat --prompt <完整文本> --json`，从返回的 `result.outcome.sessionId` 取新会话 id；成功后 `orca chat rename` 成 `<from>: <subject>`（最多 80 字，`from` 归一化为 `app:a2orca`，Chrome 扩展保留 `ext:orca-select`）。不改 `entryChats`。
 - 入口会话：每个 bot 一个固定会话，标题 `[入口] <bot>`。第一次发送用 `agent launch` 建一次并记住 `outcome.sessionId`，之后用 `orca agent send --environment local --id <chatId> --text <完整文本> --json` 复用。`agent send` 报会话失效/已关闭时改用 `agent launch` 重建并把新 id 覆盖回配置；瞬时错误只重试一次、不换会话。
 - 结果未知（`operation_unknown` / `runtime_timeout` / spawn 超时 / 无 JSON）：launch 带 `error.data.operationId` 时第二次用同一命令加 `--retry-launch <id>` 重放；send 带 `error.data.orchestrationRequestId` / `orchestration_request_id` / `requestId` / `request_id` 时加 `--retry-request <id>` 重放（重放失败文案改为「已按原 ID 重放仍未确认，请先核对会话」）。拿不到 id 不自动 fresh 重试，直接写 outbox failed 并提示「结果未知，未自动重试，请先核对会话」，核对后由 `a2orca retry` 手动重发；明确失败（如 `invalid_argument`、`chat_not_found`、`agent_unknown`、`agent_invalid_id`）才允许一次普通重试或失效入口 fallback（非 stale 的泛化 code 仍回看 message 的 stale 线索；stale fallback 的 launch 遇到 replay id 也会再重放一次）。
@@ -153,11 +153,13 @@ AppShot 的窗口文字通过临时 JSON sidecar 传入（不在 argv 里塞 AX 
 
 ```json
 {
-  "targetBot": "主",
-  "entryChats": { "主": "orca agent launch 返回的 outcome.sessionId" },
+  "targetBot": "助理",
+  "entryChats": { "助理": "orca agent launch 返回的 outcome.sessionId" },
   "defaultInstruction": "请按上下文处理，必要时先问我。"
 }
 ```
+
+默认/兜底 Bot 由运行时动态解析：配置里的 `targetBot` 非空且存在于当前 Bot 列表时优先用它；否则若存在名为 `主` 的 Bot 则兼容用它；否则取当前 Bot 列表第一个；列表为空则不发明任何 Bot 名。
 
 `entryChats` 删掉某个 bot 的条目 = 下次重新建入口会话。
 

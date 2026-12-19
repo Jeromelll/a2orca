@@ -299,13 +299,13 @@ test("topics 策略：研究 14 天/12 轮/60 消息、项目 7 天、HKSI 30 �
 
   // c 同项目连续反馈：7 天窗口、turns<12（主 / ThesisMethod / A2Orca / OpenDesign）。
   for (const bot of ["主", "ThesisMethod", "A2Orca", "OpenDesign"]) {
-    assert.equal(topics.policyForBot(bot).kind, "project", bot);
+    assert.equal(topics.policyForBot(bot, { mainBot: "主" }).kind, "project", bot);
     const projectCand = base({ bot, lastUsedAt: ago(6 * 24), turns: 11 });
-    assert.equal(topics.validateReuse(projectCand, { bot, now }).ok, true, bot);
-    const expired = topics.validateReuse(base({ bot, lastUsedAt: ago(8 * 24) }), { bot, now });
+    assert.equal(topics.validateReuse(projectCand, { bot, mainBot: "主", now }).ok, true, bot);
+    const expired = topics.validateReuse(base({ bot, lastUsedAt: ago(8 * 24) }), { bot, mainBot: "主", now });
     assert.equal(expired.ok, false, bot);
     assert.equal(expired.priorChatId, "chat-1", bot);
-    assert.equal(topics.validateReuse(base({ bot, turns: 12 }), { bot, now }).ok, false, bot);
+    assert.equal(topics.validateReuse(base({ bot, turns: 12 }), { bot, mainBot: "主", now }).ok, false, bot);
   }
 
   // d 备考：HKSI 或名称含备考：30 天、turns<15。
@@ -598,7 +598,7 @@ test("topics：applyRouteSuccess 新会话添加 topic、reuse 累加 turns/mess
   assert.equal(after.lastUsedAt, new Date(later).toISOString());
 
   // 主兜底未归属话题：记录事件；满 3 次跨 2 天后写 proposal/lastProposalAt。
-  const mainMeta = { ...meta, bot: "主", action: "fallback_main", deliveryAction: "fallback_main", topicLabel: "杂务话题" };
+  const mainMeta = { ...meta, bot: "主", mainBot: "主", action: "fallback_main", deliveryAction: "fallback_main", topicLabel: "杂务话题" };
   const d1 = new Date(2026, 11, 14, 10, 0, 0).getTime();
   topics.applyRouteSuccess(store, { routeMeta: mainMeta, bot: "主", chatId: "m1", launched: true, mode: "new", now: d1 });
   topics.applyRouteSuccess(store, { routeMeta: mainMeta, bot: "主", chatId: "m2", launched: true, mode: "new", now: d1 + 24 * 3600 * 1000 });

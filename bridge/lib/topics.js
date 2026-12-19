@@ -227,8 +227,23 @@ function meetingPeriodKey(now = Date.now()) {
   return `${localDayString(date.getTime())}|周末会`;
 }
 
-function policyForBot(bot) {
+function policyForBot(bot, opts = {}) {
   const name = String(bot == null ? "" : bot).trim();
+  const mainBot = String(
+    typeof opts === "string"
+      ? opts
+      : opts && typeof opts === "object" && opts.mainBot != null
+        ? opts.mainBot
+        : ""
+  ).trim();
+  if (mainBot && name === mainBot) {
+    return {
+      kind: "project",
+      windowMs: PROJECT_WINDOW_MS,
+      maxTurns: PROJECT_MAX_TURNS,
+      maxMessages: Infinity,
+    };
+  }
   if (name.includes("交易执行")) {
     return {
       kind: "trade",
@@ -261,7 +276,7 @@ function policyForBot(bot) {
       maxMessages: RESEARCH_MAX_MESSAGES,
     };
   }
-  if (name === "主" || /thesismethod|a2orca|opendesign/i.test(name)) {
+  if (/thesismethod|a2orca|opendesign/i.test(name)) {
     return {
       kind: "project",
       windowMs: PROJECT_WINDOW_MS,
@@ -339,7 +354,7 @@ function validateReuse(candidate, opts = {}) {
   const candBot = String(candidate.bot == null ? "" : candidate.bot).trim();
   if (candBot !== targetBot) return { ok: false, reason: "bot_mismatch" };
 
-  const policy = policyForBot(targetBot);
+  const policy = policyForBot(targetBot, { mainBot: opts.mainBot });
   const priorChatId = candidate.chatId ? String(candidate.chatId) : undefined;
   const rollover = (reason) => ({ ok: false, reason, rollover: true, priorChatId });
   const reject = (reason) => ({ ok: false, reason, rollover: false });
@@ -494,7 +509,7 @@ function recordUnassigned(store, { topicLabel, keywords = [], now = Date.now(), 
 }
 
 // 成功投递后更新 topics：reuse 累加 turns/messageCount，new 添加话题，未归属/提议落盘。
-function applyRouteSuccess(store, { routeMeta = {}, chatId = null, bot = null, launched = false, mode = null, title = null, subject = "", now = Date.now() } = {}) {
+function applyRouteSuccess(store, { routeMeta = {}, chatId = null, bot = null, mainBot = "", launched = false, mode = null, title = null, subject = "", now = Date.now() } = {}) {
   if (!store || typeof store !== "object") throw new Error("store 不能为空");
   if (!Array.isArray(store.topics)) store.topics = [];
   if (!store.unassigned || typeof store.unassigned !== "object") store.unassigned = {};
@@ -504,8 +519,9 @@ function applyRouteSuccess(store, { routeMeta = {}, chatId = null, bot = null, l
   const nowIso = new Date(nowMs).toISOString();
   const meta = routeMeta || {};
   const deliveryAction = String(meta.deliveryAction || meta.action || "").trim();
-  const finalBot = String(bot || meta.bot || "").trim() || "主";
-  const policy = policyForBot(finalBot);
+  const resolvedMainBot = String(mainBot || meta.mainBot || "").trim();
+  const finalBot = String(bot || meta.bot || "").trim() || resolvedMainBot;
+  const policy = policyForBot(finalBot, { mainBot: resolvedMainBot });
   const label = String(meta.topicLabel == null ? "" : meta.topicLabel).trim();
   const keywords = normalizeKeywords(meta.keywords);
   const snippet = String(meta.lastSnippet != null ? meta.lastSnippet : subject || "").slice(0, 200);
@@ -603,7 +619,7 @@ function applyRouteSuccess(store, { routeMeta = {}, chatId = null, bot = null, l
   }
 
   if (label) {
-    const isMain = finalBot === "主";
+    const isMain = Boolean(resolvedMainBot) && finalBot === resolvedMainBot;
     const recurring = meta.newBotSignal === "recurring_candidate";
     const planned = Boolean(meta.proposal);
     if (isMain || recurring || planned) {

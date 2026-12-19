@@ -61,10 +61,10 @@ test("host：ask 直接用扩展拼好的正文（v0.1.2 客户端也能用）",
   assert.equal(d.calls[0].mode, "entry");
 });
 
-test("host：默认 bot 是主，默认模式是入口会话", () => {
+test("host：未指定 bot 时交给桥动态解析（宿主不再硬编码「主」），默认模式是入口会话", () => {
   const d = deps();
   handleRequest({ type: "ask", text: "x" }, d);
-  assert.equal(d.calls[0].bot, "主");
+  assert.equal(d.calls[0].bot, "");
   assert.equal(d.calls[0].mode, "entry");
 });
 

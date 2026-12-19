@@ -150,8 +150,8 @@ enum Settings {
     }
 
     /// 面板内按 Enter（或主发送按钮）时的默认投递方式：
-    /// - true（默认）：新建独立会话（自动路由；⌘Enter 走固定主入口，跳过自动路由）；
-    /// - false：复用固定主入口会话（跳过自动路由；⌘Enter 新建独立会话，自动路由）。
+    /// - true（默认）：新建独立会话（自动路由；⌘Enter 走固定入口，跳过自动路由）；
+    /// - false：复用固定入口会话（跳过自动路由；⌘Enter 新建独立会话，自动路由）。
     static var defaultNewChat: Bool {
         get {
             if let existing = storage.object(forKey: "defaultNewChat") as? Bool {
@@ -165,7 +165,7 @@ enum Settings {
     }
 
     /// 兼容旧版的偏好默认 bot；新版本以桥 config.json 的 targetBot 为主。
-    /// 仅供控制台默认目标 Bot 下拉与 CLI/旧入口兼容，派活面板固定自动路由，不读取此值。
+    /// 该值作为默认目标 Bot 的旧版兼容候选，参与自动路由兜底与 CLI / 旧入口的默认 Bot 解析。
     static var defaultBot: String? {
         get {
             guard let value = storage.string(forKey: "targetBot") else { return nil }
@@ -181,17 +181,11 @@ enum Settings {
         }
     }
 
-    /// 控制台/插件「默认目标 Bot」下拉选中的 bot：优先桥的 config.json targetBot → 兼容旧偏好 defaultBot → 列表第一个。
-    /// 配置里的 bot 已经被删掉时退到列表里存在的，不要拿一个发不出去的名字。
-    /// 该设置仅供 CLI/旧入口与非面板通道兼容；3.2.0 起派活面板固定以
-    /// `ComposePanelController.autoRouteBot`（主）进入自动路由，不再读取这个值，
-    /// 避免隐藏目标把自动路由变成手动定向。
+    /// 控制台/插件「默认目标 Bot」下拉选中的 bot：配置 targetBot 有效时优先
+    /// → 存在名为「主」的 Bot 时兼容用它 → 列表第一个；列表为空返回空字符串。
+    /// 它就是自动路由未命中专职 Bot 时的兜底 Bot，同时兼容 CLI / 旧入口。
     static func initialBot(bots: [BotInfo], configured: String?) -> String {
-        let candidates = [configured, defaultBot].compactMap { $0 }
-        if let hit = candidates.first(where: { candidate in bots.contains { $0.name == candidate } }) {
-            return hit
-        }
-        return bots.first?.name ?? "主"
+        BotCatalog.resolveDefaultBot(bots: bots, configured: configured)
     }
 }
 

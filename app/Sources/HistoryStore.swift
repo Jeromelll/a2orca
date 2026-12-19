@@ -200,7 +200,7 @@ struct HistoryStore {
         let createdAtRaw = stringValue(raw["createdAt"]) ?? ""
         let updatedAtRaw = stringValue(raw["updatedAt"]) ?? createdAtRaw
         let attempts = intValue(raw["attempts"]) ?? 0
-        let bot = nonEmptyString(raw["bot"]) ?? "主"
+        let bot = nonEmptyString(raw["bot"]) ?? "未知 Bot"
         let subject = stringValue(raw["subject"]) ?? ""
         let body = stringValue(raw["body"]) ?? ""
         let chatMode = nonEmptyString(raw["chatMode"]) ?? "entry"

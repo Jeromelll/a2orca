@@ -19,7 +19,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   askBridge(
     {
       type: "ask",
-      bot: msg.bot || "主",
+      bot: msg.bot || "",
       mode: msg.mode === "new" ? "new" : "entry",
       subject: msg.subject,
       body: msg.body,
