@@ -39,7 +39,22 @@ enum BotCatalog {
         return URL(fileURLWithPath: NSHomeDirectory())
     }
 
-    /// 按名字排序、跳过没有名字的目录（`group-bot-*` 这类）、同名只留一份。
+    /// 按 Unicode 码点顺序比较，与 bridge/Orca 插件（JS Array.from + codePointAt）等价，不依赖 locale。
+    static func compareCodePoints(_ a: String, _ b: String) -> Bool {
+        let left = Array(a.unicodeScalars)
+        let right = Array(b.unicodeScalars)
+        let limit = min(left.count, right.count)
+        for i in 0..<limit {
+            if left[i].value != right[i].value {
+                return left[i].value < right[i].value
+            }
+        }
+        return left.count < right.count
+    }
+
+    /// 统一枚举口径（与 bridge/lib/bot-profiles.js、Orca 插件一致）：
+    /// 跳过隐藏目录、`group-bot-*`、paused=true / meta.paused=true、无 name，同名只留一份
+    /// （先按目录名码点排序，取同名第一个），最后按 Bot 名称 Unicode 码点排序。
     static func load(env: [String: String] = environment()) -> [BotInfo] {
         let fileManager = FileManager.default
         let root = botsDirectory(env: env)
@@ -51,20 +66,26 @@ enum BotCatalog {
 
         var seen = Set<String>()
         var bots: [BotInfo] = []
-        for entry in entries {
+        let orderedEntries = entries.sorted { compareCodePoints($0.lastPathComponent, $1.lastPathComponent) }
+        for entry in orderedEntries {
             let isDirectory = (try? entry.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false
             guard isDirectory else { continue }
+            let dirName = entry.lastPathComponent
+            guard !dirName.hasPrefix("."), !dirName.hasPrefix("group-bot-") else { continue }
             let manifest = entry.appendingPathComponent("bot.json")
             guard let data = try? Data(contentsOf: manifest),
-                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let name = (object["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { continue }
+            if (object["paused"] as? Bool) == true { continue }
+            if let meta = object["meta"] as? [String: Any], (meta["paused"] as? Bool) == true { continue }
+            guard let name = (object["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !name.isEmpty,
                   !seen.contains(name)
             else { continue }
             seen.insert(name)
             bots.append(BotInfo(name: name, directory: entry))
         }
-        return bots.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        return bots.sorted { compareCodePoints($0.name, $1.name) }
     }
 
     /// 桥的 config.json 里当前的目标 bot，没有就 nil。支持注入自定义路径供单测使用。

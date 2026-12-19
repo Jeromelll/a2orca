@@ -96,7 +96,7 @@ test("bots：没有目录时缓存新鲜就直接用（不调 orca）", () => {
   assert.equal(r.ok, true);
   assert.equal(r.source, "cache");
   assert.equal(r.stale, false);
-  assert.deepEqual(r.bots, ["主", "Eggbot"]);
+  assert.deepEqual(r.bots, ["Eggbot", "主"]);
   assert.equal(refreshed, 0);
 });
 
@@ -116,7 +116,7 @@ test("bots：没有目录且缓存过期时用旧缓存并安排后台刷新", (
   assert.equal(r.ok, true);
   assert.equal(r.source, "cache");
   assert.equal(r.stale, true);
-  assert.deepEqual(r.bots, ["主", "Eggbot"]);
+  assert.deepEqual(r.bots, ["Eggbot", "主"]);
   assert.equal(refreshed, 1);
 });
 

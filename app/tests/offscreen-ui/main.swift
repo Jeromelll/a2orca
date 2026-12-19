@@ -3374,6 +3374,40 @@ do {
 }
 
 
+// 5.2b BotCatalog 与 bridge/Orca 插件统一的 Bot 枚举：过滤 paused/group-bot/无名/同名，按名称码点排序
+do {
+    let enumRoot = v22TmpDir.appendingPathComponent("bot-enum")
+    func writeEnumBot(_ dirName: String, _ payload: [String: Any]) {
+        let dir = enumRoot.appendingPathComponent(dirName)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        if let data = try? JSONSerialization.data(withJSONObject: payload) {
+            try? data.write(to: dir.appendingPathComponent("bot.json"))
+        }
+    }
+    writeEnumBot("bot-000", ["name": "主", "agent": "pi", "paused": true])
+    writeEnumBot("bot-001", ["name": "AAA元暂停", "agent": "pi", "meta": ["paused": true]])
+    writeEnumBot("group-bot-001", ["name": "AAA群聊", "agent": "pi"])
+    writeEnumBot("bot-00", ["name": "翻译", "agent": "pi"])
+    writeEnumBot("bot-50", ["name": "翻译", "agent": "pi"])
+    writeEnumBot("bot-99", ["name": "助理", "agent": "pi"])
+    writeEnumBot("bot-03", ["name": "  ", "agent": "pi"])
+
+    let loaded = BotCatalog.load(env: ["A2ORCA_BOTS_DIR": enumRoot.path])
+    check(
+        "BotCatalog 枚举：跳过 paused/meta.paused/group-bot/无名/同名，按名称码点排序（目录顺序相反）",
+        loaded.map(\.name) == ["助理", "翻译"]
+            && loaded.first?.directory.lastPathComponent == "bot-99"
+            && loaded.last?.directory.lastPathComponent == "bot-00",
+        "names=\(loaded.map(\.name)) dirs=\(loaded.map { $0.directory.lastPathComponent })"
+    )
+    check(
+        "BotCatalog 枚举后默认 Bot 与 bridge/插件一致为「助理」，App 面板自动路由也发「助理」",
+        BotCatalog.resolveDefaultBot(bots: loaded, configured: nil) == "助理"
+            && ComposePanelController.autoRouteBot(bots: loaded, configured: nil) == "助理"
+    )
+}
+
+
 // =========================================================================
 // [8] A2Orca 3.2.0：ComposePanel 重设计（无 Bot 选择器 / 路由提示 / 占位符 / 上下文卡片 / 即发即关）
 // =========================================================================

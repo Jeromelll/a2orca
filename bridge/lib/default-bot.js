@@ -7,6 +7,24 @@
 // 4) 列表为空 → 返回空字符串，绝不凭空发明 Bot 名。
 const COMPAT_MAIN_BOT_NAME = "主";
 
+// 按 Unicode 码点逐个比较，等价于 Swift unicodeScalars 比较；不使用 localeCompare。
+function compareCodePoints(a, b) {
+  const left = Array.from(String(a == null ? "" : a));
+  const right = Array.from(String(b == null ? "" : b));
+  const limit = Math.min(left.length, right.length);
+  for (let i = 0; i < limit; i += 1) {
+    const ca = left[i].codePointAt(0);
+    const cb = right[i].codePointAt(0);
+    if (ca !== cb) return ca < cb ? -1 : 1;
+  }
+  if (left.length === right.length) return 0;
+  return left.length < right.length ? -1 : 1;
+}
+
+function sortBotNames(names) {
+  return (Array.isArray(names) ? names : []).slice().sort(compareCodePoints);
+}
+
 function normalizeBotNames(bots) {
   const list = Array.isArray(bots) ? bots : [];
   const names = [];
@@ -32,5 +50,7 @@ function resolveDefaultBot({ configured = "", bots = [] } = {}) {
 module.exports = {
   resolveDefaultBot,
   normalizeBotNames,
+  compareCodePoints,
+  sortBotNames,
   COMPAT_MAIN_BOT_NAME,
 };

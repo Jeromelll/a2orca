@@ -61,6 +61,20 @@ export type HistoryResult = {
   outboxDir: string
 }
 
+/** 按 Unicode 码点排序（与 bridge / App Swift 实现等价），不使用 localeCompare。 */
+export function compareBotCodePoints(a: string, b: string): number {
+  const left = Array.from(String(a ?? ''))
+  const right = Array.from(String(b ?? ''))
+  const limit = Math.min(left.length, right.length)
+  for (let i = 0; i < limit; i += 1) {
+    const ca = left[i].codePointAt(0) ?? 0
+    const cb = right[i].codePointAt(0) ?? 0
+    if (ca !== cb) return ca < cb ? -1 : 1
+  }
+  if (left.length === right.length) return 0
+  return left.length < right.length ? -1 : 1
+}
+
 /**
  * 默认/兜底 Bot 共享解析规则（与 bridge/lib/default-bot.js、App 一致）：
  * 配置的 targetBot 有效时优先 → 存在名为「主」的 Bot 时兼容用它 → 列表第一个；

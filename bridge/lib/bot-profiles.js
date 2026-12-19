@@ -7,6 +7,8 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
+const { compareCodePoints } = require("./default-bot");
+
 const SUMMARY_MAX = 140;
 
 function botsRoot(env = process.env) {
@@ -86,18 +88,20 @@ function loadBotProfiles(opts = {}) {
   } catch {
     return [];
   }
-  entries.sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  entries.sort((a, b) => compareCodePoints(a.name, b.name));
   const profiles = [];
+  const seen = new Set();
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
     const dirName = entry.name;
-    if (/^group-bot-/.test(dirName)) continue;
+    if (dirName.startsWith(".") || /^group-bot-/.test(dirName)) continue;
     const dir = path.join(root, dirName);
     const meta = readMeta(path.join(dir, "bot.json"));
     if (!meta) continue;
     if (isPaused(meta)) continue;
     const name = String(meta.name == null ? "" : meta.name).trim();
-    if (!name) continue;
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
     const agent = String(meta.agent == null ? "" : meta.agent).trim();
     profiles.push({
       name,
@@ -107,6 +111,7 @@ function loadBotProfiles(opts = {}) {
       summary: readSoulSummary(dir),
     });
   }
+  profiles.sort((a, b) => compareCodePoints(a.name, b.name));
   return profiles;
 }
 
@@ -121,6 +126,7 @@ module.exports = {
   loadBotProfiles,
   findBotProfile,
   resolveDefaultBotName,
+  isPaused,
   botsRoot,
   readSoulSummary,
   SUMMARY_MAX,

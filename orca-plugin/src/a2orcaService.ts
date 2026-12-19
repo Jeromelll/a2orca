@@ -3,6 +3,7 @@ import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import {
+  compareBotCodePoints,
   formatLocalDateTime,
   resolveDefaultBotName,
   type A2OrcaSnapshot,
@@ -17,7 +18,7 @@ import {
   type TriggerKind
 } from './protocol.ts'
 
-export { formatLocalDateTime, resolveDefaultBotName }
+export { formatLocalDateTime, resolveDefaultBotName, compareBotCodePoints }
 
 export const DEFAULT_APP_PATH = '/Applications/A2Orca.app'
 export const DEFAULT_ORCA_BIN_PATH = '/Applications/Orca.app/Contents/Resources/bin/orca'
@@ -333,14 +334,22 @@ export function createA2OrcaService(deps: A2OrcaServiceDeps = {}): A2OrcaService
     } catch {
       return []
     }
+    const orderedEntries = entries.map((entry) => String(entry)).sort(compareBotCodePoints)
     const seen = new Set<string>()
     const names: string[] = []
-    for (const entry of entries) {
-      if (entry.startsWith('.')) continue
+    for (const entry of orderedEntries) {
+      if (entry.startsWith('.') || entry.startsWith('group-bot-')) continue
       try {
         const raw = await readTextFile(path.join(botsDir, entry, 'bot.json'))
-        const parsed = JSON.parse(raw) as Record<string, unknown>
-        const name = nonEmptyString(parsed?.name)
+        const parsed = JSON.parse(raw) as unknown
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue
+        const obj = parsed as Record<string, unknown>
+        if (obj.paused === true) continue
+        const meta = obj.meta
+        if (meta && typeof meta === 'object' && !Array.isArray(meta) && (meta as Record<string, unknown>).paused === true) {
+          continue
+        }
+        const name = nonEmptyString(obj.name)
         if (name && !seen.has(name)) {
           seen.add(name)
           names.push(name)
@@ -349,7 +358,7 @@ export function createA2OrcaService(deps: A2OrcaServiceDeps = {}): A2OrcaService
         // Ignore directories without valid bot.json
       }
     }
-    return names.sort((a, b) => a.localeCompare(b, 'zh-CN'))
+    return names.sort(compareBotCodePoints)
   }
 
   async function readConfiguredTargetBot(): Promise<string | null> {

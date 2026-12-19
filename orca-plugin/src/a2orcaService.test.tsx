@@ -674,3 +674,33 @@ test('listHistory 缺 bot 字段时不硬编码「主」', async () => {
   assert.notEqual(res.entries[0].bot, '主')
   assert.equal(res.entries[0].bot, '未知 Bot')
 })
+
+
+test('Bot 枚举：统一跳过 paused/meta.paused/group-bot/无名/同名，按名称码点排序并与默认 Bot 解析一致', async () => {
+  const entries = ['bot-99', 'bot-00', 'bot-000', 'group-bot-001', 'bot-50', 'bot-03', 'bot-001']
+  const metas: Record<string, unknown> = {
+    'bot-000': { name: '主', agent: 'pi', paused: true },
+    'bot-001': { name: 'AAA元暂停', agent: 'pi', meta: { paused: true } },
+    'group-bot-001': { name: 'AAA群聊', agent: 'pi' },
+    'bot-00': { name: '翻译', agent: 'pi' },
+    'bot-50': { name: '翻译', agent: 'pi' },
+    'bot-99': { name: '助理', agent: 'pi' },
+    'bot-03': { name: '  ', agent: 'pi' }
+  }
+  const svc = createA2OrcaService({
+    homeDir: '/Users/tester',
+    isExecutable: async () => false,
+    readDir: async () => entries,
+    readTextFile: async (p) => {
+      const match = /\/([^/]+)\/bot\.json$/.exec(p)
+      if (match && Object.prototype.hasOwnProperty.call(metas, match[1])) {
+        return JSON.stringify(metas[match[1]])
+      }
+      throw new Error('ENOENT')
+    },
+    execFile: async () => ({ code: 0, stdout: '', stderr: '', timedOut: false })
+  })
+  const snap = await svc.getSnapshot()
+  assert.deepEqual(snap.bots, ['助理', '翻译'])
+  assert.equal(snap.targetBot, '助理')
+})

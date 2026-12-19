@@ -6,6 +6,8 @@ const path = require("node:path");
 const { spawn } = require("node:child_process");
 
 const { runOrcaJson } = require("./orca");
+const { compareCodePoints } = require("./default-bot");
+const { loadBotProfiles, isPaused } = require("./bot-profiles");
 
 // bot 列表给扩展的「发给」下拉用。2026-12-13 真机实测 `orca bot list --json` >40s
 // 不返回、文本版 42.7s；而 `~/.orca/bots/<dir>/bot.json` 0.003s 就能读完。
@@ -35,15 +37,21 @@ function writeCache(cachePath, payload) {
   }
 }
 
-function namesOf(bots) {
+function normalizeNames(bots) {
   if (!Array.isArray(bots)) return [];
-  return bots
-    .map((bot) => {
-      if (typeof bot === "string") return bot;
-      if (bot && typeof bot === "object") return String(bot.name || bot.bot || "").trim();
-      return "";
-    })
-    .filter(Boolean);
+  const names = [];
+  for (const bot of bots) {
+    let name = "";
+    if (typeof bot === "string") name = bot;
+    else if (bot && typeof bot === "object") name = String(bot.name || bot.bot || "");
+    name = String(name == null ? "" : name).trim();
+    if (name && !names.includes(name)) names.push(name);
+  }
+  return names.sort(compareCodePoints);
+}
+
+function namesOf(bots) {
+  return normalizeNames(bots);
 }
 
 function fetchLive(bin, env, timeoutMs) {
@@ -63,25 +71,10 @@ function fetchLive(bin, env, timeoutMs) {
 }
 
 // bot 元数据就在 ~/.orca/bots/<dir>/bot.json，不需要额外权限，毫秒级。
+// 与 bot-profiles / App / Orca 插件共用同一枚举口径：过滤 paused/group-bot/无名/同名后按名称码点排序。
 function readBotsDir(botsDir) {
   if (!botsDir) return null;
-  let entries;
-  try {
-    entries = fs.readdirSync(botsDir, { withFileTypes: true });
-  } catch {
-    return null;
-  }
-  const names = [];
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-    try {
-      const meta = JSON.parse(fs.readFileSync(path.join(botsDir, entry.name, "bot.json"), "utf8"));
-      const name = String((meta && meta.name) || "").trim();
-      if (name) names.push(name);
-    } catch {
-      /* 不是 bot 目录就跳过 */
-    }
-  }
+  const names = loadBotProfiles({ botsDir }).map((p) => p.name);
   return names.length ? names : null;
 }
 
@@ -103,9 +96,10 @@ function resolveBot({ bot, env = process.env } = {}) {
   } catch (e) {
     return { ok: false, error: `找不到 bot：${name}（读不到 ${root}：${(e && e.code) || e.message}）` };
   }
-  entries.sort((a, b) => a.name.localeCompare(b.name));
+  entries.sort((a, b) => compareCodePoints(a.name, b.name));
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
+    if (entry.name.startsWith(".") || /^group-bot-/.test(entry.name)) continue;
     const dir = path.join(root, entry.name);
     let meta;
     try {
@@ -113,7 +107,9 @@ function resolveBot({ bot, env = process.env } = {}) {
     } catch {
       continue;
     }
-    if (!meta || String(meta.name || "").trim() !== name) continue;
+    if (!meta || typeof meta !== "object" || Array.isArray(meta)) continue;
+    if (isPaused(meta)) continue;
+    if (!String(meta.name || "").trim() || String(meta.name || "").trim() !== name) continue;
     const agent = String(meta.agent || "").trim();
     if (!agent) return { ok: false, error: `bot ${name} 的 bot.json 缺少 agent（${path.join(dir, "bot.json")}）` };
     return { ok: true, name, home: dir, dir, agent, meta };
@@ -161,7 +157,8 @@ function getBotNames(args = {}) {
   } = args;
 
   const cache = readCache(cachePath);
-  const cachedBots = cache && Array.isArray(cache.bots) && cache.bots.length ? cache.bots : null;
+  const normalizedCached = cache && Array.isArray(cache.bots) ? normalizeNames(cache.bots) : [];
+  const cachedBots = normalizedCached.length ? normalizedCached : null;
   const cacheAge = cache ? now - Number(cache.fetchedAt || 0) : -1;
   const cacheFresh = Boolean(cachedBots) && cacheAge >= 0 && cacheAge < CACHE_TTL_MS;
 

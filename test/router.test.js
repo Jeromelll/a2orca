@@ -167,8 +167,9 @@ test("bot-profiles：动态扫描 bot.json + SOUL 首段、跳过 group-bot-*/pa
   const pqc = after.find((p) => p.name === "投研｜PQC专题");
   assert.ok(pqc);
   assert.equal(pqc.dir, "zz-pqc");
-  // 按目录名排序。
-  assert.deepEqual(after.map((p) => p.dir), [...after.map((p) => p.dir)].sort());
+  // 按 Bot 名称 Unicode 码点排序（与目录名顺序无关）。
+  assert.deepEqual(after.map((p) => p.name), ["主", "投研｜PQC专题", "投研｜周会"]);
+  assert.deepEqual(after.map((p) => p.dir), ["bot", "zz-pqc", "weekly"]);
 
   // 空目录/不存在目录不崩。
   assert.deepEqual(botProfiles.loadBotProfiles({ env: { HOME: path.join(userHome, "nope") } }), []);

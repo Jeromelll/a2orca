@@ -1,0 +1,135 @@
+"use strict";
+
+// 统一 Bot 枚举回归：目录名顺序与 Bot 名称码点顺序相反、paused/group-bot 排在最前、同名重复。
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+
+const { composeBody } = require("../bridge/lib/compose");
+const botProfiles = require("../bridge/lib/bot-profiles");
+const { getBotNames } = require("../bridge/lib/bots");
+const router = require("../bridge/lib/router");
+
+function writeBotJson(root, dirName, payload) {
+  const dir = path.join(root, dirName);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "bot.json"), JSON.stringify(payload));
+}
+
+// 共享 fixture：三端（bridge / App / Orca 插件）都期望解析出同一个默认 Bot「助理」。
+function writeUnifiedFixture(root) {
+  const botsDir = path.join(root, ".orca", "bots");
+  writeBotJson(botsDir, "bot-000", { name: "主", agent: "pi", paused: true });
+  writeBotJson(botsDir, "bot-001", { name: "AAA元暂停", agent: "pi", meta: { paused: true } });
+  writeBotJson(botsDir, "group-bot-001", { name: "AAA群聊", agent: "pi" });
+  writeBotJson(botsDir, "bot-00", { name: "翻译", agent: "pi" });
+  writeBotJson(botsDir, "bot-50", { name: "翻译", agent: "pi" });
+  writeBotJson(botsDir, "bot-99", { name: "助理", agent: "pi" });
+  writeBotJson(botsDir, "bot-03", { name: "  ", agent: "pi" });
+  return botsDir;
+}
+
+function makeRoot(prefix) {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+test("bot-profiles：跳过 paused/group-bot/无名/同名，按名称 Unicode 码点排序（与目录顺序无关）", () => {
+  const root = makeRoot("a2orca-bot-enum-");
+  const botsDir = writeUnifiedFixture(root);
+  const profiles = botProfiles.loadBotProfiles({ botsDir });
+  assert.deepEqual(profiles.map((p) => p.name), ["助理", "翻译"]);
+  assert.equal(profiles.find((p) => p.name === "助理").dir, "bot-99");
+  assert.equal(profiles.find((p) => p.name === "翻译").dir, "bot-00");
+  assert.equal(botProfiles.resolveDefaultBotName({ profiles, configured: "" }), "助理");
+});
+
+test("bridge getBotNames：与 Bot 名录使用同一过滤、去重与码点排序（扩展拿到的列表一致）", () => {
+  const root = makeRoot("a2orca-bot-enum-names-");
+  const botsDir = writeUnifiedFixture(root);
+  const r = getBotNames({
+    bin: null,
+    cachePath: path.join(root, "bots-cache.json"),
+    env: { ...process.env },
+    botsDir,
+    refresh: false,
+  });
+  assert.equal(r.ok, true);
+  assert.equal(r.source, "dir");
+  assert.deepEqual(r.bots, ["助理", "翻译"]);
+});
+
+test("bridge getBotNames 缓存兜底也按码点排序去重，不把旧缓存顺序泄漏给扩展", () => {
+  const root = makeRoot("a2orca-bot-enum-cache-");
+  const cachePath = path.join(root, "bots-cache.json");
+  fs.writeFileSync(cachePath, JSON.stringify({ bots: ["翻译", "助理", "翻译", " "], fetchedAt: 1000 }));
+  const r = getBotNames({
+    bin: null,
+    cachePath,
+    env: { ...process.env },
+    now: 1000 + 60_000,
+    refresh: false,
+  });
+  assert.equal(r.ok, true);
+  assert.equal(r.source, "cache");
+  assert.deepEqual(r.bots, ["助理", "翻译"]);
+});
+
+test("router：App 传入按统一规则解析出的默认 Bot 时，与 mainBot 一致且不被误判为 manualBot", () => {
+  const root = makeRoot("a2orca-bot-enum-router-");
+  writeUnifiedFixture(root);
+  const home = path.join(root, "a2orca-home");
+  fs.mkdirSync(home, { recursive: true });
+  fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ targetBot: "", entryChats: {} }));
+  const env = {
+    HOME: root,
+    A2ORCA_HOME: home,
+    A2ORCA_PROPOSAL_SPAWN: "0",
+    A2ORCA_ROUTING: "on",
+    PATH: process.env.PATH || "",
+  };
+  const parsed = botProfiles.loadBotProfiles({ env });
+  assert.deepEqual(parsed.map((p) => p.name), ["助理", "翻译"]);
+  const appDefaultBot = botProfiles.resolveDefaultBotName({ env, profiles: parsed });
+  assert.equal(appDefaultBot, "助理");
+
+  const now = Date.parse("2026-12-18T04:00:00Z");
+  const body = composeBody({ title: "翻译材料", text: "", instruction: "翻译这段材料" });
+  const route = router.resolveRoute({
+    bot: appDefaultBot,
+    mode: "new",
+    subject: "翻译材料",
+    body,
+    from: "app:a2orca",
+    env,
+    now,
+    deps: {
+      predict: () => ({ bot: "翻译", confidence: 0.92, topic_label: "翻译" }),
+      search: () => ({ hits: [] }),
+      ocr: () => "",
+    },
+  });
+  assert.equal(route.routeMeta.manualBot, false);
+  assert.equal(route.routeMeta.manualBotName, null);
+  assert.equal(route.bot, "翻译");
+  assert.equal(route.routeMeta.predictedBot, "翻译");
+
+  const fallback = router.resolveRoute({
+    bot: appDefaultBot,
+    mode: "new",
+    subject: "杂务",
+    body: composeBody({ title: "杂务", text: "", instruction: "随便聊聊" }),
+    from: "app:a2orca",
+    env,
+    now,
+    deps: {
+      predict: () => ({ bot: "不存在的Bot", confidence: 0.9, topic_label: "杂务" }),
+      search: () => ({ hits: [] }),
+      ocr: () => "",
+    },
+  });
+  assert.equal(fallback.routeMeta.manualBot, false);
+  assert.equal(fallback.bot, "助理");
+  assert.equal(fallback.routeMeta.action, "fallback_main");
+});
