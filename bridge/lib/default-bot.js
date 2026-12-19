@@ -7,6 +7,17 @@
 // 4) 列表为空 → 返回空字符串，绝不凭空发明 Bot 名。
 const COMPAT_MAIN_BOT_NAME = "主";
 
+// 与 ECMAScript String.prototype.trim 的空白集合一致（不含 U+200B/U+0085/U+180E）。
+const ECMA_WS = "\u0009\u000A\u000B\u000C\u000D\u0020\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF";
+const ECMA_TRIM_START_RE = new RegExp(`^[${ECMA_WS}]+`);
+const ECMA_TRIM_END_RE = new RegExp(`[${ECMA_WS}]+$`);
+
+function trimBotName(value) {
+  return String(value == null ? "" : value)
+    .replace(ECMA_TRIM_START_RE, "")
+    .replace(ECMA_TRIM_END_RE, "");
+}
+
 // 按 Unicode 码点逐个比较，等价于 Swift unicodeScalars 比较；不使用 localeCompare。
 function compareCodePoints(a, b) {
   const left = Array.from(String(a == null ? "" : a));
@@ -32,7 +43,7 @@ function normalizeBotNames(bots) {
     let name = "";
     if (typeof item === "string") name = item;
     else if (item && typeof item === "object") name = item.name;
-    name = String(name == null ? "" : name).trim();
+    name = trimBotName(name);
     if (name && !names.includes(name)) names.push(name);
   }
   return names;
@@ -41,7 +52,7 @@ function normalizeBotNames(bots) {
 function resolveDefaultBot({ configured = "", bots = [] } = {}) {
   const names = normalizeBotNames(bots);
   if (!names.length) return "";
-  const wanted = String(configured == null ? "" : configured).trim();
+  const wanted = trimBotName(configured);
   if (wanted && names.includes(wanted)) return wanted;
   if (names.includes(COMPAT_MAIN_BOT_NAME)) return COMPAT_MAIN_BOT_NAME;
   return names[0];
@@ -52,5 +63,6 @@ module.exports = {
   normalizeBotNames,
   compareCodePoints,
   sortBotNames,
+  trimBotName,
   COMPAT_MAIN_BOT_NAME,
 };

@@ -7,7 +7,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
-const { compareCodePoints } = require("./default-bot");
+const { compareCodePoints, trimBotName } = require("./default-bot");
 
 const SUMMARY_MAX = 140;
 
@@ -30,7 +30,7 @@ function resolveDefaultBotName({ env = process.env, profiles = null, configured 
   const list = Array.isArray(profiles) ? profiles : loadBotProfiles({ env });
   const names = list
     .map((p) => (typeof p === "string" ? p : p && p.name))
-    .map((name) => String(name == null ? "" : name).trim())
+    .map((name) => trimBotName(name))
     .filter(Boolean);
   let targetBot = configured;
   if (targetBot === undefined) {
@@ -99,10 +99,10 @@ function loadBotProfiles(opts = {}) {
     const meta = readMeta(path.join(dir, "bot.json"));
     if (!meta) continue;
     if (isPaused(meta)) continue;
-    const name = String(meta.name == null ? "" : meta.name).trim();
+    const name = trimBotName(meta.name);
     if (!name || seen.has(name)) continue;
     seen.add(name);
-    const agent = String(meta.agent == null ? "" : meta.agent).trim();
+    const agent = trimBotName(meta.agent);
     profiles.push({
       name,
       dir: dirName,

@@ -61,6 +61,17 @@ export type HistoryResult = {
   outboxDir: string
 }
 
+// 与 ECMAScript String.prototype.trim 的空白集合一致（不含 U+200B/U+0085/U+180E）。
+const ECMA_WS = '\u0009\u000A\u000B\u000C\u000D\u0020\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF'
+const ECMA_TRIM_START_RE = new RegExp(`^[${ECMA_WS}]+`)
+const ECMA_TRIM_END_RE = new RegExp(`[${ECMA_WS}]+$`)
+
+export function trimBotName(value: unknown): string {
+  return String(value ?? '')
+    .replace(ECMA_TRIM_START_RE, '')
+    .replace(ECMA_TRIM_END_RE, '')
+}
+
 /** 按 Unicode 码点排序（与 bridge / App Swift 实现等价），不使用 localeCompare。 */
 export function compareBotCodePoints(a: string, b: string): number {
   const left = Array.from(String(a ?? ''))
@@ -86,11 +97,11 @@ export function resolveDefaultBotName(
 ): string {
   const names: string[] = []
   for (const raw of Array.isArray(bots) ? bots : []) {
-    const name = String(raw ?? '').trim()
+    const name = trimBotName(raw)
     if (name && !names.includes(name)) names.push(name)
   }
   if (names.length === 0) return ''
-  const wanted = String(configured ?? '').trim()
+  const wanted = trimBotName(configured)
   if (wanted && names.includes(wanted)) return wanted
   if (names.includes('主')) return '主'
   return names[0]

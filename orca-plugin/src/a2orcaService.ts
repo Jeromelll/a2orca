@@ -6,6 +6,7 @@ import {
   compareBotCodePoints,
   formatLocalDateTime,
   resolveDefaultBotName,
+  trimBotName,
   type A2OrcaSnapshot,
   type ActionResult,
   type HelperPrefKey,
@@ -18,7 +19,7 @@ import {
   type TriggerKind
 } from './protocol.ts'
 
-export { formatLocalDateTime, resolveDefaultBotName, compareBotCodePoints }
+export { formatLocalDateTime, resolveDefaultBotName, compareBotCodePoints, trimBotName }
 
 export const DEFAULT_APP_PATH = '/Applications/A2Orca.app'
 export const DEFAULT_ORCA_BIN_PATH = '/Applications/Orca.app/Contents/Resources/bin/orca'
@@ -240,7 +241,7 @@ export function extractHistorySummary(subject: string, body: string, fallback: s
 
 function nonEmptyString(value: unknown): string | null {
   if (typeof value !== 'string') return null
-  const trimmed = value.trim()
+  const trimmed = trimBotName(value)
   return trimmed.length > 0 ? trimmed : null
 }
 

@@ -6,7 +6,7 @@ const path = require("node:path");
 const { spawn } = require("node:child_process");
 
 const { runOrcaJson } = require("./orca");
-const { compareCodePoints } = require("./default-bot");
+const { compareCodePoints, trimBotName } = require("./default-bot");
 const { loadBotProfiles, isPaused } = require("./bot-profiles");
 
 // bot 列表给扩展的「发给」下拉用。2026-12-13 真机实测 `orca bot list --json` >40s
@@ -44,7 +44,7 @@ function normalizeNames(bots) {
     let name = "";
     if (typeof bot === "string") name = bot;
     else if (bot && typeof bot === "object") name = String(bot.name || bot.bot || "");
-    name = String(name == null ? "" : name).trim();
+    name = trimBotName(name);
     if (name && !names.includes(name)) names.push(name);
   }
   return names.sort(compareCodePoints);
@@ -74,8 +74,14 @@ function fetchLive(bin, env, timeoutMs) {
 // 与 bot-profiles / App / Orca 插件共用同一枚举口径：过滤 paused/group-bot/无名/同名后按名称码点排序。
 function readBotsDir(botsDir) {
   if (!botsDir) return null;
-  const names = loadBotProfiles({ botsDir }).map((p) => p.name);
-  return names.length ? names : null;
+  // 目录不可读时才返回 null 让调用方回退缓存；目录可读但过滤后为空必须返回 []，
+  // 不能用旧缓存复活已暂停/删除的 Bot。
+  try {
+    fs.readdirSync(botsDir);
+  } catch {
+    return null;
+  }
+  return loadBotProfiles({ botsDir }).map((p) => p.name);
 }
 
 // 解析目标 bot 的主目录与 agent：读 ~/.orca/bots/<dir>/bot.json，按 name 匹配。
@@ -87,7 +93,7 @@ function botsRoot(env = process.env) {
 }
 
 function resolveBot({ bot, env = process.env } = {}) {
-  const name = String(bot == null ? "" : bot).trim();
+  const name = trimBotName(bot);
   if (!name) return { ok: false, error: "目标 bot 不能为空" };
   const root = botsRoot(env);
   let entries;
@@ -109,8 +115,8 @@ function resolveBot({ bot, env = process.env } = {}) {
     }
     if (!meta || typeof meta !== "object" || Array.isArray(meta)) continue;
     if (isPaused(meta)) continue;
-    if (!String(meta.name || "").trim() || String(meta.name || "").trim() !== name) continue;
-    const agent = String(meta.agent || "").trim();
+    if (!trimBotName(meta.name) || trimBotName(meta.name) !== name) continue;
+    const agent = trimBotName(meta.agent);
     if (!agent) return { ok: false, error: `bot ${name} 的 bot.json 缺少 agent（${path.join(dir, "bot.json")}）` };
     return { ok: true, name, home: dir, dir, agent, meta };
   }
@@ -173,7 +179,7 @@ function getBotNames(args = {}) {
 
   // 1) ~/.orca/bots/<dir>/bot.json：即时返回，面板打开不阻塞。
   const fromDir = readBotsDir(botsDir);
-  if (fromDir) {
+  if (fromDir !== null) {
     requestRefresh();
     return { ok: true, bots: fromDir, source: "dir", stale: false };
   }

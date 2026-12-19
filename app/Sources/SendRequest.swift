@@ -164,7 +164,7 @@ enum Bridge {
 
     /// 切换默认目标 Bot 的 argv：`["target", bot]`，与 bridge 共用单一带锁 `config.json` 写口。
     static func targetArguments(bot: String) -> [String] {
-        ["target", bot.trimmingCharacters(in: .whitespacesAndNewlines)]
+        ["target", BotCatalog.trimBotName(bot)]
     }
 
     /// 跑一次发送桥。选中文字经 stdin 进去（`--text-file -`）。
@@ -185,7 +185,7 @@ enum Bridge {
 
     /// 走干净环境运行 `a2orca target <bot>`，与 bridge 共用同一带锁 `config.json` 写口（防并发覆盖 `entryChats`）。
     static func setTargetBot(_ bot: String, timeout: TimeInterval = 15, env: [String: String] = environment()) -> SendOutcome {
-        let trimmed = bot.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = BotCatalog.trimBotName(bot)
         guard !trimmed.isEmpty else {
             return SendOutcome(code: -1, stderr: "目标 bot 不能为空", stdout: "", timedOut: false)
         }

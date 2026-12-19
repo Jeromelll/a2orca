@@ -3408,6 +3408,82 @@ do {
 }
 
 
+// 5.2c BotCatalog 边界与 bridge/插件对齐：paused-only、ECMAScript trim、规范等价不同名、chflags hidden
+do {
+    func makeEnumDir(_ relativePath: String) -> URL {
+        let dir = v22TmpDir.appendingPathComponent(relativePath)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+    func writeRawBot(_ dir: URL, json: String) {
+        try? json.write(to: dir.appendingPathComponent("bot.json"), atomically: true, encoding: .utf8)
+    }
+    func loadNames(_ root: URL) -> [String] {
+        BotCatalog.load(env: ["A2ORCA_BOTS_DIR": root.path]).map(\.name)
+    }
+
+    // paused-only：过滤后为空，不回退「主」或旧默认
+    let pausedRoot = v22TmpDir.appendingPathComponent("bot-enum-paused-only")
+    writeRawBot(makeEnumDir("bot-enum-paused-only/bot-000"), json: #"{"name":"主","paused":true}"#)
+    writeRawBot(makeEnumDir("bot-enum-paused-only/group-bot-001"), json: #"{"name":"群聊"}"#)
+    let pausedBots = BotCatalog.load(env: ["A2ORCA_BOTS_DIR": pausedRoot.path])
+    check(
+        "BotCatalog paused-only 目录返回空列表且默认 Bot 为空，不复活「主」",
+        pausedBots.isEmpty && BotCatalog.resolveDefaultBot(bots: pausedBots, configured: nil) == "",
+        "names=\(pausedBots.map(\.name))"
+    )
+
+    // ECMAScript trim：保留 U+200B / U+0085，只裁普通空白
+    let trimRoot = v22TmpDir.appendingPathComponent("bot-enum-trim")
+    writeRawBot(makeEnumDir("bot-enum-trim/bot-01"), json: #"{"name":"\u200B助理"}"#)
+    writeRawBot(makeEnumDir("bot-enum-trim/bot-02"), json: #"{"name":" \t翻译\n"}"#)
+    writeRawBot(makeEnumDir("bot-enum-trim/bot-03"), json: #"{"name":"\u0085助手"}"#)
+    let trimNames = loadNames(trimRoot)
+    check(
+        "BotCatalog 名称 trim 匹配 ECMAScript trim：保留 U+200B/U+0085，普通空白裁剪",
+        trimNames == ["\u{0085}助手", "\u{200B}助理", "翻译"]
+            && BotCatalog.trimBotName("\u{200B}助理") == "\u{200B}助理"
+            && BotCatalog.trimBotName(" \t翻译\n") == "翻译",
+        "names=\(trimNames.map { $0.unicodeScalars.map { String(format: "%04X", $0.value) }.joined(separator: "-") })"
+    )
+
+    // Unicode 规范等价但标量序列不同的两个名字：必须同时保留且不 NFC 归一化
+    let canonRoot = v22TmpDir.appendingPathComponent("bot-enum-canon")
+    let decomposedName = "cafe\u{0301}"
+    let precomposedName = "caf\u{00E9}"
+    writeRawBot(makeEnumDir("bot-enum-canon/bot-a"), json: "{\"name\":\"\(decomposedName)\"}")
+    writeRawBot(makeEnumDir("bot-enum-canon/bot-b"), json: "{\"name\":\"\(precomposedName)\"}")
+    let canonBots = BotCatalog.load(env: ["A2ORCA_BOTS_DIR": canonRoot.path])
+    check(
+        "BotCatalog 同名去重按 unicodeScalars 精确比较：规范等价不同名保留为两个 Bot 且保持原始名字",
+        canonBots.map(\.name) == [decomposedName, precomposedName]
+            && BotCatalog.botNameScalarKey(decomposedName) != BotCatalog.botNameScalarKey(precomposedName),
+        "names=\(canonBots.map(\.name))"
+    )
+
+    // 只跳过点前缀目录，不跳过 Finder chflags hidden 标记的普通目录
+    let hiddenRoot = v22TmpDir.appendingPathComponent("bot-enum-hidden")
+    let normalDir = makeEnumDir("bot-enum-hidden/normal-bot")
+    writeRawBot(normalDir, json: #"{"name":"正常"}"#)
+    let hiddenFlagDir = makeEnumDir("bot-enum-hidden/hidden-flag-bot")
+    writeRawBot(hiddenFlagDir, json: #"{"name":"隐藏标记"}"#)
+    writeRawBot(makeEnumDir("bot-enum-hidden/.git"), json: #"{"name":"点Git"}"#)
+    writeRawBot(makeEnumDir("bot-enum-hidden/.hidden-dot"), json: #"{"name":"点隐藏"}"#)
+    writeRawBot(makeEnumDir("bot-enum-hidden/group-bot-001"), json: #"{"name":"群聊"}"#)
+    let chflags = Process()
+    chflags.executableURL = URL(fileURLWithPath: "/usr/bin/chflags")
+    chflags.arguments = ["hidden", hiddenFlagDir.path]
+    try? chflags.run()
+    chflags.waitUntilExit()
+    let hiddenNames = loadNames(hiddenRoot)
+    check(
+        "BotCatalog 只跳过点前缀与 group-bot-*：chflags hidden 的普通目录仍收录",
+        chflags.terminationStatus == 0 && hiddenNames == ["正常", "隐藏标记"],
+        "status=\(chflags.terminationStatus) names=\(hiddenNames)"
+    )
+}
+
+
 // =========================================================================
 // [8] A2Orca 3.2.0：ComposePanel 重设计（无 Bot 选择器 / 路由提示 / 占位符 / 上下文卡片 / 即发即关）
 // =========================================================================

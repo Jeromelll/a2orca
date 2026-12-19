@@ -6,6 +6,7 @@ const os = require("node:os");
 const path = require("node:path");
 
 const { DEFAULT_INSTRUCTION } = require("./compose");
+const { trimBotName } = require("./default-bot");
 
 // 默认不写死任何 Bot 名；运行时按当前 Bot 列表动态解析（见 default-bot.js）。
 const DEFAULT_TARGET_BOT = "";
@@ -321,7 +322,7 @@ function updateConfig(mutator, { env = process.env } = {}) {
 }
 
 function setTarget(name, { env = process.env } = {}) {
-  const bot = String(name == null ? "" : name).trim();
+  const bot = trimBotName(name);
   if (!bot) throw new Error("目标 bot 不能为空");
   return updateConfig((cfg) => ({ ...cfg, targetBot: bot }), { env });
 }

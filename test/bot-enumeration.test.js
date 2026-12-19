@@ -6,6 +6,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { spawnSync } = require("node:child_process");
 
 const { composeBody } = require("../bridge/lib/compose");
 const botProfiles = require("../bridge/lib/bot-profiles");
@@ -132,4 +133,101 @@ test("router：App 传入按统一规则解析出的默认 Bot 时，与 mainBot
   assert.equal(fallback.routeMeta.manualBot, false);
   assert.equal(fallback.bot, "助理");
   assert.equal(fallback.routeMeta.action, "fallback_main");
+});
+
+
+test("bridge getBotNames：目录可读但过滤后为空时返回空 dir 列表，不回退旧缓存复活 paused/已删除 Bot", () => {
+  const root = makeRoot("a2orca-bot-empty-dir-");
+  const botsDir = path.join(root, ".orca", "bots");
+  writeBotJson(botsDir, "bot-000", { name: "主", agent: "pi", paused: true });
+  writeBotJson(botsDir, "group-bot-001", { name: "群聊", agent: "pi" });
+  writeBotJson(botsDir, "bot-03", { name: "  ", agent: "pi" });
+  const cachePath = path.join(root, "bots-cache.json");
+  fs.writeFileSync(cachePath, JSON.stringify({ bots: ["主"], fetchedAt: 1000 }));
+  const r = getBotNames({
+    bin: null,
+    cachePath,
+    env: { ...process.env },
+    botsDir,
+    now: 1000 + 60_000,
+    refresh: false,
+  });
+  assert.equal(r.ok, true);
+  assert.equal(r.source, "dir");
+  assert.deepEqual(r.bots, []);
+
+  // 目录真正不可读时仍回退缓存（保持既有兜底）。
+  const fallback = getBotNames({
+    bin: null,
+    cachePath,
+    env: { ...process.env },
+    botsDir: path.join(root, "does-not-exist"),
+    now: 1000 + 60_000,
+    refresh: false,
+  });
+  assert.equal(fallback.ok, true);
+  assert.equal(fallback.source, "cache");
+  assert.deepEqual(fallback.bots, ["主"]);
+});
+
+test("bridge 名称 trim：匹配 ECMAScript trim，保留 U+200B/U+0085，不按 macOS whitespacesAndNewlines 裁剪", () => {
+  const root = makeRoot("a2orca-bot-trim-");
+  const botsDir = path.join(root, ".orca", "bots");
+  writeBotJson(botsDir, "bot-01", { name: "\u200B助理", agent: "pi" });
+  writeBotJson(botsDir, "bot-02", { name: " \t翻译\n", agent: "pi" });
+  writeBotJson(botsDir, "bot-03", { name: "\u0085助手", agent: "pi" });
+  const profiles = botProfiles.loadBotProfiles({ botsDir });
+  const expected = ["\u0085助手", "\u200B助理", "翻译"];
+  assert.deepEqual(profiles.map((p) => p.name), expected);
+  const r = getBotNames({
+    bin: null,
+    cachePath: path.join(root, "bots-cache.json"),
+    env: { ...process.env },
+    botsDir,
+    refresh: false,
+  });
+  assert.deepEqual(r.bots, expected);
+});
+
+test("bridge 同名判定：Unicode 规范等价但标量序列不同的 Bot 是两个独立 Bot", () => {
+  const root = makeRoot("a2orca-bot-canonical-");
+  const botsDir = path.join(root, ".orca", "bots");
+  const decomposed = "cafe\u0301";
+  const precomposed = "caf\u00E9";
+  writeBotJson(botsDir, "bot-a", { name: decomposed, agent: "pi" });
+  writeBotJson(botsDir, "bot-b", { name: precomposed, agent: "pi" });
+  const profiles = botProfiles.loadBotProfiles({ botsDir });
+  assert.deepEqual(profiles.map((p) => p.name), [decomposed, precomposed]);
+  const r = getBotNames({
+    bin: null,
+    cachePath: path.join(root, "bots-cache.json"),
+    env: { ...process.env },
+    botsDir,
+    refresh: false,
+  });
+  assert.deepEqual(r.bots, [decomposed, precomposed]);
+});
+
+test("bridge 隐藏目录：只跳过点前缀（.git/.hidden），chflags hidden 的目录仍收录", () => {
+  const root = makeRoot("a2orca-bot-hiddenflag-");
+  const botsDir = path.join(root, ".orca", "bots");
+  writeBotJson(botsDir, "normal-bot", { name: "正常", agent: "pi" });
+  writeBotJson(botsDir, "hidden-flag-bot", { name: "隐藏标记", agent: "pi" });
+  writeBotJson(botsDir, ".git", { name: "点Git", agent: "pi" });
+  writeBotJson(botsDir, ".hidden-dot", { name: "点隐藏", agent: "pi" });
+  writeBotJson(botsDir, "group-bot-001", { name: "群聊", agent: "pi" });
+  const chflags = spawnSync("/usr/bin/chflags", ["hidden", path.join(botsDir, "hidden-flag-bot")], {
+    encoding: "utf8",
+  });
+  assert.equal(chflags.status, 0, chflags.stderr || "chflags hidden failed");
+  const profiles = botProfiles.loadBotProfiles({ botsDir });
+  assert.deepEqual(profiles.map((p) => p.name), ["正常", "隐藏标记"]);
+  const r = getBotNames({
+    bin: null,
+    cachePath: path.join(root, "bots-cache.json"),
+    env: { ...process.env },
+    botsDir,
+    refresh: false,
+  });
+  assert.deepEqual(r.bots, ["正常", "隐藏标记"]);
 });

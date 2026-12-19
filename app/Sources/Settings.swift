@@ -169,7 +169,7 @@ enum Settings {
     static var defaultBot: String? {
         get {
             guard let value = storage.string(forKey: "targetBot") else { return nil }
-            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmed = BotCatalog.trimBotName(value)
             return trimmed.isEmpty ? nil : trimmed
         }
         set {

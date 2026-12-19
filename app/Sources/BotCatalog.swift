@@ -39,6 +39,37 @@ enum BotCatalog {
         return URL(fileURLWithPath: NSHomeDirectory())
     }
 
+    /// 匹配 ECMAScript String.prototype.trim 的空白集合（不含 U+200B / U+0085 / U+180E）。
+    private static func isEcmaTrimScalar(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x0009, 0x000A, 0x000B, 0x000C, 0x000D, 0x0020,
+             0x00A0, 0x1680, 0x2000...0x200A,
+             0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// 与 bridge/Orca 插件的显式 trim 规则一致；不使用 CharacterSet.whitespacesAndNewlines。
+    static func trimBotName(_ value: String?) -> String {
+        guard let value else { return "" }
+        let scalars = Array(value.unicodeScalars)
+        var start = 0
+        var end = scalars.count
+        while start < end && isEcmaTrimScalar(scalars[start]) { start += 1 }
+        while end > start && isEcmaTrimScalar(scalars[end - 1]) { end -= 1 }
+        if start == 0 && end == scalars.count { return value }
+        var view = String.UnicodeScalarView()
+        view.append(contentsOf: scalars[start..<end])
+        return String(view)
+    }
+
+    /// 同名判定按 unicodeScalars 精确比较（不做 NFC/NFD 规范等价合并）。
+    static func botNameScalarKey(_ name: String) -> [UInt32] {
+        name.unicodeScalars.map { $0.value }
+    }
+
     /// 按 Unicode 码点顺序比较，与 bridge/Orca 插件（JS Array.from + codePointAt）等价，不依赖 locale。
     static func compareCodePoints(_ a: String, _ b: String) -> Bool {
         let left = Array(a.unicodeScalars)
@@ -61,10 +92,10 @@ enum BotCatalog {
         guard let entries = try? fileManager.contentsOfDirectory(
             at: root,
             includingPropertiesForKeys: [.isDirectoryKey],
-            options: [.skipsHiddenFiles]
+            options: []
         ) else { return [] }
 
-        var seen = Set<String>()
+        var seen = Set<[UInt32]>()
         var bots: [BotInfo] = []
         let orderedEntries = entries.sorted { compareCodePoints($0.lastPathComponent, $1.lastPathComponent) }
         for entry in orderedEntries {
@@ -78,11 +109,10 @@ enum BotCatalog {
             else { continue }
             if (object["paused"] as? Bool) == true { continue }
             if let meta = object["meta"] as? [String: Any], (meta["paused"] as? Bool) == true { continue }
-            guard let name = (object["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !name.isEmpty,
-                  !seen.contains(name)
-            else { continue }
-            seen.insert(name)
+            let name = trimBotName(object["name"] as? String)
+            let key = botNameScalarKey(name)
+            guard !name.isEmpty, !seen.contains(key) else { continue }
+            seen.insert(key)
             bots.append(BotInfo(name: name, directory: entry))
         }
         return bots.sorted { compareCodePoints($0.name, $1.name) }
@@ -93,9 +123,10 @@ enum BotCatalog {
         let path = configURL ?? configPath(env: env)
         guard let data = try? Data(contentsOf: path),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let bot = (object["targetBot"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !bot.isEmpty
+              let rawBot = object["targetBot"] as? String
         else { return nil }
+        let bot = trimBotName(rawBot)
+        guard !bot.isEmpty else { return nil }
         return bot
     }
 
@@ -109,9 +140,8 @@ enum BotCatalog {
     /// 4) 列表为空 → 返回空字符串，绝不凭空发明「主」。
     static func resolveDefaultBot(bots: [BotInfo], configured: String? = nil) -> String {
         let names = bots.map(\.name)
-        if let trimmed = configured?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !trimmed.isEmpty,
-           names.contains(trimmed) {
+        let trimmed = trimBotName(configured)
+        if !trimmed.isEmpty, names.contains(trimmed) {
             return trimmed
         }
         if names.contains(legacyMainBotName) {
@@ -189,7 +219,7 @@ enum BotCatalog {
         configURL: URL? = nil,
         env: [String: String] = environment()
     ) throws {
-        let trimmed = bot.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = trimBotName(bot)
         guard !trimmed.isEmpty else {
             throw NSError(
                 domain: "com.onorca.entry.config",

@@ -704,3 +704,92 @@ test('Bot 枚举：统一跳过 paused/meta.paused/group-bot/无名/同名，按
   assert.deepEqual(snap.bots, ['助理', '翻译'])
   assert.equal(snap.targetBot, '助理')
 })
+
+
+test('Bot 枚举：paused-only 目录返回空列表且不复活缓存/主 Bot', async () => {
+  const svc = createA2OrcaService({
+    homeDir: '/Users/tester',
+    isExecutable: async () => false,
+    readDir: async () => ['bot-000', 'group-bot-001', 'bot-03'],
+    readTextFile: async (p) => {
+      if (p.endsWith('/bot-000/bot.json')) return JSON.stringify({ name: '主', paused: true })
+      if (p.endsWith('/group-bot-001/bot.json')) return JSON.stringify({ name: '群聊' })
+      if (p.endsWith('/bot-03/bot.json')) return JSON.stringify({ name: '  ' })
+      throw new Error('ENOENT')
+    },
+    execFile: async () => ({ code: 0, stdout: '', stderr: '', timedOut: false })
+  })
+  const snap = await svc.getSnapshot()
+  assert.deepEqual(snap.bots, [])
+  assert.equal(snap.targetBot, null)
+})
+
+test('Bot 枚举 trim：保留 U+200B/U+0085，按 ECMAScript trim 裁普通空白', async () => {
+  const metas: Record<string, unknown> = {
+    'bot-01': { name: '\u200B助理' },
+    'bot-02': { name: ' \t翻译\n' },
+    'bot-03': { name: '\u0085助手' }
+  }
+  const svc = createA2OrcaService({
+    homeDir: '/Users/tester',
+    isExecutable: async () => false,
+    readDir: async () => ['bot-03', 'bot-01', 'bot-02'],
+    readTextFile: async (p) => {
+      const match = /\/([^/]+)\/bot\.json$/.exec(p)
+      if (match && Object.prototype.hasOwnProperty.call(metas, match[1])) {
+        return JSON.stringify(metas[match[1]])
+      }
+      throw new Error('ENOENT')
+    },
+    execFile: async () => ({ code: 0, stdout: '', stderr: '', timedOut: false })
+  })
+  const snap = await svc.getSnapshot()
+  assert.deepEqual(snap.bots, ['\u0085助手', '\u200B助理', '翻译'])
+})
+
+test('Bot 枚举同名：Unicode 规范等价但标量不同的名字均保留，不按 JS 等价或归一化合并', async () => {
+  const metas: Record<string, unknown> = {
+    'bot-a': { name: 'cafe\u0301' },
+    'bot-b': { name: 'caf\u00E9' }
+  }
+  const svc = createA2OrcaService({
+    homeDir: '/Users/tester',
+    isExecutable: async () => false,
+    readDir: async () => ['bot-b', 'bot-a'],
+    readTextFile: async (p) => {
+      const match = /\/([^/]+)\/bot\.json$/.exec(p)
+      if (match && Object.prototype.hasOwnProperty.call(metas, match[1])) {
+        return JSON.stringify(metas[match[1]])
+      }
+      throw new Error('ENOENT')
+    },
+    execFile: async () => ({ code: 0, stdout: '', stderr: '', timedOut: false })
+  })
+  const snap = await svc.getSnapshot()
+  assert.deepEqual(snap.bots, ['cafe\u0301', 'caf\u00e9'])
+})
+
+test('Bot 枚举隐藏目录：只跳过点前缀，chflags hidden 的普通目录仍收录', async () => {
+  const metas: Record<string, unknown> = {
+    'normal-bot': { name: '正常' },
+    'hidden-flag-bot': { name: '隐藏标记' },
+    '.git': { name: '点Git' },
+    '.hidden-dot': { name: '点隐藏' },
+    'group-bot-001': { name: '群聊' }
+  }
+  const svc = createA2OrcaService({
+    homeDir: '/Users/tester',
+    isExecutable: async () => false,
+    readDir: async () => ['hidden-flag-bot', '.git', 'normal-bot', 'group-bot-001', '.hidden-dot'],
+    readTextFile: async (p) => {
+      const match = /\/([^/]+)\/bot\.json$/.exec(p)
+      if (match && Object.prototype.hasOwnProperty.call(metas, match[1])) {
+        return JSON.stringify(metas[match[1]])
+      }
+      throw new Error('ENOENT')
+    },
+    execFile: async () => ({ code: 0, stdout: '', stderr: '', timedOut: false })
+  })
+  const snap = await svc.getSnapshot()
+  assert.deepEqual(snap.bots, ['正常', '隐藏标记'])
+})
