@@ -696,6 +696,8 @@ if [ -f "$OFFSCREEN_HARNESS_SRC" ]; then
     "$ROOT/app/Sources/LaunchAgentManager.swift" \
     "$ROOT/app/Sources/DashboardWindowController.swift" \
     "$ROOT/app/Sources/HelperCLI.swift" \
+    "$ROOT/app/Sources/StatusIcon.swift" \
+    "$ROOT/app/Sources/AppDelegate.swift" \
     "$OFFSCREEN_HARNESS_SRC" -o "$OFFSCREEN_HARNESS" </dev/null >"$TMP/offscreen-build.log" 2>&1
   OFFSCREEN_BUILD_STATUS=$?
   if [ "$OFFSCREEN_BUILD_STATUS" -ne 0 ] || [ ! -x "$OFFSCREEN_HARNESS" ]; then

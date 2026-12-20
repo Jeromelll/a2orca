@@ -56,6 +56,16 @@ func check(_ name: String, _ condition: @autoclosure () -> Bool, _ detail: Strin
     print("  \(ok ? "✓" : "✗") \(name)\(suffix)")
 }
 
+/// 离屏异步回调等待：轮询条件直到成立或超时，避免固定 sleep 在慢机器上竞态失败。
+@discardableResult
+func waitUntil(timeout: TimeInterval = 2.0, _ condition: () -> Bool) -> Bool {
+    let deadline = Date().addingTimeInterval(timeout)
+    while !condition() && Date() < deadline {
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+    }
+    return condition()
+}
+
 private final class OffscreenAXBackend: AXWindowBackend {
     var isLive: Bool { false }
     var trusted: Bool = true
@@ -2917,7 +2927,11 @@ do {
         completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
     }
     visionPanel.prepareOffscreenForTesting()
-    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.15))
+    waitUntil {
+        visionPanel.testWindowTextPreviewText.contains("视觉模型新增行")
+            && visionPanel.testWindowTextCaptionText.contains("AX + 视觉模型")
+            && visionPanel.testScreenshotBadgeText.contains("含窗口文字（AX + 视觉模型）")
+    }
     check(
         "可选视觉模型后台补充：预览与来源更新为 AX + 视觉模型，新增行合并去重",
         visionPanel.testWindowTextPreviewText.contains("视觉模型新增行")
@@ -5459,6 +5473,215 @@ do {
                 && abs(leftZoom.maxX - (-12)) < 0.01
                 && abs(leftZoom.maxY - 1068) < 0.01,
               "leftZoom=\(leftZoom)")
+    }
+
+    // 10.6 窗口按钮 hover / pressed 状态与视觉反馈（红黄绿本体 + 深浅色可读）
+    do {
+        let (controller, _) = makeWindowTestController()
+        let closeButton = controller.testCloseWindowButton as! WindowControlButton
+        let zoomButton = controller.testZoomWindowButton as! WindowControlButton
+        let baseCloseFill = closeButton.testFillColor
+        let baseCloseBorder = closeButton.testBorderColor
+        let baseZoomFill = zoomButton.testFillColor
+        check("3.5.1 窗口按钮初始未悬停未按下，红黄绿配色各自区分",
+              !closeButton.isHovered && !closeButton.isPressed && !zoomButton.isHovered
+                && !baseCloseFill.isEqual(baseZoomFill),
+              "close=\(baseCloseFill) zoom=\(baseZoomFill)")
+        closeButton.updateHoverState(true)
+        let hoverFill = closeButton.testFillColor
+        let hoverBorder = closeButton.testBorderColor
+        check("3.5.1 悬停状态生效：填充变亮、边框加强且与基础态不同",
+              closeButton.isHovered && !closeButton.isPressed
+                && !hoverFill.isEqual(baseCloseFill)
+                && !hoverBorder.isEqual(baseCloseBorder),
+              "hover=\(hoverFill) base=\(baseCloseFill)")
+        closeButton.updatePressedState(true)
+        let pressedFill = closeButton.testFillColor
+        check("3.5.1 按下状态生效：填充变暗且区别于悬停/基础态",
+              closeButton.isPressed && closeButton.isHovered
+                && !pressedFill.isEqual(hoverFill)
+                && !pressedFill.isEqual(baseCloseFill)
+                && !closeButton.testGlyphColor.isEqual(NSColor(calibratedWhite: 0.08, alpha: 0.78)),
+              "pressed=\(pressedFill) hover=\(hoverFill)")
+        closeButton.highlight(true)
+        let highlighted = closeButton.isPressed
+        closeButton.highlight(false)
+        check("3.5.1 NSButton highlight(true/false) 同步按下态并复位",
+              highlighted && !closeButton.isPressed)
+        closeButton.updateHoverState(false)
+        closeButton.updatePressedState(false)
+        check("3.5.1 离开/松开后回到基础配色",
+              !closeButton.isHovered && !closeButton.isPressed
+                && closeButton.testFillColor.isEqual(baseCloseFill))
+        closeButton.isEnabled = false
+        closeButton.updateHoverState(true)
+        closeButton.updatePressedState(true)
+        check("3.5.1 禁用态忽略悬停/按下反馈",
+              !closeButton.isHovered && !closeButton.isPressed)
+        closeButton.isEnabled = true
+        closeButton.appearance = NSAppearance(named: .darkAqua)
+        closeButton.updateHoverState(true)
+        closeButton.updatePressedState(true)
+        check("3.5.1 暗色外观下悬停/按下仍有可区分的视觉反馈",
+              closeButton.isHovered && closeButton.isPressed
+                && !closeButton.testFillColor.isEqual(baseCloseFill)
+                && !closeButton.testGlyphColor.isEqual(NSColor(calibratedWhite: 0.08, alpha: 0.78)))
+        closeButton.updateHoverState(false)
+        closeButton.updatePressedState(false)
+    }
+
+    // 10.7 最大化/还原拖动边界：最大化禁用拖动并夹回 zoomedFrame；普通态拖出屏也夹回 visibleFrame
+    do {
+        let (controller, _) = makeWindowTestController()
+        let panel = controller.testPanel
+        panel.setFrameOrigin(CGPoint(x: 300, y: 200))
+        check("3.5.1 普通态允许背景拖动与窗口移动",
+              panel.isMovableByWindowBackground && panel.isMovable)
+        panel.setFrameOrigin(CGPoint(x: visible.maxX + 400, y: visible.maxY + 400))
+        controller.windowDidMove(Notification(name: NSWindow.didMoveNotification, object: panel))
+        let clampedRight = panel.frame
+        check("3.5.1 普通态拖出右下屏外后夹回 visibleFrame（8pt 安全边距）",
+              clampedRight.maxX <= visible.maxX - 8 + 0.5
+                && clampedRight.maxY <= visible.maxY - 8 + 0.5
+                && clampedRight.minX >= visible.minX + 8 - 0.5
+                && clampedRight.minY >= visible.minY + 8 - 0.5,
+              "frame=\(clampedRight)")
+        panel.setFrameOrigin(CGPoint(x: visible.minX - 400, y: visible.minY - 400))
+        controller.windowDidMove(Notification(name: NSWindow.didMoveNotification, object: panel))
+        let clampedLeft = panel.frame
+        check("3.5.1 普通态拖出左上屏外后夹回 visibleFrame",
+              clampedLeft.minX >= visible.minX + 8 - 0.5
+                && clampedLeft.minY >= visible.minY + 8 - 0.5
+                && clampedLeft.maxX <= visible.maxX - 8 + 0.5
+                && clampedLeft.maxY <= visible.maxY - 8 + 0.5,
+              "frame=\(clampedLeft)")
+        controller.testZoomWindowButton.performClick(nil)
+        let expectedZoom = ComposePanelController.zoomedFrame(in: visible)
+        check("3.5.1 最大化态禁用背景拖动与窗口移动",
+              controller.testIsZoomed && !panel.isMovableByWindowBackground && !panel.isMovable,
+              "zoom=\(controller.testIsZoomed) bg=\(panel.isMovableByWindowBackground) movable=\(panel.isMovable)")
+        panel.setFrameOrigin(CGPoint(x: visible.minX + 80, y: visible.minY + 60))
+        controller.windowDidMove(Notification(name: NSWindow.didMoveNotification, object: panel))
+        let clampedZoom = panel.frame
+        check("3.5.1 最大化态即使被移动也夹回当前屏 zoomedFrame 内",
+              abs(clampedZoom.minX - expectedZoom.minX) < 0.5
+                && abs(clampedZoom.minY - expectedZoom.minY) < 0.5
+                && abs(clampedZoom.width - expectedZoom.width) < 0.5
+                && abs(clampedZoom.height - expectedZoom.height) < 0.5,
+              "frame=\(clampedZoom) expected=\(expectedZoom)")
+        controller.toggleZoom()
+        check("3.5.1 还原后恢复可拖动并留在当前屏内",
+              !controller.testIsZoomed && panel.isMovableByWindowBackground && panel.isMovable
+                && panel.frame.minX >= visible.minX + 8 - 0.5 && panel.frame.maxX <= visible.maxX - 8 + 0.5,
+              "frame=\(panel.frame)")
+        let leftVisible = CGRect(x: -1920, y: 0, width: 1920, height: 1080)
+        controller.testVisibleFrameOverride = leftVisible
+        panel.setFrameOrigin(CGPoint(x: 500, y: 500))
+        controller.windowDidMove(Notification(name: NSWindow.didMoveNotification, object: panel))
+        let crossClamped = panel.frame
+        check("3.5.1 副屏场景：拖到当前屏 visibleFrame 外也夹回当前屏",
+              crossClamped.minX >= leftVisible.minX + 8 - 0.5
+                && crossClamped.maxX <= leftVisible.maxX - 8 + 0.5
+                && crossClamped.minY >= leftVisible.minY + 8 - 0.5
+                && crossClamped.maxY <= leftVisible.maxY - 8 + 0.5,
+              "frame=\(crossClamped) visible=\(leftVisible)")
+        controller.testVisibleFrameOverride = visible
+    }
+
+    // 10.8 发送中最大化态 tooltip 明确写「还原窗口（发送中暂不可用）」
+    do {
+        var pending: ((SendOutcome) -> Void)?
+        let (controller, _) = makeWindowTestController { _, completion in pending = completion }
+        controller.testInstructionTextView.string = "最大化发送中 tooltip"
+        controller.toggleZoom()
+        check("3.5.1 最大化态 tooltip 为还原窗口", controller.testZoomWindowButton.toolTip == "还原窗口")
+        controller.testSendButton.performClick(nil)
+        check("3.5.1 发送中最大化态 tooltip 写还原窗口（发送中暂不可用），不再误写最大化",
+              controller.isSending
+                && controller.testZoomWindowButton.toolTip == "还原窗口（发送中暂不可用）"
+                && controller.testCloseWindowButton.toolTip == "关闭（发送中暂不可用）"
+                && controller.testMinimizeWindowButton.toolTip == "最小化（发送中暂不可用）",
+              "tips=\(controller.testWindowControlButtons.map { $0.toolTip ?? "nil" })")
+        pending?(SendOutcome(code: 1, stderr: "模拟失败", stdout: "", timedOut: false))
+        let deadline = Date().addingTimeInterval(2.0)
+        while controller.isSending && Date() < deadline {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+        }
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        check("3.5.1 发送结束后最大化态 tooltip 恢复为还原窗口",
+              !controller.isSending && controller.testZoomWindowButton.toolTip == "还原窗口",
+              "tip=\(controller.testZoomWindowButton.toolTip ?? "nil")")
+    }
+
+    // 10.9 AppDelegate 最小化恢复路径（含 triggerManualShot 与 restore 失败分支）
+    do {
+        let delegate = AppDelegate(launchShowsDashboard: false, launchInBackground: true)
+        check("3.5.1 AppDelegate 无面板/未最小化时 restore 返回 false",
+              !delegate.testRestoreMinimizedComposePanelIfNeeded())
+
+        let (controller, spy) = makeWindowTestController()
+        controller.testInstructionTextView.string = "最小化保留的 AppDelegate 草稿"
+        _ = controller.minimize(activate: false)
+        delegate.testComposePanel = controller
+        check("3.5.1 AppDelegate 最小化面板：restore 返回 true 并恢复同一面板与草稿",
+              controller.testIsMinimized
+                && delegate.testRestoreMinimizedComposePanelIfNeeded()
+                && !controller.testIsMinimized
+                && delegate.testComposePanel === controller
+                && controller.testInstructionTextView.string == "最小化保留的 AppDelegate 草稿",
+              "minimized=\(controller.testIsMinimized)")
+
+        _ = controller.minimize(activate: false)
+        delegate.testTriggerUnifiedForRestore()
+        check("3.5.1 AppDelegate triggerUnified：最小化态恢复同一面板并保留草稿，不另起触发",
+              !controller.testIsMinimized && delegate.testComposePanel === controller
+                && controller.testInstructionTextView.string == "最小化保留的 AppDelegate 草稿"
+                && spy.cancelCount == 0,
+              "minimized=\(controller.testIsMinimized) same=\(delegate.testComposePanel === controller)")
+
+        _ = controller.minimize(activate: false)
+        var captureCount = 0
+        var capturedSkip: Bool?
+        var capturedSource: NSRunningApplication?
+        var capturedRestore: NSRunningApplication?
+        delegate.testManualShotPermissionProvider = { true }
+        delegate.testManualShotCaptureHandler = { source, restore, skip in
+            captureCount += 1
+            capturedSource = source
+            capturedRestore = restore
+            capturedSkip = skip
+        }
+        delegate.testTriggerManualShot()
+        check("3.5.1 AppDelegate triggerManualShot：最小化态先恢复同一面板并继续进入框选截图，而非只恢复就结束",
+              !controller.testIsMinimized && delegate.testComposePanel === controller
+                && controller.testInstructionTextView.string == "最小化保留的 AppDelegate 草稿"
+                && captureCount == 1
+                && capturedSource?.processIdentifier == capturedRestore?.processIdentifier,
+              "minimized=\(controller.testIsMinimized) captures=\(captureCount) skip=\(String(describing: capturedSkip))")
+        controller.close()
+        delegate.testComposePanel = nil
+
+        let (cancelledController, _) = makeWindowTestController()
+        cancelledController.delegate = nil
+        _ = cancelledController.minimize(activate: false)
+        cancelledController.cancel()
+        let cancelledWasMinimized = cancelledController.isCancelled && cancelledController.testIsMinimized
+        delegate.testComposePanel = cancelledController
+        let restoredCancelled = delegate.testRestoreMinimizedComposePanelIfNeeded()
+        check("3.5.1 AppDelegate restoreFromMinimize 返回 false 时返回 false 并清理过期面板引用",
+              cancelledWasMinimized && !restoredCancelled && delegate.testComposePanel == nil,
+              "pre=\(cancelledWasMinimized) restored=\(restoredCancelled) nil=\(delegate.testComposePanel == nil)")
+
+        let (cancelledShotController, _) = makeWindowTestController()
+        cancelledShotController.delegate = nil
+        _ = cancelledShotController.minimize(activate: false)
+        cancelledShotController.cancel()
+        delegate.testComposePanel = cancelledShotController
+        captureCount = 0
+        delegate.testTriggerManualShot()
+        check("3.5.1 AppDelegate triggerManualShot：旧面板恢复失败返回 false 也不吞掉框选动作",
+              captureCount == 1 && delegate.testComposePanel == nil,
+              "captures=\(captureCount) nil=\(delegate.testComposePanel == nil)")
     }
 }
 

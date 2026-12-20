@@ -194,6 +194,9 @@ final class WindowControlButton: NSButton {
     var isZoomedState = false {
         didSet { needsDisplay = true }
     }
+    private(set) var isHovered = false
+    private(set) var isPressed = false
+    private var trackingArea: NSTrackingArea?
 
     init(kind: Kind) {
         self.kind = kind
@@ -225,12 +228,64 @@ final class WindowControlButton: NSButton {
         effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
     }
 
-    private var fillColor: NSColor {
-        guard isEnabled else {
-            return darkAppearance
-                ? NSColor(calibratedWhite: 0.42, alpha: 0.55)
-                : NSColor(calibratedWhite: 0.78, alpha: 0.72)
+    override var isEnabled: Bool {
+        didSet {
+            if !isEnabled {
+                updateHoverState(false)
+                updatePressedState(false)
+            }
+            needsDisplay = true
         }
+    }
+
+    /// 悬停/按下状态显式更新，便于鼠标事件与离屏测试共用。
+    func updateHoverState(_ hovering: Bool) {
+        let next = hovering && isEnabled
+        guard next != isHovered else { return }
+        isHovered = next
+        needsDisplay = true
+    }
+
+    func updatePressedState(_ pressed: Bool) {
+        let next = pressed && isEnabled
+        guard next != isPressed else { return }
+        isPressed = next
+        needsDisplay = true
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        updateHoverState(true)
+        super.mouseEntered(with: event)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        updateHoverState(false)
+        super.mouseExited(with: event)
+    }
+
+    override func highlight(_ flag: Bool) {
+        super.highlight(flag)
+        updatePressedState(flag)
+    }
+
+    private func blend(_ color: NSColor, with fraction: CGFloat, of other: NSColor) -> NSColor {
+        color.blended(withFraction: fraction, of: other) ?? color
+    }
+
+    private var baseFillColor: NSColor {
         switch kind {
         case .close:
             return NSColor(srgbRed: 1.0, green: 0.373, blue: 0.341, alpha: 1.0)
@@ -241,16 +296,45 @@ final class WindowControlButton: NSButton {
         }
     }
 
+    private var fillColor: NSColor {
+        guard isEnabled else {
+            return darkAppearance
+                ? NSColor(calibratedWhite: 0.42, alpha: 0.55)
+                : NSColor(calibratedWhite: 0.78, alpha: 0.72)
+        }
+        let base = baseFillColor
+        if isPressed {
+            return blend(base, with: darkAppearance ? 0.24 : 0.20, of: .black)
+        }
+        if isHovered {
+            return blend(base, with: darkAppearance ? 0.16 : 0.24, of: .white)
+        }
+        return base
+    }
+
     private var borderColor: NSColor {
         guard isEnabled else {
             return NSColor.labelColor.withAlphaComponent(darkAppearance ? 0.14 : 0.10)
         }
+        let base: NSColor
         switch kind {
-        case .close: return NSColor(srgbRed: 0.88, green: 0.27, blue: 0.24, alpha: 1.0)
-        case .minimize: return NSColor(srgbRed: 0.87, green: 0.62, blue: 0.14, alpha: 1.0)
-        case .zoom: return NSColor(srgbRed: 0.10, green: 0.68, blue: 0.18, alpha: 1.0)
+        case .close: base = NSColor(srgbRed: 0.88, green: 0.27, blue: 0.24, alpha: 1.0)
+        case .minimize: base = NSColor(srgbRed: 0.87, green: 0.62, blue: 0.14, alpha: 1.0)
+        case .zoom: base = NSColor(srgbRed: 0.10, green: 0.68, blue: 0.18, alpha: 1.0)
         }
+        if isPressed { return blend(base, with: 0.28, of: .black) }
+        if isHovered { return blend(base, with: 0.28, of: .white) }
+        return base
     }
+
+    private var glyphColor: NSColor {
+        guard isEnabled else { return NSColor.secondaryLabelColor.withAlphaComponent(0.55) }
+        return NSColor(calibratedWhite: 0.08, alpha: isPressed ? 0.92 : 0.78)
+    }
+
+    var testFillColor: NSColor { fillColor }
+    var testBorderColor: NSColor { borderColor }
+    var testGlyphColor: NSColor { glyphColor }
 
     override func draw(_ dirtyRect: NSRect) {
         let diameter: CGFloat = 13
@@ -260,19 +344,27 @@ final class WindowControlButton: NSButton {
             width: diameter,
             height: diameter
         )
+        // 悬停/按下时先画一圈对比色光晕，保持红黄绿本体配色不变，深浅色外观都可读。
+        if isEnabled && (isHovered || isPressed) {
+            let haloRect = circleRect.insetBy(dx: isPressed ? -3 : -2.5, dy: isPressed ? -3 : -2.5)
+            let halo = NSBezierPath(ovalIn: haloRect)
+            if isPressed {
+                NSColor.black.withAlphaComponent(darkAppearance ? 0.22 : 0.12).setFill()
+            } else {
+                NSColor.labelColor.withAlphaComponent(darkAppearance ? 0.28 : 0.18).setFill()
+            }
+            halo.fill()
+        }
         let circle = NSBezierPath(ovalIn: circleRect)
         fillColor.setFill()
         circle.fill()
         borderColor.setStroke()
-        circle.lineWidth = 0.75
+        circle.lineWidth = isPressed ? 1.2 : (isHovered ? 1.0 : 0.75)
         circle.stroke()
         drawGlyph(in: circleRect)
     }
 
     private func drawGlyph(in circleRect: NSRect) {
-        let glyphColor = isEnabled
-            ? NSColor(calibratedWhite: 0.08, alpha: 0.78)
-            : NSColor.secondaryLabelColor.withAlphaComponent(0.55)
         glyphColor.setStroke()
         let path = NSBezierPath()
         path.lineWidth = 1.25
@@ -386,6 +478,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
     private var isZoomed = false
     private(set) var isMinimized = false
     private var normalFrameBeforeZoom: CGRect?
+    private var isClampingWindowFrame = false
     private var stackView: NSStackView?
     private var headerWidthConstraint: NSLayoutConstraint?
     private var footerInfoWidthConstraint: NSLayoutConstraint?
@@ -420,7 +513,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
             switch kind {
             case .close: return "关闭（发送中暂不可用）"
             case .minimize: return "最小化（发送中暂不可用）"
-            case .zoom: return "最大化（发送中暂不可用）"
+            case .zoom: return isZoomed ? "还原窗口（发送中暂不可用）" : "最大化（发送中暂不可用）"
             }
         }
         switch kind {
@@ -1302,6 +1395,8 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         guard isMinimized, !cancelled else { return false }
         isMinimized = false
         if panel.isMiniaturized { panel.deminiaturize(nil) }
+        panel.isMovableByWindowBackground = !isZoomed
+        panel.isMovable = !isZoomed
         let visible = zoomVisibleFrame()
         if isZoomed {
             let target = ComposePanelController.zoomedFrame(in: visible)
@@ -1474,6 +1569,9 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         let target = ComposePanelController.zoomedFrame(in: zoomVisibleFrame())
         normalFrameBeforeZoom = panel.frame
         isZoomed = true
+        // 最大化后禁用用户拖动（含背景拖动），窗口几何只由当前屏 visibleFrame 决定。
+        panel.isMovableByWindowBackground = false
+        panel.isMovable = false
         layoutForZoomedFrame(target.size)
         panel.setFrame(target, display: true)
         panel.layoutIfNeeded()
@@ -1483,6 +1581,8 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
     private func exitZoomedMode() {
         let referenceFrame = normalFrameBeforeZoom ?? panel.frame
         isZoomed = false
+        panel.isMovableByWindowBackground = true
+        panel.isMovable = true
         let defaultInner = ComposePanelController.width - ComposePanelController.horizontalPadding * 2
         applyWidthConstraints(forPanelWidth: ComposePanelController.width)
         resetBaseScrollHeights(zoomed: false, innerWidth: defaultInner)
@@ -1505,6 +1605,36 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
 
     func windowDidBecomeKey(_ notification: Notification) {
         focusInstructionInputIfNeeded()
+    }
+
+    /// 拖动/移动结束后兜底夹回当前屏：最大化态保持 zoomedFrame，普通态完整落在 visibleFrame 安全区内。
+    /// 窗口始终不能出屏，即使 AppKit 的背景拖动绕过了 isMovable 限制。
+    func windowDidMove(_ notification: Notification) {
+        guard !isMinimized, !isClampingWindowFrame else { return }
+        guard let visible = visibleFrameContainingPanel(panel.frame) else { return }
+        let current = panel.frame
+        if isZoomed {
+            let target = ComposePanelController.zoomedFrame(in: visible)
+            let moved = abs(current.minX - target.minX) > 0.5
+                || abs(current.minY - target.minY) > 0.5
+                || abs(current.width - target.width) > 0.5
+                || abs(current.height - target.height) > 0.5
+            guard moved else { return }
+            isClampingWindowFrame = true
+            panel.setFrame(target, display: true)
+            isClampingWindowFrame = false
+            return
+        }
+        let origin = ScreenGeometry.panelRefitOrigin(
+            currentFrame: current,
+            newSize: current.size,
+            visibleFrame: visible,
+            margin: 8
+        )
+        guard abs(origin.x - current.minX) > 0.5 || abs(origin.y - current.minY) > 0.5 else { return }
+        isClampingWindowFrame = true
+        panel.setFrameOrigin(origin)
+        isClampingWindowFrame = false
     }
 
     func windowWillClose(_ notification: Notification) {

@@ -585,6 +585,8 @@ enum SelfCheck {
                     let tip = ComposePanelController.windowControlToolTip(kind: $0, isZoomed: false, isSending: true)
                     return tip.contains("发送中")
                 }
+                && ComposePanelController.windowControlToolTip(kind: .zoom, isZoomed: true, isSending: true) == "还原窗口（发送中暂不可用）"
+                && ComposePanelController.windowControlToolTip(kind: .zoom, isZoomed: false, isSending: true) == "最大化（发送中暂不可用）"
         )
         let zoomVisible = CGRect(x: 0, y: 0, width: 1440, height: 900)
         let zoomFrame = ComposePanelController.zoomedFrame(in: zoomVisible)
