@@ -31,7 +31,7 @@ if ! command -v swiftc >/dev/null 2>&1; then
 fi
 for tool in sips iconutil; do
   if ! command -v "$tool" >/dev/null 2>&1; then
-    echo "缺 $tool（macOS 自带，找不到就算了？）" >&2
+    echo "缺 ${tool}（macOS 自带，找不到就算了？）" >&2
     exit 1
   fi
 done

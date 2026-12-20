@@ -6,6 +6,25 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# 按 triggerShortcut 原始值给出提示文案。bash 3.2 会把紧贴变量名的非 ASCII 字节并入变量名，
+# 在 set -u 下报 unbound variable，所以变量一律写 ${raw} 形式。
+trigger_shortcut_display() {
+  local raw="${1:-}"
+  case "$raw" in
+    ""|double-option) printf '%s\n' "双击 ⌥（连按两下 Option）" ;;
+    double-command) printf '%s\n' "双击 ⌘（连按两下 Command）" ;;
+    double-control) printf '%s\n' "双击 ⌃（连按两下 Control）" ;;
+    double-shift) printf '%s\n' "双击 ⇧（连按两下 Shift）" ;;
+    *) printf '%s\n' "${raw}（可在 Orca 面板或控制台修改）" ;;
+  esac
+}
+
+# 自测入口：只输出唤起快捷键文案，不编译、不安装（供 verify.sh 回归）。
+if [ "${1:-}" = "--print-trigger-display" ]; then
+  trigger_shortcut_display "${2:-}"
+  exit 0
+fi
 NAME="A2Orca"
 SOURCE="$ROOT/app/.build/$NAME.app"
 TARGET="/Applications/$NAME.app"
@@ -134,13 +153,7 @@ echo "4/4 启动"
 
 # 文案按当前配置的唤起快捷键生成（不写死双击 ⌥）：读取 com.onorca.entry 的 triggerShortcut 偏好，缺省回退默认双击 ⌥。
 TRIGGER_SHORTCUT_RAW="$(defaults read com.onorca.entry triggerShortcut 2>/dev/null || true)"
-case "$TRIGGER_SHORTCUT_RAW" in
-  ""|double-option) TRIGGER_SHORTCUT_DISPLAY="双击 ⌥（连按两下 Option）" ;;
-  double-command) TRIGGER_SHORTCUT_DISPLAY="双击 ⌘（连按两下 Command）" ;;
-  double-control) TRIGGER_SHORTCUT_DISPLAY="双击 ⌃（连按两下 Control）" ;;
-  double-shift) TRIGGER_SHORTCUT_DISPLAY="双击 ⇧（连按两下 Shift）" ;;
-  *) TRIGGER_SHORTCUT_DISPLAY="$TRIGGER_SHORTCUT_RAW（可在 Orca 面板或控制台修改）" ;;
-esac
+TRIGGER_SHORTCUT_DISPLAY="$(trigger_shortcut_display "$TRIGGER_SHORTCUT_RAW")"
 
 cat <<TXT
 

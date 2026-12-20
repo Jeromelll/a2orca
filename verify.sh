@@ -506,7 +506,7 @@ if [ -x "$APP_BUILD" ]; then
   if [ "$BUILD_STATUS" -eq 124 ]; then
     bad "app/build.sh 300 秒没有结束"
   elif [ "$BUILD_STATUS" -ne 0 ]; then
-    bad "app/build.sh 失败（exit $BUILD_STATUS）"
+    bad "app/build.sh 失败（exit ${BUILD_STATUS}）"
     tail -30 "$TMP/app-build.log"
   else
     ok "app/build.sh 编译并签名成功"
@@ -521,7 +521,7 @@ if [ -x "$APP_BIN" ]; then
   if [ "$SC_STATUS" -eq 124 ]; then
     bad "--self-check 90 秒没有退出"
   elif [ "$SC_STATUS" -ne 0 ]; then
-    bad "--self-check 退出码 $SC_STATUS（应为 0）"
+    bad "--self-check 退出码 ${SC_STATUS}（应为 0）"
     tail -30 "$TMP/self-check.log"
   else
     ok "--self-check 退出 0（$(grep -c '✓' "$TMP/self-check.log") 项通过）"
@@ -559,7 +559,7 @@ if [ -x "$APP_BIN" ]; then
   ' "$CLI_STATUS_OUT" "$APP_EXPECTED_VERSION"; then
     ok "A2Orca --status-json 输出单行合法 JSON（version=${APP_EXPECTED_VERSION}，未运行权限为 null，showInDock 默认 false）"
   else
-    bad "A2Orca --status-json 校验失败（exit $CLI_STATUS_RC）：$CLI_STATUS_OUT $(cat "$TMP/cli-status.err")"
+    bad "A2Orca --status-json 校验失败（exit ${CLI_STATUS_RC}）：${CLI_STATUS_OUT} $(cat "$TMP/cli-status.err")"
   fi
 
   if run_guarded 30 "$APP_BIN" --set-pref showInDock true --defaults-suite "$CLI_SUITE" --launch-agent-dir "$CLI_DIR/LaunchAgents" </dev/null >/dev/null 2>&1 \
@@ -609,7 +609,7 @@ STUB
     "$GUI_HARNESS_SRC" -o "$GUI_HARNESS" </dev/null >"$TMP/gui-harness-build.log" 2>&1
   HARNESS_STATUS=$?
   if [ "$HARNESS_STATUS" -ne 0 ] || [ ! -x "$GUI_HARNESS" ]; then
-    bad "A1 回归 harness 编译失败（exit $HARNESS_STATUS）"
+    bad "A1 回归 harness 编译失败（exit ${HARNESS_STATUS}）"
     tail -20 "$TMP/gui-harness-build.log"
   else
     GUI_INSTRUCTION=$'--总结\n带 "引号" 的指令\n   缩进行'
@@ -645,7 +645,7 @@ STUB
       expect_contains "发件人隔离回归：全部非白名单 ORCA_*（含 16 已知键与未知键）已清理且 --from app:a2orca / --new-chat 正确" \
         "$(cat "$TMP/gui-env-send.log")" "ORCA_* 身份变量已清理且 --from app:a2orca / --new-chat 均通过"
     else
-      bad "A1 / 发件人隔离回归失败（exit $GUI_STATUS）"
+      bad "A1 / 发件人隔离回归失败（exit ${GUI_STATUS}）"
       tail -20 "$TMP/gui-env-send.log"
     fi
   fi
@@ -666,6 +666,20 @@ if [ -x "$ROOT/app/install.sh" ] && bash -n "$ROOT/app/install.sh" 2>/dev/null; 
     "$INSTALL_SRC" "defaults read com.onorca.entry triggerShortcut"
   expect_contains "app/install.sh 主操作文案使用配置变量而非写死双击 ⌥" \
     "$INSTALL_SRC" '${TRIGGER_SHORTCUT_DISPLAY}'
+  # 组合键分支回归：bash 3.2 会把紧贴 $VAR 的非 ASCII 字节并入变量名，set -u 下报 unbound variable。
+  # 自测入口只输出文案，不编译、不安装。
+  expect_eq "install.sh 空配置回退双击 ⌥" \
+    "$(bash "$ROOT/app/install.sh" --print-trigger-display "" 2>&1)" "双击 ⌥（连按两下 Option）"
+  expect_eq "install.sh double-option 文案" \
+    "$(bash "$ROOT/app/install.sh" --print-trigger-display double-option 2>&1)" "双击 ⌥（连按两下 Option）"
+  expect_eq "install.sh double-command 文案" \
+    "$(bash "$ROOT/app/install.sh" --print-trigger-display double-command 2>&1)" "双击 ⌘（连按两下 Command）"
+  expect_eq "install.sh double-control 文案" \
+    "$(bash "$ROOT/app/install.sh" --print-trigger-display double-control 2>&1)" "双击 ⌃（连按两下 Control）"
+  expect_eq "install.sh double-shift 文案" \
+    "$(bash "$ROOT/app/install.sh" --print-trigger-display double-shift 2>&1)" "双击 ⇧（连按两下 Shift）"
+  expect_eq "install.sh 组合键分支在 set -u 下不报 unbound variable" \
+    "$(bash "$ROOT/app/install.sh" --print-trigger-display "option-p" 2>&1)" "option-p（可在 Orca 面板或控制台修改）"
 else
   bad "app/install.sh 缺失或语法错误"
 fi
@@ -701,7 +715,7 @@ if [ -f "$OFFSCREEN_HARNESS_SRC" ]; then
     "$OFFSCREEN_HARNESS_SRC" -o "$OFFSCREEN_HARNESS" </dev/null >"$TMP/offscreen-build.log" 2>&1
   OFFSCREEN_BUILD_STATUS=$?
   if [ "$OFFSCREEN_BUILD_STATUS" -ne 0 ] || [ ! -x "$OFFSCREEN_HARNESS" ]; then
-    bad "离屏 UI 回归 harness 编译失败（exit $OFFSCREEN_BUILD_STATUS）"
+    bad "离屏 UI 回归 harness 编译失败（exit ${OFFSCREEN_BUILD_STATUS}）"
     tail -20 "$TMP/offscreen-build.log"
   else
     run_guarded 90 "$OFFSCREEN_HARNESS" </dev/null >"$TMP/offscreen-ui.log" 2>&1
