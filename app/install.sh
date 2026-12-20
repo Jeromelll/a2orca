@@ -20,9 +20,21 @@ trigger_shortcut_display() {
   esac
 }
 
+# 读取 triggerShortcut 原始字符串。defaults read 会把非 ASCII 转义成 \uXXXX（如 \u2325P），
+# 所以把偏好域导出成 XML plist 再用 plutil 取原生字符串；缺失或读不到就返回空，由调用方回退默认。
+trigger_shortcut_raw() {
+  local source="${1:-com.onorca.entry}"
+  defaults export "$source" - 2>/dev/null | plutil -extract triggerShortcut raw -o - - 2>/dev/null || true
+}
+
 # 自测入口：只输出唤起快捷键文案，不编译、不安装（供 verify.sh 回归）。
+# --print-trigger-display <raw> 直接给值；--print-trigger-from-pref <plist路径或偏好域> 走真实 plist 读取。
 if [ "${1:-}" = "--print-trigger-display" ]; then
   trigger_shortcut_display "${2:-}"
+  exit 0
+fi
+if [ "${1:-}" = "--print-trigger-from-pref" ]; then
+  trigger_shortcut_display "$(trigger_shortcut_raw "${2:-}")"
   exit 0
 fi
 NAME="A2Orca"
@@ -152,7 +164,7 @@ echo "4/4 启动"
 )
 
 # 文案按当前配置的唤起快捷键生成（不写死双击 ⌥）：读取 com.onorca.entry 的 triggerShortcut 偏好，缺省回退默认双击 ⌥。
-TRIGGER_SHORTCUT_RAW="$(defaults read com.onorca.entry triggerShortcut 2>/dev/null || true)"
+TRIGGER_SHORTCUT_RAW="$(trigger_shortcut_raw)"
 TRIGGER_SHORTCUT_DISPLAY="$(trigger_shortcut_display "$TRIGGER_SHORTCUT_RAW")"
 
 cat <<TXT

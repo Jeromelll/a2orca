@@ -663,9 +663,28 @@ if [ -x "$ROOT/app/install.sh" ] && bash -n "$ROOT/app/install.sh" 2>/dev/null; 
   expect_contains "app/install.sh 使用 -g 与 --background 静默拉起（不弹主窗不抢焦点）" \
     "$INSTALL_SRC" "--args --background"
   expect_contains "app/install.sh 安装后文案按配置读取当前唤起快捷键" \
-    "$INSTALL_SRC" "defaults read com.onorca.entry triggerShortcut"
+    "$INSTALL_SRC" "trigger_shortcut_raw"
+  expect_contains "app/install.sh 用 defaults export + plutil 取原生字符串（避开 defaults read 的 \\uXXXX 转义）" \
+    "$INSTALL_SRC" "plutil -extract triggerShortcut raw"
   expect_contains "app/install.sh 主操作文案使用配置变量而非写死双击 ⌥" \
     "$INSTALL_SRC" '${TRIGGER_SHORTCUT_DISPLAY}'
+  # 真实 plist 回归：macOS 的 defaults read 会把 ⌥P 输出成 \u2325P，必须走 plist 读取得到原字符。
+  REAL_PREF_PLIST="$TMP/trigger-pref-option-p.plist"
+  plutil -create xml1 "$REAL_PREF_PLIST"
+  plutil -insert triggerShortcut -string '⌥P' "$REAL_PREF_PLIST"
+  expect_eq "install.sh 从真实 plist 读到 ⌥P（不是 \\u2325P）" \
+    "$(bash "$ROOT/app/install.sh" --print-trigger-from-pref "$REAL_PREF_PLIST" 2>&1)" "⌥P（可在 Orca 面板或控制台修改）"
+  REAL_DOUBLE_PLIST="$TMP/trigger-pref-double-command.plist"
+  plutil -create xml1 "$REAL_DOUBLE_PLIST"
+  plutil -insert triggerShortcut -string 'double-command' "$REAL_DOUBLE_PLIST"
+  expect_eq "install.sh 从真实 plist 读到 double-command" \
+    "$(bash "$ROOT/app/install.sh" --print-trigger-from-pref "$REAL_DOUBLE_PLIST" 2>&1)" "双击 ⌘（连按两下 Command）"
+  REAL_EMPTY_PLIST="$TMP/trigger-pref-empty.plist"
+  plutil -create xml1 "$REAL_EMPTY_PLIST"
+  expect_eq "install.sh 真实 plist 缺键回退双击 ⌥" \
+    "$(bash "$ROOT/app/install.sh" --print-trigger-from-pref "$REAL_EMPTY_PLIST" 2>&1)" "双击 ⌥（连按两下 Option）"
+  expect_eq "install.sh 偏好文件缺失回退双击 ⌥" \
+    "$(bash "$ROOT/app/install.sh" --print-trigger-from-pref "$TMP/no-such-pref.plist" 2>&1)" "双击 ⌥（连按两下 Option）"
   # 组合键分支回归：bash 3.2 会把紧贴 $VAR 的非 ASCII 字节并入变量名，set -u 下报 unbound variable。
   # 自测入口只输出文案，不编译、不安装。
   expect_eq "install.sh 空配置回退双击 ⌥" \
