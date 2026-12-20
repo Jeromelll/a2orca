@@ -507,8 +507,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
     }
 
     private func triggerUnified(source: TextTriggerSource) {
-        if restoreMinimizedComposePanelIfNeeded() { return }
+        // 阻塞检查必须先于恢复最小化面板：框选遮罩期间恢复上屏会把面板截进选区，
+        // 且本次唤起应被吞掉而不是打断正在进行的框选。
         guard !isBlocked(), !triggerCoordinator.isReading else { return }
+        if restoreMinimizedComposePanelIfNeeded() { return }
         let frontmost = NSWorkspace.shared.frontmostApplication
         let resolvedExternal = externalAppTracker.resolveTargetApp(frontmost: frontmost)
         pendingSourceApp = isSelfApplication(frontmost) ? nil : frontmost

@@ -5958,6 +5958,122 @@ do {
             delegate.testScreenshotCaptureProvider = nil
             delegate.testScreenCapturePermissionProvider = nil
         }
+
+        // 10.10 可重入竞态：最小化面板进入 pending overlay / 截图期间再触发统一唤起，
+        // 不得先把面板恢复上屏（会被 screencapture 截入）或吞掉正在进行框选。
+        do {
+            let oldShot = v22TmpDir.appendingPathComponent("reentry-region-old.png")
+            let newShot = v22TmpDir.appendingPathComponent("reentry-region-new.png")
+            try? FileManager.default.removeItem(at: oldShot)
+            try? FileManager.default.removeItem(at: newShot)
+            try? FileManager.default.copyItem(at: windowPng, to: oldShot)
+            let appshot = AppShotContext(appName: "Safari", bundleId: "com.apple.Safari", windowTitle: "Long Window", axStatus: .ok, axText: windowText)
+            let (controller, spy) = makeWindowTestController(screenshot: oldShot, appshot: appshot)
+            controller.testInstructionTextView.string = "可重入竞态保留草稿"
+            controller.toggleZoom()
+            _ = controller.minimize(activate: false)
+            let reentryVisible = CGRect(x: 0, y: 0, width: 1100, height: 720)
+            controller.testVisibleFrameOverride = reentryVisible
+            let delegate = AppDelegate(launchShowsDashboard: false, launchInBackground: true)
+            delegate.testComposePanel = controller
+            delegate.testManualShotPermissionProvider = { true }
+            delegate.testScreenCapturePermissionProvider = { true }
+            delegate.testManualShotCaptureHandler = nil
+            var pendingCompletion: ((CGRect?) -> Void)?
+            var overlayMinimized = false
+            var overlayVisible = true
+            var overlayActive = false
+            delegate.testOverlayBeginHandler = { _, completion in
+                pendingCompletion = completion
+                overlayMinimized = controller.testIsMinimized
+                overlayVisible = controller.testPanel.isVisible
+                overlayActive = delegate.testHasActiveOverlay
+            }
+            let captureStarted = DispatchSemaphore(value: 0)
+            let allowCapture = DispatchSemaphore(value: 0)
+            var captureCount = 0
+            delegate.testScreenshotCaptureProvider = { _ in
+                captureCount += 1
+                captureStarted.signal()
+                _ = allowCapture.wait(timeout: .now() + 5.0)
+                try? FileManager.default.removeItem(at: newShot)
+                try? FileManager.default.copyItem(at: windowPng, to: newShot)
+                return newShot
+            }
+            delegate.testTriggerManualShot()
+            check("3.5.1 AppDelegate 最小化面板进入 pending overlay：尚未恢复上屏",
+                  pendingCompletion != nil
+                    && overlayMinimized && !overlayVisible && overlayActive
+                    && delegate.testComposePanel === controller
+                    && controller.testInstructionTextView.string == "可重入竞态保留草稿",
+                  "pending=\(pendingCompletion != nil) minimized=\(overlayMinimized) visible=\(overlayVisible) overlay=\(overlayActive)")
+
+            delegate.testTriggerUnifiedForRestore()
+            check("3.5.1 AppDelegate triggerUnified 在 pending overlay 期间不恢复最小化面板、不绕过阻塞、不打断框选",
+                  controller.testIsMinimized && !controller.testPanel.isVisible
+                    && delegate.testComposePanel === controller
+                    && delegate.testHasActiveOverlay
+                    && pendingCompletion != nil
+                    && controller.testInstructionTextView.string == "可重入竞态保留草稿"
+                    && !controller.isCancelled && spy.cancelCount == 0,
+                  "minimized=\(controller.testIsMinimized) visible=\(controller.testPanel.isVisible) same=\(delegate.testComposePanel === controller) overlay=\(delegate.testHasActiveOverlay) cancelled=\(controller.isCancelled)")
+
+            pendingCompletion?(CGRect(x: 90, y: 110, width: 210, height: 130))
+            let captureDidStart = captureStarted.wait(timeout: .now() + 2.0) == .success
+            delegate.testTriggerUnifiedForRestore()
+            check("3.5.1 AppDelegate triggerUnified 在 capturingScreenshot 期间同样保持最小化隐藏且不打断截图",
+                  captureDidStart
+                    && controller.testIsMinimized && !controller.testPanel.isVisible
+                    && delegate.testComposePanel === controller
+                    && !delegate.testHasActiveOverlay
+                    && controller.testInstructionTextView.string == "可重入竞态保留草稿"
+                    && !controller.isCancelled && spy.cancelCount == 0,
+                  "started=\(captureDidStart) minimized=\(controller.testIsMinimized) visible=\(controller.testPanel.isVisible) same=\(delegate.testComposePanel === controller) overlay=\(delegate.testHasActiveOverlay) cancelled=\(controller.isCancelled)")
+
+            allowCapture.signal()
+            let finished = waitUntil(timeout: 2.0) {
+                !delegate.testHasActiveOverlay
+                    && !controller.testIsMinimized
+                    && controller.testCurrentScreenshotURL == newShot
+            }
+            let expectedFrame = ComposePanelController.zoomedFrame(in: reentryVisible)
+            check("3.5.1 AppDelegate 框选完成后仍复用同一最小化面板并保留草稿/新截图/缩放态",
+                  finished
+                    && delegate.testComposePanel === controller
+                    && !controller.isCancelled && spy.cancelCount == 0
+                    && captureCount == 1
+                    && controller.testInstructionTextView.string == "可重入竞态保留草稿"
+                    && controller.testContentTextView.string == selectedText
+                    && controller.testCurrentScreenshotURL == newShot
+                    && FileManager.default.fileExists(atPath: newShot.path)
+                    && controller.testIsZoomed
+                    && abs(controller.testPanel.frame.minX - expectedFrame.minX) < 0.5
+                    && abs(controller.testPanel.frame.width - expectedFrame.width) < 0.5,
+                  "finished=\(finished) same=\(delegate.testComposePanel === controller) captures=\(captureCount) shot=\(String(describing: controller.testCurrentScreenshotURL)) frame=\(controller.testPanel.frame) expected=\(expectedFrame)")
+
+            // 无 overlay / 未 capturing 的正常唤起仍恢复同一最小化面板与草稿。
+            _ = controller.minimize(activate: false)
+            delegate.testTriggerUnifiedForRestore()
+            check("3.5.1 AppDelegate 无 overlay/未 capturing 时触发统一唤起仍恢复最小化面板",
+                  !controller.testIsMinimized
+                    && delegate.testComposePanel === controller
+                    && controller.testInstructionTextView.string == "可重入竞态保留草稿"
+                    && controller.testCurrentScreenshotURL == newShot
+                    && controller.testIsZoomed
+                    && controller.hasActiveEscapeMonitor
+                    && controller.testPanel.firstResponder === controller.testInstructionTextView
+                    && abs(controller.testPanel.frame.minX - expectedFrame.minX) < 0.5
+                    && abs(controller.testPanel.frame.width - expectedFrame.width) < 0.5
+                    && spy.cancelCount == 0,
+                  "minimized=\(controller.testIsMinimized) same=\(delegate.testComposePanel === controller) sameShot=\(controller.testCurrentScreenshotURL == newShot) escaped=\(controller.hasActiveEscapeMonitor) frame=\(controller.testPanel.frame) expected=\(expectedFrame)")
+
+            controller.close()
+            delegate.testComposePanel = nil
+            delegate.testOverlayBeginHandler = nil
+            delegate.testScreenshotCaptureProvider = nil
+            delegate.testManualShotPermissionProvider = nil
+            delegate.testScreenCapturePermissionProvider = nil
+        }
     }
 }
 
