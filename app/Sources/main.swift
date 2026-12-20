@@ -491,7 +491,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         )
     }
 
+    /// 面板被最小化收起时，从菜单栏「试着派活」、唤起快捷键（双击修饰键/组合键）或 Orca 插件面板再次唤起，
+    /// 优先把同一张面板原样恢复（保留草稿/截图/缩放态），而不是另开新面板丢掉旧草稿。
+    @discardableResult
+    private func restoreMinimizedComposePanelIfNeeded() -> Bool {
+        guard let composePanel, composePanel.isMinimized else { return false }
+        dashboard?.hideForTransientOverlay()
+        composePanel.restoreFromMinimize()
+        return true
+    }
+
     private func triggerUnified(source: TextTriggerSource) {
+        if restoreMinimizedComposePanelIfNeeded() { return }
         guard !isBlocked(), !triggerCoordinator.isReading else { return }
         let frontmost = NSWorkspace.shared.frontmostApplication
         let resolvedExternal = externalAppTracker.resolveTargetApp(frontmost: frontmost)
@@ -506,6 +517,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
     }
 
     private func triggerManualShot() {
+        if restoreMinimizedComposePanelIfNeeded() { return }
         guard !isBlocked(), !triggerCoordinator.isReading else { return }
         let frontmost = NSWorkspace.shared.frontmostApplication
         let frontmostIsSelf = isSelfApplication(frontmost)
@@ -769,6 +781,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         controller.close()
         if composePanel === controller { composePanel = nil }
         if !inFlight { Screenshot.remove(controller.screenshotURL) }
+        restoreFocus(controller.restoreApp)
+    }
+
+    func composePanelDidMinimize(_ controller: ComposePanelController) {
+        // 最小化只收起窗口，不取消任务、不清截图草稿；把焦点还给来源 App，等再次唤起时恢复同一面板。
         restoreFocus(controller.restoreApp)
     }
 

@@ -5131,6 +5131,337 @@ do {
           "changes=\(observedChanges) stored=\(String(describing: scDefaults.string(forKey: "triggerShortcut")))")
 }
 
+// =========================================================================
+// [10] A2Orca 3.5.1：ComposePanel 顶部窗口按钮（关闭 / 最小化 / 最大化·还原）
+// =========================================================================
+print("")
+print("[10] 3.5.1 ComposePanel 窗口按钮：关闭 / 最小化 / 最大化·还原")
+
+do {
+    let pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    let windowPng = v22TmpDir.appendingPathComponent("window-351.png")
+    if let data = Data(base64Encoded: pngBase64) { try? data.write(to: windowPng) }
+    let bots = [
+        BotInfo(name: "主", directory: v22TmpDir.appendingPathComponent("win-b1")),
+        BotInfo(name: "开发", directory: v22TmpDir.appendingPathComponent("win-b2")),
+    ]
+    let windowText = (1...24).map { "窗口文字第 \($0) 行：用于验证最大化后预览区可伸展且文字不截断" }.joined(separator: "\n")
+    let selectedText = (1...10).map { "选中文字第 \($0) 行：用于验证最大化后选字卡片高度可伸展" }.joined(separator: "\n")
+    let visible = CGRect(x: 0, y: 0, width: 1440, height: 900)
+
+    func makeWindowTestController(
+        screenshot: URL? = nil,
+        appshot: AppShotContext? = nil,
+        sendHandler: ComposePanelController.SendHandler? = nil
+    ) -> (ComposePanelController, SpyPanelDelegate) {
+        let ctx = ComposeContext(
+            sourceAppName: "Safari",
+            sourceAppIcon: nil,
+            text: selectedText,
+            screenshot: screenshot,
+            screenshotKind: screenshot == nil ? .regionSelection : .window(title: "Long Window"),
+            windowTitle: screenshot == nil ? "" : "Long Window",
+            initialInstruction: "",
+            bots: bots,
+            initialBot: "主",
+            notice: nil,
+            restoreApp: nil,
+            appshot: appshot
+        )
+        let ctrl = ComposePanelController(context: ctx, sendHandler: sendHandler)
+        let spy = SpyPanelDelegate()
+        ctrl.delegate = spy
+        ctrl.prepareOffscreenForTesting()
+        ctrl.testVisibleFrameOverride = visible
+        return (ctrl, spy)
+    }
+
+    // 10.1 三按钮存在、tooltip、22×22 点击热区、位于顶部且不遮挡/不越界
+    do {
+        let (controller, _) = makeWindowTestController()
+        let panel = controller.testPanel
+        panel.setFrameOrigin(CGPoint(x: 300, y: 200))
+        panel.layoutIfNeeded()
+        let buttons = controller.testWindowControlButtons
+        check("3.5.1 顶部三按钮齐全（关闭 / 最小化 / 最大化）且默认可用",
+              buttons.count == 3 && buttons.allSatisfy { !$0.isHidden && $0.isEnabled && $0.superview != nil },
+              "count=\(buttons.count) enabled=\(buttons.map(\.isEnabled))")
+        check("3.5.1 三按钮 tooltip 清晰写明关闭 / 最小化 / 最大化",
+              controller.testCloseWindowButton.toolTip?.contains("关闭") == true
+                && controller.testMinimizeWindowButton.toolTip?.contains("最小化") == true
+                && controller.testZoomWindowButton.toolTip?.contains("最大化") == true,
+              "tips=\(buttons.map { $0.toolTip ?? "nil" })")
+        let frames = [controller.testCloseButtonFrameInPanel, controller.testMinimizeButtonFrameInPanel, controller.testZoomButtonFrameInPanel]
+        let contentBounds = panel.contentView?.bounds ?? .zero
+        let instructionFrame = controller.testInstructionTextView.convert(controller.testInstructionTextView.bounds, to: panel.contentView)
+        check("3.5.1 三按钮热区均 >= 22×22 且从左到右排列在面板顶部不越界",
+              frames.allSatisfy { $0.width >= 22 && $0.height >= 22 }
+                && frames[0].maxX <= frames[1].minX + 0.5
+                && frames[1].maxX <= frames[2].minX + 0.5
+                && frames.allSatisfy { $0.minX >= contentBounds.minX + 12 && $0.maxX <= contentBounds.maxX - 12 }
+                && frames.allSatisfy { $0.minY >= contentBounds.maxY - 60 && $0.maxY <= contentBounds.maxY - 12 },
+              "frames=\(frames) bounds=\(contentBounds)")
+        check("3.5.1 三按钮不遮挡指令输入框与现有内容",
+              frames.allSatisfy { !$0.intersects(instructionFrame) },
+              "buttons=\(frames) instruction=\(instructionFrame)")
+    }
+
+    // 10.2 关闭：正常走 cancel() 清理与焦点归还；发送中禁用并返回 blockedWhileSending，草稿不丢
+    do {
+        let (controller, spy) = makeWindowTestController()
+        controller.testCloseWindowButton.performClick(nil)
+        check("3.5.1 点击关闭按钮与 Esc/取消同语义：走 cancel 清理路径",
+              spy.cancelCount == 1 && controller.isCancelled,
+              "cancel=\(spy.cancelCount) cancelled=\(controller.isCancelled)")
+    }
+
+    do {
+        var pending: ((SendOutcome) -> Void)?
+        let (controller, spy) = makeWindowTestController { _, completion in pending = completion }
+        let tv = controller.testInstructionTextView
+        tv.string = "发送中的草稿不能丢"
+        controller.testSendButton.performClick(nil)
+        check("3.5.1 发送中三窗口按钮全部禁用且 tooltip 标明发送中",
+              controller.isSending
+                && controller.testWindowControlButtons.allSatisfy { !$0.isEnabled }
+                && controller.testCloseWindowButton.toolTip?.contains("发送中") == true
+                && controller.testMinimizeWindowButton.toolTip?.contains("发送中") == true
+                && controller.testZoomWindowButton.toolTip?.contains("发送中") == true,
+              "sending=\(controller.isSending) tips=\(controller.testWindowControlButtons.map { $0.toolTip ?? "nil" })")
+        controller.testCloseWindowButton.performClick(nil)
+        let closeResult = controller.requestWindowClose()
+        check("3.5.1 发送中点关闭按钮被拦截（blockedWhileSending），不 cancel 且草稿完整",
+              closeResult == .blockedWhileSending
+                && spy.cancelCount == 0 && !controller.isCancelled && controller.isSending
+                && tv.string == "发送中的草稿不能丢"
+                && controller.testStatusText.contains("发送中"),
+              "result=\(closeResult) cancel=\(spy.cancelCount) status=\(controller.testStatusText)")
+        check("3.5.1 发送中最小化/最大化均被禁用且不会改状态",
+              !controller.minimize() && !controller.testIsMinimized && !controller.toggleZoom() && !controller.testIsZoomed)
+        pending?(SendOutcome(code: 1, stderr: "模拟失败", stdout: "", timedOut: false))
+        let deadline = Date().addingTimeInterval(2.0)
+        while controller.isSending && Date() < deadline {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+        }
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        check("3.5.1 发送失败后窗口按钮恢复可用且草稿仍在，再点关闭走 cancel",
+              !controller.isSending
+                && controller.testWindowControlButtons.allSatisfy { $0.isEnabled }
+                && controller.testZoomWindowButton.toolTip == "最大化到当前屏幕"
+                && tv.string == "发送中的草稿不能丢"
+                && controller.testStatusText.contains("模拟失败"),
+              "enabled=\(controller.testWindowControlButtons.map(\.isEnabled)) status=\(controller.testStatusText)")
+        controller.testCloseWindowButton.performClick(nil)
+        check("3.5.1 失败后点击关闭按钮正常触发 cancel", spy.cancelCount == 1 && controller.isCancelled)
+    }
+
+    // 10.3 最小化：真正收起（保留草稿/截图/不 cancel、移除 Esc 监听）；恢复时按当前屏重新夹取，不被旧 frame 困惑
+    do {
+        let shot = windowPng
+        let appshot = AppShotContext(appName: "Safari", bundleId: "com.apple.Safari", windowTitle: "Long Window", axStatus: .ok, axText: windowText)
+        let (controller, spy) = makeWindowTestController(screenshot: shot, appshot: appshot)
+        let panel = controller.testPanel
+        panel.setFrameOrigin(CGPoint(x: 200, y: 200))
+        controller.testInstructionTextView.string = "最小化保留这段草稿"
+        let beforeSize = panel.frame.size
+        controller.testMinimizeWindowButton.performClick(nil)
+        check("3.5.1 最小化真正收起面板：不 cancel、保留草稿与截图、移除 Esc 监听",
+              controller.testIsMinimized
+                && !controller.isCancelled
+                && spy.cancelCount == 0
+                && controller.testInstructionTextView.string == "最小化保留这段草稿"
+                && controller.testCurrentScreenshotURL == shot
+                && !controller.hasActiveEscapeMonitor,
+              "minimized=\(controller.testIsMinimized) cancel=\(spy.cancelCount) shot=\(String(describing: controller.testCurrentScreenshotURL))")
+        check("3.5.1 最小化后仍可再次最小化幂等，非系统 miniaturize 状态",
+              controller.minimize() && !panel.isMiniaturized)
+        // 模拟收起后屏幕布局变化：把面板当前屏换成左侧副屏，旧 frame 完全不在新屏内，恢复必须夹回新屏 visibleFrame
+        let otherScreen = CGRect(x: -1920, y: 0, width: 1920, height: 1080)
+        controller.testVisibleFrameOverride = otherScreen
+        let restored = controller.restoreFromMinimize()
+        let restoredFrame = panel.frame
+        check("3.5.1 最小化后从当前屏再次唤起恢复：未留在最小化态、默认 460 宽且夹回当前屏 visibleFrame",
+              restored && !controller.testIsMinimized && !panel.isMiniaturized
+                && abs(restoredFrame.width - 460) < 0.5
+                && abs(restoredFrame.height - beforeSize.height) < 1.0
+                && restoredFrame.minX >= otherScreen.minX + 8 - 0.5
+                && restoredFrame.maxX <= otherScreen.maxX - 8 + 0.5
+                && restoredFrame.minY >= otherScreen.minY + 8 - 0.5
+                && restoredFrame.maxY <= otherScreen.maxY - 8 + 0.5
+                && controller.testInstructionTextView.string == "最小化保留这段草稿"
+                && controller.testCurrentScreenshotURL == shot,
+              "frame=\(restoredFrame) other=\(otherScreen) sizeBefore=\(beforeSize)")
+        check("3.5.1 恢复后 Esc 监听已装回、窗口按钮可用，且再次 restoreFromMinimize 返回 false（不重复激活）",
+              controller.hasActiveEscapeMonitor
+                && controller.testWindowControlButtons.allSatisfy(\.isEnabled)
+                && !controller.restoreFromMinimize())
+        controller.testVisibleFrameOverride = visible
+    }
+
+    // 10.3b 最大化状态下最小化再恢复：仍保持最大化并重新适配当前屏，随后可正常还原
+    do {
+        let (controller, _) = makeWindowTestController()
+        controller.toggleZoom()
+        check("3.5.1 最大化后最小化：状态保留", controller.testIsZoomed && controller.minimize() && controller.testIsMinimized)
+        let newVisible = CGRect(x: 0, y: 0, width: 1280, height: 800)
+        controller.testVisibleFrameOverride = newVisible
+        _ = controller.restoreFromMinimize()
+        let expected = ComposePanelController.zoomedFrame(in: newVisible)
+        check("3.5.1 最大化中最小化再恢复：按当前屏重新最大化且仍在最大化态",
+              controller.testIsZoomed && !controller.testIsMinimized
+                && abs(controller.testPanel.frame.width - expected.width) < 0.5
+                && abs(controller.testPanel.frame.height - expected.height) < 0.5
+                && abs(controller.testPanel.frame.minX - expected.minX) < 0.5,
+              "frame=\(controller.testPanel.frame) expected=\(expected)")
+        controller.testVisibleFrameOverride = visible
+    }
+
+    // 10.4 最大化/还原：铺满当前屏 visibleFrame 留边距；输入框/窗口文字/选字/截图预览伸展；还原 460 宽自适应高度
+    do {
+        let shot = windowPng
+        let appshot = AppShotContext(appName: "Safari", bundleId: "com.apple.Safari", windowTitle: "Long Window", axStatus: .ok, axText: windowText)
+        var pending: ((SendOutcome) -> Void)?
+        let (controller, spy) = makeWindowTestController(screenshot: shot, appshot: appshot) { _, completion in
+            pending = completion
+        }
+        let panel = controller.testPanel
+        panel.setFrameOrigin(CGPoint(x: 300, y: 200))
+        panel.layoutIfNeeded()
+        controller.testInstructionTextView.string = "最大化后保留的指令草稿"
+        let initialFrame = panel.frame
+        let initialInstructionHeight = controller.testInstructionScrollHeight
+        let initialInstructionWidth = controller.testInstructionScrollWidth
+        let initialContentHeight = controller.testContentScrollHeight
+        let initialContentWidth = controller.testContentScrollWidth
+        let initialWindowTextHeight = controller.testWindowTextPreviewHeight
+        let initialWindowTextWidth = controller.testWindowTextPreviewWidth
+        let initialThumbSize = controller.testScreenshotThumbView?.frame.size ?? .zero
+        let initialPreviewRowWidth = controller.testScreenshotPreviewRow?.frame.width ?? 0
+        check("3.5.1 默认面板 460 宽自适应高度且各预览区基准高度合理",
+              abs(initialFrame.width - 460) < 0.5
+                && initialFrame.height > 120
+                && abs(initialInstructionHeight - 78) < 0.5
+                && initialContentHeight >= 44
+                && abs(initialWindowTextHeight - 72) < 0.5
+                && initialThumbSize.width > 0 && initialThumbSize.height > 0,
+              "frame=\(initialFrame) instr=\(initialInstructionHeight) content=\(initialContentHeight) windowText=\(initialWindowTextHeight) thumb=\(initialThumbSize)")
+
+        controller.testZoomWindowButton.performClick(nil)
+        panel.layoutIfNeeded()
+        let zoomedFrame = panel.frame
+        let expectedZoom = ComposePanelController.zoomedFrame(in: visible)
+        check("3.5.1 点击最大化：面板放大到当前屏 visibleFrame（12pt 边距，不盖菜单栏/程序坞）",
+              controller.testIsZoomed
+                && abs(zoomedFrame.minX - expectedZoom.minX) < 0.5
+                && abs(zoomedFrame.minY - expectedZoom.minY) < 0.5
+                && abs(zoomedFrame.width - expectedZoom.width) < 0.5
+                && abs(zoomedFrame.height - expectedZoom.height) < 0.5
+                && zoomedFrame.width > initialFrame.width + 100
+                && zoomedFrame.height > initialFrame.height,
+              "zoomed=\(zoomedFrame) expected=\(expectedZoom) initial=\(initialFrame)")
+        check("3.5.1 最大化后 tooltip 变为还原，关闭/最小化提示保持",
+              controller.testZoomWindowButton.toolTip == "还原窗口"
+                && controller.testCloseWindowButton.toolTip == "关闭（Esc）"
+                && controller.testMinimizeWindowButton.toolTip?.contains("最小化") == true,
+              "tips=\(controller.testWindowControlButtons.map { $0.toolTip ?? "nil" })")
+        let zoomedInstructionHeight = controller.testInstructionScrollHeight
+        let zoomedInstructionWidth = controller.testInstructionScrollWidth
+        let zoomedContentHeight = controller.testContentScrollHeight
+        let zoomedContentWidth = controller.testContentScrollWidth
+        let zoomedWindowTextHeight = controller.testWindowTextPreviewHeight
+        let zoomedWindowTextWidth = controller.testWindowTextPreviewWidth
+        let zoomedThumbSize = controller.testScreenshotThumbView?.frame.size ?? .zero
+        let zoomedPreviewRowWidth = controller.testScreenshotPreviewRow?.frame.width ?? 0
+        check("3.5.1 最大化后指令框 / 选字 / 窗口文字 / 截图预览均伸展（宽度与高度同步增长）",
+              zoomedInstructionHeight > initialInstructionHeight + 40
+                && zoomedInstructionWidth > initialInstructionWidth + 400
+                && zoomedContentHeight > initialContentHeight + 20
+                && zoomedContentWidth > initialContentWidth + 400
+                && zoomedWindowTextHeight > initialWindowTextHeight + 40
+                && zoomedWindowTextWidth > initialWindowTextWidth + 400
+                && zoomedThumbSize.width > initialThumbSize.width
+                && zoomedThumbSize.height > initialThumbSize.height
+                && zoomedPreviewRowWidth > initialPreviewRowWidth + 400,
+              "instr=\(initialInstructionWidth)x\(initialInstructionHeight)->\(zoomedInstructionWidth)x\(zoomedInstructionHeight) content=\(initialContentWidth)x\(initialContentHeight)->\(zoomedContentWidth)x\(zoomedContentHeight) windowText=\(initialWindowTextWidth)x\(initialWindowTextHeight)->\(zoomedWindowTextWidth)x\(zoomedWindowTextHeight) thumb=\(initialThumbSize)->\(zoomedThumbSize)")
+        let fitting = panel.contentView?.fittingSize ?? .zero
+        let buttonsStillInBounds = [controller.testCloseButtonFrameInPanel, controller.testMinimizeButtonFrameInPanel, controller.testZoomButtonFrameInPanel]
+            .allSatisfy { $0.width >= 22 && $0.height >= 22 && $0.maxY <= zoomedFrame.height - 8 && $0.maxX <= zoomedFrame.width - 8 }
+        check("3.5.1 最大化布局无约束冲突（fitting 与面板一致）、文字草稿完整且提示不截断",
+              abs(fitting.height - zoomedFrame.height) < 1.0
+                && abs(fitting.width - zoomedFrame.width) < 1.0
+                && controller.testInstructionTextView.string == "最大化后保留的指令草稿"
+                && controller.testWindowTextPreviewText == windowText
+                && controller.testContentTextView.string == selectedText
+                && controller.testRoutingHintFits
+                && controller.testShortcutHintFits
+                && buttonsStillInBounds,
+              "fitting=\(fitting) frame=\(zoomedFrame) routingFits=\(controller.testRoutingHintFits) shortcutFits=\(controller.testShortcutHintFits)")
+
+        // 最大化状态下发送失败展开多行状态，仍不能出现约束冲突或改变最大化 frame
+        controller.testSendButton.performClick(nil)
+        let multiLineError = "第一行错误详情\n第二行错误详情很长很长很长很长很长很长很长很长\n第三行错误详情"
+        pending?(SendOutcome(code: 1, stderr: multiLineError, stdout: "", timedOut: false))
+        let deadline = Date().addingTimeInterval(2.0)
+        while controller.isSending && Date() < deadline {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+        }
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        let fitAfterError = panel.contentView?.fittingSize ?? .zero
+        check("3.5.1 最大化状态下状态行展开：frame 保持最大化、布局重新分配不冲突",
+              controller.testIsZoomed
+                && abs(panel.frame.width - expectedZoom.width) < 0.5
+                && abs(panel.frame.height - expectedZoom.height) < 0.5
+                && abs(fitAfterError.height - panel.frame.height) < 1.0
+                && controller.testStatusText.contains("第一行错误详情")
+                && controller.testInstructionScrollHeight > 44,
+              "frame=\(panel.frame) fitting=\(fitAfterError) status=\(controller.testStatusText)")
+
+        controller.testZoomWindowButton.performClick(nil)
+        panel.layoutIfNeeded()
+        let restoredFrame = panel.frame
+        let restoredFitting = panel.contentView?.fittingSize ?? .zero
+        let restoredThumbSize = controller.testScreenshotThumbView?.frame.size ?? .zero
+        check("3.5.1 再次点击还原：恢复 460 宽自适应高度（含错误状态高度）、留在当前屏内且预览区回到基准",
+              !controller.testIsZoomed
+                && abs(restoredFrame.width - 460) < 0.5
+                && abs(restoredFrame.height - max(120, restoredFitting.height)) < 1.0
+                && abs(restoredFitting.width - 460) < 1.0
+                && abs(controller.testInstructionScrollHeight - 78) < 0.5
+                && abs(controller.testWindowTextPreviewHeight - 72) < 0.5
+                && abs(restoredThumbSize.width - initialThumbSize.width) < 0.5
+                && abs(restoredThumbSize.height - initialThumbSize.height) < 0.5
+                && restoredFrame.minX >= visible.minX + 8 - 0.5
+                && restoredFrame.maxX <= visible.maxX - 8 + 0.5
+                && restoredFrame.minY >= visible.minY + 8 - 0.5
+                && restoredFrame.maxY <= visible.maxY - 8 + 0.5
+                && abs(restoredFrame.minX - initialFrame.minX) < 1.0
+                && controller.testZoomWindowButton.toolTip == "最大化到当前屏幕"
+                && controller.testInstructionTextView.string == "最大化后保留的指令草稿",
+              "frame=\(restoredFrame) fitting=\(restoredFitting) initial=\(initialFrame) instr=\(controller.testInstructionScrollHeight) windowText=\(controller.testWindowTextPreviewHeight) thumb=\(restoredThumbSize)/\(initialThumbSize)")
+        check("3.5.1 还原后从最大化态退出未触发 cancel，窗口按钮恢复可用",
+              spy.cancelCount == 0 && !controller.isCancelled && controller.testWindowControlButtons.allSatisfy(\.isEnabled))
+    }
+
+    // 10.5 纯函数：最大化 frame 夹取边界（极小屏/负坐标副屏）
+    do {
+        let small = CGRect(x: 100, y: 50, width: 20, height: 20)
+        let tiny = ComposePanelController.zoomedFrame(in: small)
+        check("3.5.1 zoomedFrame 极小屏安全夹取不出现负宽高",
+              tiny.width >= 1 && tiny.height >= 1
+                && tiny.minX >= small.minX && tiny.minY >= small.minY
+                && tiny.maxX <= small.maxX + 0.001 && tiny.maxY <= small.maxY + 0.001,
+              "tiny=\(tiny)")
+        let leftScreen = CGRect(x: -1920, y: 0, width: 1920, height: 1080)
+        let leftZoom = ComposePanelController.zoomedFrame(in: leftScreen)
+        check("3.5.1 zoomedFrame 在负坐标副屏保留 12pt 边距",
+              abs(leftZoom.minX - (-1908)) < 0.01
+                && abs(leftZoom.minY - 12) < 0.01
+                && abs(leftZoom.maxX - (-12)) < 0.01
+                && abs(leftZoom.maxY - 1068) < 0.01,
+              "leftZoom=\(leftZoom)")
+    }
+}
+
 cleanupV22Tmp()
 
 print("")

@@ -1,6 +1,6 @@
-# v2 / v3：桌面常驻 Helper App（A2Orca 3.5.0）
+# v2 / v3：桌面常驻 Helper App（A2Orca 3.5.1）
 
-*最后更新：2026-12-19*
+*最后更新：2026-12-20*
 
 v1 的四个入口（Chrome 划词、Automator 服务、终端、管道）继续照旧可用。v2/v3 是同一套发送桥上的原生 macOS Helper App——3.0.0 起默认无感后台驻留（`Settings.showInDock` 默认 `false`，隐藏 Dock 图标，由仓库内 Orca 原生插件 `orca-plugin/` 接管底部状态栏与右侧栏控制台；用户先前已开启过 Dock 图标的继续保留偏好，也可在插件或控制台里随时切换）。在任意 App 里按下唤起快捷键（默认连续两下左或右 `⌥`；3.5.0 起可在 Orca 右侧栏 A2Orca 面板改为双击 `⌘` / `⌃` / `⇧` 或组合键如 `⌥⌘J`、`F6`），默认静默抓取当前前台窗口截图（AppShot）与目标窗口的辅助功能（AX）文本树，若同时选中了文字也会并行抓出并标为「选中内容（重点强调）」一并附带 → 在鼠标边弹出浮动面板（先隐藏后台控制台、不把大窗口拉到前景，关闭或发送后自动把焦点还给来源 App）→ Enter 派活。
 
@@ -87,7 +87,7 @@ open app/.build/A2Orca.app            # 只想试一下；不要拖进 /Applicat
 /Applications/A2Orca.app/Contents/MacOS/A2Orca --self-check   # 0 通过 / 1 失败
 ```
 
-`--self-check` 会打印唤起快捷键解析/格式化、泛化双击修饰键检测器（⌥/⌘/⌃/⇧ 左右键与 `resetForBlocked`）、热键换算、发送/重发/切换默认 bot argv（含 `--from app:a2orca`、`--new-chat`、`--image`、`--title`、`retry [id]`、`target <bot>` 与 `ORCA_*` 前缀环境变量清理）、截图坐标与刘海屏裁剪、双击修饰键 2.3.0 AppShot 分流与 `WindowTargetSelector`、3.1.0 AX 文本树格式化/深度与节点与字符截断/省略标记、`AXCaptureTarget` 降级状态与 `AppShotContext` sidecar 往返（0600）、仅容器无文字判 `ax_empty`、Chromium/Electron `AXManualAccessibility`/`AXEnhancedUserInterface` 访问开关、`AXSecureTextField` 值脱敏、AX 窗口匹配纯函数、`--appshot-context` argv、AX 三态、Esc 判定、动态 `defaultNewChat` 路由、3.2.1 面板自动路由起始 @ 提示、Enter/⌘Enter 入口分流文案与底部展开 visibleFrame 夹取、HistoryStore 解析、单实例与外部前台应用追踪、强制激活策略、3.0.0 `showInDock` 默认 `false` 与 `HelperCLI`（`--status-json` 从状态文件读真实权限与快捷键状态、缺失/PID 不匹配返回 `null`、`--set-pref` 携带 `key=value` 通知负载、`--trigger` / `--open-privacy`）、3.5.0 唤起快捷键（设置缺省与非法回退、双击修饰键泛化、组合键解析格式化、冲突映射与即时切换回退、录制映射、`triggerShortcut` 字符串通知热更新）、状态项可见性、bot 数量（80 项，全过退出 0）；它不弹窗、不申请权限、不发送任何东西。最后两项权限只打印原始值、标注「仅供参考」，**不计入通过率**——从终端或 CLI 跑时这两个值可能继承调用方的授权（比如终端本身已授权），并不代表 app 本体被授权。`verify.sh` 还会以 `.prohibited` 离屏方式编译并运行 `app/tests/offscreen-ui/main.swift`（覆盖强制跨应用激活与五场景自动聚焦指令框、`WindowTargetSelector` 窗口筛选与 3.0s 共享预算、2.3.0 并行 AppShot + 选字分流、3.1.0 AppShot AX 文本树格式化/多窗口匹配/focusedWindow 兜底/五种降级状态与取消令牌/离屏 `.prohibited` 不触碰真实 AX、ComposePanel AX 上下文透传与「含窗口文字」/降级短标、sidecar 发送与清理、移除/框选清空 AX 上下文、面板截图/强调选字双展示与「框选」/「×」按钮及移图框选取消保留按钮、控制台主窗口离屏构造/切页/设置联动/重发报错反馈/后台异步加载、HistoryStore 文件名先截断解析、BotCatalog 共享目录锁与坏 JSON 防覆盖保护、LaunchAgentManager 临时目录 plist 读写、ExternalAppTracker 焦点还原（含过滤已退出应用）与单实例策略、3.0.0 `HelperStatusStore` 原子落盘/清理、`--status-json` 真实权限与 `null` 降级边界、携带 `key=value` 的分布式通知热更新、双击 `⌥` 状态机含左右键重叠与 `resetForBlocked`、AX 三态严格判定与慢 App 剪贴板回退、面板 Esc 闭环、IME 组字保护、发送中防误关、标准编辑快捷键、Enter/⌘Enter/⇧Enter 动态路由、3.2.0 ComposePanel 重设计（无 Bot 选择器 / 自动路由提示 / 指令占位符 / 上下文卡片按需展示 / 即发即关 / 无内容守卫）、3.2.1 面板近屏幕底部多行状态展开不越界与占位符绘于光标之下、并发取消剪贴板与多屏坐标，全程零弹窗）。
+`--self-check` 会打印唤起快捷键解析/格式化、泛化双击修饰键检测器（⌥/⌘/⌃/⇧ 左右键与 `resetForBlocked`）、热键换算、发送/重发/切换默认 bot argv（含 `--from app:a2orca`、`--new-chat`、`--image`、`--title`、`retry [id]`、`target <bot>` 与 `ORCA_*` 前缀环境变量清理）、截图坐标与刘海屏裁剪、双击修饰键 2.3.0 AppShot 分流与 `WindowTargetSelector`、3.1.0 AX 文本树格式化/深度与节点与字符截断/省略标记、`AXCaptureTarget` 降级状态与 `AppShotContext` sidecar 往返（0600）、仅容器无文字判 `ax_empty`、Chromium/Electron `AXManualAccessibility`/`AXEnhancedUserInterface` 访问开关、`AXSecureTextField` 值脱敏、AX 窗口匹配纯函数、`--appshot-context` argv、AX 三态、Esc 判定、动态 `defaultNewChat` 路由、3.2.1 面板自动路由起始 @ 提示、Enter/⌘Enter 入口分流文案与底部展开 visibleFrame 夹取、HistoryStore 解析、单实例与外部前台应用追踪、强制激活策略、3.0.0 `showInDock` 默认 `false` 与 `HelperCLI`（`--status-json` 从状态文件读真实权限与快捷键状态、缺失/PID 不匹配返回 `null`、`--set-pref` 携带 `key=value` 通知负载、`--trigger` / `--open-privacy`）、3.5.0 唤起快捷键（设置缺省与非法回退、双击修饰键泛化、组合键解析格式化、冲突映射与即时切换回退、录制映射、`triggerShortcut` 字符串通知热更新）、3.5.1 窗口按钮 tooltip 与最大化 frame 留边距/极小屏夹取、状态项可见性、bot 数量（80 项，全过退出 0）；它不弹窗、不申请权限、不发送任何东西。最后两项权限只打印原始值、标注「仅供参考」，**不计入通过率**——从终端或 CLI 跑时这两个值可能继承调用方的授权（比如终端本身已授权），并不代表 app 本体被授权。`verify.sh` 还会以 `.prohibited` 离屏方式编译并运行 `app/tests/offscreen-ui/main.swift`（覆盖强制跨应用激活与五场景自动聚焦指令框、`WindowTargetSelector` 窗口筛选与 3.0s 共享预算、2.3.0 并行 AppShot + 选字分流、3.1.0 AppShot AX 文本树格式化/多窗口匹配/focusedWindow 兜底/五种降级状态与取消令牌/离屏 `.prohibited` 不触碰真实 AX、ComposePanel AX 上下文透传与「含窗口文字」/降级短标、sidecar 发送与清理、移除/框选清空 AX 上下文、面板截图/强调选字双展示与「框选」/「×」按钮及移图框选取消保留按钮、控制台主窗口离屏构造/切页/设置联动/重发报错反馈/后台异步加载、HistoryStore 文件名先截断解析、BotCatalog 共享目录锁与坏 JSON 防覆盖保护、LaunchAgentManager 临时目录 plist 读写、ExternalAppTracker 焦点还原（含过滤已退出应用）与单实例策略、3.0.0 `HelperStatusStore` 原子落盘/清理、`--status-json` 真实权限与 `null` 降级边界、携带 `key=value` 的分布式通知热更新、双击 `⌥` 状态机含左右键重叠与 `resetForBlocked`、AX 三态严格判定与慢 App 剪贴板回退、面板 Esc 闭环、IME 组字保护、发送中防误关、标准编辑快捷键、Enter/⌘Enter/⇧Enter 动态路由、3.2.0 ComposePanel 重设计（无 Bot 选择器 / 自动路由提示 / 指令占位符 / 上下文卡片按需展示 / 即发即关 / 无内容守卫）、3.2.1 面板近屏幕底部多行状态展开不越界与占位符绘于光标之下、3.5.1 面板顶部关闭/最小化/最大化·还原三按钮存在与热区/不遮挡、发送中禁用与关闭同 Esc/cancel 语义、最小化收起保留草稿并按当前屏恢复、最大化铺满 visibleFrame 留 12pt 边距且各预览区伸展无约束冲突、还原 460 宽自适应高度、并发取消剪贴板与多屏坐标，全程零弹窗）。
 
 ## 控制台主窗口、Dock 显示与菜单栏入口
 
@@ -138,8 +138,8 @@ App 不会跑 `tccutil`、不会改系统库文件，只在首次引导或触发
    - `WindowTargetSelector` 遍历 `CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements])`，按 z-order 选出当前前台外部 App 的最顶层正常可见窗口（`layer == 0`、`alpha > 0`、`width >= 80 && height >= 80`），窗口与屏幕回退共享统一 `3.0s` 总预算（窗口 `-x -o -l <windowID>` 最多占 `2.0s`，失败且剩余预算 `> 0.25s` 时回退捕获鼠标所在整屏 `-x -R`，绝不超总预算；调度看门狗超时 `4.0s` 严格大于 AppShot 总预算，支持取消令牌并收割超时子进程）。整个过程在面板弹出之前完成，绝不把 A2Orca 自身窗口截进图里。
    - **3.3.0 窗口文字（全量 AX + Vision OCR）**：窗口截图的同时在后台线程（绝不在主线程）用 `AXUIElementCreateApplication(目标 pid)` 读 `kAXWindowsAttribute`，按窗口标题（空白规范化后精确）或 CGWindow bounds 与 AXPosition/AXSize（容差 24pt）匹配目标窗口；匹配不到再退 `kAXFocusedWindowAttribute`（仅当焦点窗口标题与目标标题一致），否则记 `ax_unavailable`。只读目标 App 的窗口列表标题/几何用于定位，并只遍历目标窗口子树，不读取其他 App 或全局屏幕内容；对 Chromium/Electron（Chrome、飞书、Slack、Cursor、VS Code 等）会先对目标 App 元素尝试 `AXUIElementSetAttributeValue(..., "AXManualAccessibility" / "AXEnhancedUserInterface", kCFBooleanTrue)` 打开内容 AX 子树，非 Chromium App 返回不支持/失败时静默忽略。读取 `kAXValueAttribute` 时若角色为 `AXSecureTextField` 直接跳过不读，密码值不会进正文。迭代 DFS 按时间（0.8s）/访问节点（12000）/内容节点（600）预算全量遍历，**不设固定深度截断**；容器角色（AXWindow/AXGroup/AXScrollArea/AXWebArea/AXList/…）跳过 title/value/desc/AXURL 读取且不占内容节点预算；预算耗尽时保留已读内容并追加「还有 N 个分支未读取」尾注。输出扁平可读文本流：每行一个真正带文字的节点，不出现 `AXRole "..." desc="..."` 字段拼装，title/description 重复自动去掉，AXLink 保留 AXURL，段落/文本区单节点保留至 4000 字（总字符上限 8000）；只有容器壳无文字返回 `ax_empty`。窗口截图落盘后并行运行本机 Apple Vision OCR，与 AX 文本按行合并去重（规范化匹配 + 长行二元组覆盖率），OCR 补充带 `[OCR 补充]`，来源写入 sidecar `windowTextSource`（`ax` / `ax+ocr` / `ocr` / `+vision`）；AX 不可用或未暴露内容时不静默丢，直接以 OCR 文本兜底并标注来源。可选 `visionWindowText`（默认关闭，环境变量 `A2ORCA_VISION_WINDOW_TEXT` 优先）在面板后台异步调用本机 Magpie 网关（`http://127.0.0.1:3425`，模型按 `/v1/models` 的 `modalities.input` 含 image 选择，8 秒超时，不直连外部 provider、不存 key）；超时/失败静默降级且不阻塞面板收起与发送。App 的 bundle id 与本地化名称取 `NSRunningApplication(processIdentifier:)` 的 `bundleIdentifier` / `localizedName`（名称可退 `CGWindow` ownerName）。截图走 screenFallback 时仍带 frontmost app 的 bundleId/appName、窗口标题为空并标 `ax_no_window`；AX 与 OCR 都无文字时照常发纯截图并带对应降级状态（`ax_not_granted` / `ax_timeout` / `ax_unavailable` / `ax_empty` / `ax_no_window`）。
    - 与 AppShot 并行执行 `SelectionReader`：先做三态 AX 探测（0.4s 短超时），仅当焦点元素明确为原生单一文本控件（`AXTextField` / `AXTextArea` / `AXComboBox`，绝不包括 `AXWebArea` / `AXGroup` / `AXScrollArea` 等容器）且同时确认 `kAXSelectedTextAttribute == ""`（`.success`）与 `kAXSelectedTextRangeAttribute.length == 0`（`.success`）时判为 `.confirmedEmpty` 跳过 `⌘C`；其余情况走 `0.55s`/`0.65s` 稳健 `⌘C` 探测并原样还原用户原剪贴板（带 `org.nspasteboard.TransientType`）。
-3. **汇总弹出派活面板（3.2.0 紧凑三段式）**：
-   - **顶部来源与上下文**：一行显示来源 App 图标/名称与可选窗口标题；有截图时显示紧凑截图卡片（缩略图 + 「窗口截图 · <窗口/App 名>」徽标；AX 有文本时追加「· 含窗口文字」，降级时显示「无窗口文字 · 未授权/超时/不可用/空」短标），有选中文字时显示紧凑选字卡片（与截图同时存在时标注「选中内容 · 重点强调」），空卡片不占位。
+3. **汇总弹出派活面板（3.2.0 紧凑三段式，3.5.1 增加窗口控制按钮）**：
+   - **顶部窗口控制与来源上下文**：左上角三枚交通灯按钮（红关闭 / 黄最小化 / 绿最大化·还原，22×22 热区、带中文 tooltip）紧邻来源 App 图标、名称与可选窗口标题；3.5.1 起纯鼠标也能关闭、收起或放大面板：关闭与 `Esc`/「取消」同语义（发送中三按钮禁用并拦截，防误关丢草稿；正常关闭走 `cancel()` 清理与焦点归还）；最小化真正收起面板并保留草稿/截图与缩放态（默认 accessory App 无 Dock 图标，系统最小化到 Dock 不可靠，因此采用 `orderOut` + 可恢复收起态；再次按唤起快捷键、点菜单栏「试着派活」或在 Orca 插件面板点「试着派活」会原样恢复同一面板，并夹回当前屏 visibleFrame）；最大化铺满当前屏 `visibleFrame` 并留 12pt 边距（不盖菜单栏/程序坞），指令输入框、选字卡片、窗口文字预览、截图预览随宽度/高度伸展且无约束冲突，再次点击还原为 460 宽自适应高度并回到当前屏可见范围。有截图时显示紧凑截图卡片（缩略图 + 「窗口截图 · <窗口/App 名>」徽标；AX 有文本时追加「· 含窗口文字」，降级时显示「无窗口文字 · 未授权/超时/不可用/空」短标），有选中文字时显示紧凑选字卡片（与截图同时存在时标注「选中内容 · 重点强调」），空卡片不占位。
    - **有 AppShot + 无选中文字**：直接弹出带窗口截图的紧凑面板（隐藏空选字框，不再强迫手动拖框）。
    - **无 AppShot + 有选中文字**（如未授屏幕录制权限或关闭了默认 AppShot）：弹出带选中文字的面板（未授录屏时给柔和提示）。
    - **无 AppShot 且无选中文字**：严守「绝不弹空面板」红线，仅发非阻塞轻量通知指引授权。
@@ -156,9 +156,9 @@ App 不会跑 `tccutil`、不会改系统库文件，只在首次引导或触发
 - 一般失败：红字，可以原地按 `Enter` 重发
 - 退出码 2（已经写进 outbox）：橙字提示「要重发运行 `a2orca retry`」，并把发送按钮禁用（标成「已入队」），避免再按 `Enter` 多出一条重复条目
 
-发送中受保护：正在调用发送桥期间禁用「取消」并拦截 `Esc`（状态行提示发送中暂不关闭），防止误关丢草稿；发送失败或入队后立即恢复可关闭。
+发送中受保护：正在调用发送桥期间禁用「取消」与顶部三枚窗口按钮并拦截 `Esc`（状态行提示发送中暂不关闭），防止误关丢草稿；发送失败或入队后立即恢复可关闭。面板最小化只收起窗口、不取消任务也不清截图草稿，焦点还给来源 App；再次唤起时恢复原面板与草稿。
 
-也可以随时从菜单栏点「框选截图」直接框选，或点「试着派活」打开手动输入面板。选区会在拖拽的那块屏幕内裁掉越界部分；多屏各拖各的，不跨屏框选。
+也可以随时从菜单栏点「框选截图」直接框选，或点「试着派活」打开手动输入面板（面板处于最小化收起态时会恢复原面板）。选区会在拖拽的那块屏幕内裁掉越界部分；多屏各拖各的，不跨屏框选。
 
 ## 截图坐标怎么换算
 
@@ -193,7 +193,7 @@ h   = appKitH
 
 点 Dock 图标（仅开启 Dock 时）或菜单栏「打开控制台…」进入 `A2Orca 控制台`（约 `680×560`，可缩放，最小 `600×460`）：
 
-1. **顶部常驻状态条**：显示虎鲸图标、`A2Orca 3.5.0` 与实时运行指示灯（辅助功能已授为绿灯，未授为橙灯），文案跟随当前唤起快捷键，右侧提供「试着派活」「框选截图」「退出 A2Orca」。
+1. **顶部常驻状态条**：显示虎鲸图标、`A2Orca 3.5.1` 与实时运行指示灯（辅助功能已授为绿灯，未授为橙灯），文案跟随当前唤起快捷键，右侧提供「试着派活」「框选截图」「退出 A2Orca」。
 2. **标签页「状态与设置」**：
    - **系统权限区**：实时检查辅助功能与屏幕录制，提供「去授权」/「打开设置」按钮。
    - **默认目标 Bot（自动路由兜底 Bot，同时兼容 CLI / 旧入口）**：从 `~/.orca/bots/*/bot.json` 读取，修改后在后台调用 `a2orca target <bot>`（与发送桥共用同一 `config.json.lock` 目录锁写口，失败时自动回滚下拉选中并提示错误；直写工具函数同样持锁且遇到损坏 JSON 绝不覆盖），完整保留 `entryChats`、`defaultInstruction` 等已有字段。自动路由未命中专职 Bot、以及 CLI / 旧入口发送时使用这个默认 Bot；面板发送的 `--bot <默认 Bot>` 会被路由器视为自动路由基线，不算手动定向。

@@ -576,6 +576,29 @@ enum SelfCheck {
                 && ComposePanelController.evaluateEscAction(hasMarkedText: false, isSending: false) == .closePanel
         )
         check(
+            "3.5.1 窗口控制按钮 tooltip：关闭 / 最小化 / 最大化与还原，发送中标明暂不可用",
+            ComposePanelController.windowControlToolTip(kind: .close, isZoomed: false, isSending: false).contains("关闭")
+                && ComposePanelController.windowControlToolTip(kind: .minimize, isZoomed: false, isSending: false).contains("最小化")
+                && ComposePanelController.windowControlToolTip(kind: .zoom, isZoomed: false, isSending: false).contains("最大化")
+                && ComposePanelController.windowControlToolTip(kind: .zoom, isZoomed: true, isSending: false) == "还原窗口"
+                && [WindowControlButton.Kind.close, .minimize, .zoom].allSatisfy {
+                    let tip = ComposePanelController.windowControlToolTip(kind: $0, isZoomed: false, isSending: true)
+                    return tip.contains("发送中")
+                }
+        )
+        let zoomVisible = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let zoomFrame = ComposePanelController.zoomedFrame(in: zoomVisible)
+        let leftZoomFrame = ComposePanelController.zoomedFrame(in: CGRect(x: -1920, y: 0, width: 1920, height: 1080))
+        let tinyZoomFrame = ComposePanelController.zoomedFrame(in: CGRect(x: 100, y: 50, width: 20, height: 20))
+        check(
+            "3.5.1 最大化 frame：当前屏 visibleFrame 内留 12pt 边距（含负坐标副屏与极小屏夹取）",
+            zoomFrame == CGRect(x: 12, y: 12, width: 1416, height: 876)
+                && leftZoomFrame == CGRect(x: -1908, y: 12, width: 1896, height: 1056)
+                && tinyZoomFrame.width >= 1 && tinyZoomFrame.height >= 1
+                && tinyZoomFrame.minX >= 100 && tinyZoomFrame.minY >= 50
+                && tinyZoomFrame.maxX <= 120.001 && tinyZoomFrame.maxY <= 70.001
+        )
+        check(
             "面板 Enter/⌘Enter 默认投递映射与文案随 defaultNewChat 正确切换",
             ComposePanelController.resolvedNewChat(isCommandModifier: false, defaultNewChat: true) == true
                 && ComposePanelController.resolvedNewChat(isCommandModifier: true, defaultNewChat: true) == false

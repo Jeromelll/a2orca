@@ -16,7 +16,7 @@ v1 的四个入口共用同一套发送桥（`bridge/a2orca`）：Chrome 划词�
 | `extension/` | Chrome 扩展 0.2（`core.js` 纯逻辑，`content.js` 只做 DOM） |
 | `workflows/gen.mjs` | 生成两个 Automator 动作到 `dist/` |
 | `workflows/install.sh` | 装到 `~/Library/Services` 并注册；`--enable` 才写 pbs 状态 |
-| `app/` | v2 菜单栏 App（`com.onorca.entry`）：源码、`build.sh`、`make-icon.sh`、`install.sh`。唤起快捷键默认双击 ⌥，可在 Orca 右侧栏 A2Orca 面板改为双击其他修饰键或组合键（如 ⌥⌘J、F6），保存后即时生效。见 [docs/v2-app.md](docs/v2-app.md) |
+| `app/` | v2 菜单栏 App（`com.onorca.entry`）：源码、`build.sh`、`make-icon.sh`、`install.sh`。唤起快捷键默认双击 ⌥，可在 Orca 右侧栏 A2Orca 面板改为双击其他修饰键或组合键（如 ⌥⌘J、F6），保存后即时生效。3.5.1 派活面板顶部提供关闭 / 最小化 / 最大化（还原）窗口按钮，纯鼠标可操作；最小化采用可恢复收起态，再次唤起恢复原面板与草稿。见 [docs/v2-app.md](docs/v2-app.md) |
 | `verify.sh` | 一条命令验收：测试套件、工作流 plist、发送桥、扩展无硬编码默认新建会话、App 编译与自检 |
 | `test/` | `node --test` 用例，全部用假 orca stub，不碰真实 Orca |
 

@@ -92,6 +92,11 @@ final class PlaceholderTextView: NSTextView {
 protocol ComposePanelDelegate: AnyObject {
     func composePanelDidSend(_ controller: ComposePanelController, bot: String)
     func composePanelDidCancel(_ controller: ComposePanelController)
+    func composePanelDidMinimize(_ controller: ComposePanelController)
+}
+
+extension ComposePanelDelegate {
+    func composePanelDidMinimize(_ controller: ComposePanelController) {}
 }
 
 /// 按 Esc 时的动作决策（纯枚举，便于单测）。
@@ -180,6 +185,148 @@ final class ComposePanel: NSPanel {
     }
 }
 
+/// 面板顶部自绘交通灯窗口控制按钮：无标题栏的 borderless NSPanel 没有系统窗口按钮，
+/// 这里用 22×22 热区的圆形按钮提供关闭 / 最小化 / 最大化·还原，禁用态明确变灰。
+final class WindowControlButton: NSButton {
+    enum Kind { case close, minimize, zoom }
+
+    let kind: Kind
+    var isZoomedState = false {
+        didSet { needsDisplay = true }
+    }
+
+    init(kind: Kind) {
+        self.kind = kind
+        super.init(frame: NSRect(x: 0, y: 0, width: 22, height: 22))
+        isBordered = false
+        title = ""
+        image = nil
+        imagePosition = .noImage
+        setButtonType(.momentaryChange)
+        refusesFirstResponder = true
+        focusRingType = .none
+        translatesAutoresizingMaskIntoConstraints = false
+        widthAnchor.constraint(equalToConstant: 22).isActive = true
+        heightAnchor.constraint(equalToConstant: 22).isActive = true
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        toolTip = ComposePanelController.windowControlToolTip(kind: kind, isZoomed: false, isSending: false)
+        setAccessibilityLabel(ComposePanelController.windowControlLabel(kind: kind, isZoomed: false))
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var intrinsicContentSize: NSSize { NSSize(width: 22, height: 22) }
+
+    private var darkAppearance: Bool {
+        effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    }
+
+    private var fillColor: NSColor {
+        guard isEnabled else {
+            return darkAppearance
+                ? NSColor(calibratedWhite: 0.42, alpha: 0.55)
+                : NSColor(calibratedWhite: 0.78, alpha: 0.72)
+        }
+        switch kind {
+        case .close:
+            return NSColor(srgbRed: 1.0, green: 0.373, blue: 0.341, alpha: 1.0)
+        case .minimize:
+            return NSColor(srgbRed: 0.996, green: 0.737, blue: 0.180, alpha: 1.0)
+        case .zoom:
+            return NSColor(srgbRed: 0.157, green: 0.784, blue: 0.251, alpha: 1.0)
+        }
+    }
+
+    private var borderColor: NSColor {
+        guard isEnabled else {
+            return NSColor.labelColor.withAlphaComponent(darkAppearance ? 0.14 : 0.10)
+        }
+        switch kind {
+        case .close: return NSColor(srgbRed: 0.88, green: 0.27, blue: 0.24, alpha: 1.0)
+        case .minimize: return NSColor(srgbRed: 0.87, green: 0.62, blue: 0.14, alpha: 1.0)
+        case .zoom: return NSColor(srgbRed: 0.10, green: 0.68, blue: 0.18, alpha: 1.0)
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let diameter: CGFloat = 13
+        let circleRect = NSRect(
+            x: (bounds.width - diameter) / 2,
+            y: (bounds.height - diameter) / 2,
+            width: diameter,
+            height: diameter
+        )
+        let circle = NSBezierPath(ovalIn: circleRect)
+        fillColor.setFill()
+        circle.fill()
+        borderColor.setStroke()
+        circle.lineWidth = 0.75
+        circle.stroke()
+        drawGlyph(in: circleRect)
+    }
+
+    private func drawGlyph(in circleRect: NSRect) {
+        let glyphColor = isEnabled
+            ? NSColor(calibratedWhite: 0.08, alpha: 0.78)
+            : NSColor.secondaryLabelColor.withAlphaComponent(0.55)
+        glyphColor.setStroke()
+        let path = NSBezierPath()
+        path.lineWidth = 1.25
+        path.lineCapStyle = .round
+        path.lineJoinStyle = .round
+        let d = circleRect.width * 0.21
+        let cx = circleRect.midX
+        let cy = circleRect.midY
+        switch kind {
+        case .close:
+            path.move(to: CGPoint(x: cx - d, y: cy - d))
+            path.line(to: CGPoint(x: cx + d, y: cy + d))
+            path.move(to: CGPoint(x: cx - d, y: cy + d))
+            path.line(to: CGPoint(x: cx + d, y: cy - d))
+        case .minimize:
+            path.move(to: CGPoint(x: cx - d, y: cy))
+            path.line(to: CGPoint(x: cx + d, y: cy))
+        case .zoom:
+            let inset = circleRect.width * 0.27
+            let r = circleRect.insetBy(dx: inset, dy: inset)
+            let bl = CGPoint(x: r.minX, y: r.minY)
+            let tr = CGPoint(x: r.maxX, y: r.maxY)
+            let head = circleRect.width * 0.18
+            if !isZoomedState {
+                // 最大化：对角线两端向外箭头
+                path.move(to: bl)
+                path.line(to: tr)
+                path.move(to: CGPoint(x: tr.x - head, y: tr.y)); path.line(to: tr)
+                path.move(to: CGPoint(x: tr.x, y: tr.y - head)); path.line(to: tr)
+                path.move(to: CGPoint(x: bl.x + head, y: bl.y)); path.line(to: bl)
+                path.move(to: CGPoint(x: bl.x, y: bl.y + head)); path.line(to: bl)
+            } else {
+                // 还原：四角向内箭头
+                let innerBL = CGPoint(x: circleRect.midX - head * 0.25, y: circleRect.midY - head * 0.25)
+                let innerTR = CGPoint(x: circleRect.midX + head * 0.25, y: circleRect.midY + head * 0.25)
+                path.move(to: bl)
+                path.line(to: innerBL)
+                path.move(to: CGPoint(x: innerBL.x - 0, y: innerBL.y + head)); path.line(to: innerBL)
+                path.move(to: CGPoint(x: innerBL.x + head, y: innerBL.y)); path.line(to: innerBL)
+                path.move(to: tr)
+                path.line(to: innerTR)
+                path.move(to: CGPoint(x: innerTR.x - head, y: innerTR.y)); path.line(to: innerTR)
+                path.move(to: CGPoint(x: innerTR.x, y: innerTR.y - head)); path.line(to: innerTR)
+            }
+        }
+        path.stroke()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+}
+
 /// 浮动派活面板：顶部来源/上下文卡片、中部指令输入与自动路由提示、底部状态与操作按钮。
 /// Enter 发送、⇧Enter 换行、Esc 取消（IME 组字态交给输入法，发送中防误关丢草稿）；发送失败时面板和草稿都留着。
 final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
@@ -219,6 +366,9 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
     private let statusLabel = NSTextField(labelWithString: "")
     private let sendButton = NSButton(title: "发送", target: nil, action: nil)
     private let cancelButton = NSButton(title: "取消", target: nil, action: nil)
+    private let closeWindowButton = WindowControlButton(kind: .close)
+    private let minimizeWindowButton = WindowControlButton(kind: .minimize)
+    private let zoomWindowButton = WindowControlButton(kind: .zoom)
     private var keyMonitor: Any?
     private var offscreenMonitorActive = false
     private var sending = false
@@ -232,9 +382,61 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
     private var currentScreenshotKind: AppShotKind
     private var currentWindowTitle: String
     private var currentAppshot: AppShotContext?
+    private let previewFont = NSFont.systemFont(ofSize: 12.5)
+    private var isZoomed = false
+    private(set) var isMinimized = false
+    private var normalFrameBeforeZoom: CGRect?
+    private var stackView: NSStackView?
+    private var headerWidthConstraint: NSLayoutConstraint?
+    private var footerInfoWidthConstraint: NSLayoutConstraint?
+    private var stackWidthCapConstraints: [NSLayoutConstraint] = []
+    private var widthEqualityConstraints: [(constraint: NSLayoutConstraint, offset: CGFloat)] = []
+    private var contentScrollHeightConstraint: NSLayoutConstraint?
+    private var instructionScrollHeightConstraint: NSLayoutConstraint?
+    private var windowTextPreviewHeightConstraint: NSLayoutConstraint?
+    private var screenshotThumbView: NSImageView?
+    private var screenshotThumbWidthConstraint: NSLayoutConstraint?
+    private var screenshotThumbHeightConstraint: NSLayoutConstraint?
+    private var screenshotImageSize: CGSize = .zero
 
     private static let width: CGFloat = 460
     private static let horizontalPadding: CGFloat = 16
+    private static let zoomMargin: CGFloat = 12
+
+    /// 纯函数：最大化目标 frame——在当前屏 visibleFrame 内留出 zoomMargin，绝不盖菜单栏/程序坞。
+    static func zoomedFrame(in visibleFrame: CGRect, margin: CGFloat = ComposePanelController.zoomMargin) -> CGRect {
+        let m = max(0, min(margin, min(visibleFrame.width, visibleFrame.height) / 2))
+        return CGRect(
+            x: visibleFrame.minX + m,
+            y: visibleFrame.minY + m,
+            width: max(1, visibleFrame.width - m * 2),
+            height: max(1, visibleFrame.height - m * 2)
+        )
+    }
+
+    /// 纯函数：窗口控制按钮 tooltip；发送中明确提示暂不可用，最大化后变为「还原」。
+    static func windowControlToolTip(kind: WindowControlButton.Kind, isZoomed: Bool, isSending: Bool) -> String {
+        if isSending {
+            switch kind {
+            case .close: return "关闭（发送中暂不可用）"
+            case .minimize: return "最小化（发送中暂不可用）"
+            case .zoom: return "最大化（发送中暂不可用）"
+            }
+        }
+        switch kind {
+        case .close: return "关闭（Esc）"
+        case .minimize: return "最小化（可从菜单栏、唤起快捷键或 Orca 插件再次唤起恢复）"
+        case .zoom: return isZoomed ? "还原窗口" : "最大化到当前屏幕"
+        }
+    }
+
+    static func windowControlLabel(kind: WindowControlButton.Kind, isZoomed: Bool) -> String {
+        switch kind {
+        case .close: return "关闭"
+        case .minimize: return "最小化"
+        case .zoom: return isZoomed ? "还原窗口" : "最大化窗口"
+        }
+    }
 
     /// 指令输入框占位文案；Bot 路由由桥自动完成，面板不再展示固定目标 Bot。
     static let instructionPlaceholder = "要它做什么…"
@@ -259,6 +461,50 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
     var testContentTextView: NSTextView { contentTextView }
     var testSendButton: NSButton { sendButton }
     var testCancelButton: NSButton { cancelButton }
+    var testCloseWindowButton: NSButton { closeWindowButton }
+    var testMinimizeWindowButton: NSButton { minimizeWindowButton }
+    var testZoomWindowButton: NSButton { zoomWindowButton }
+    var testWindowControlButtons: [NSButton] { [closeWindowButton, minimizeWindowButton, zoomWindowButton] }
+    var testIsZoomed: Bool { isZoomed }
+    var testIsMinimized: Bool { isMinimized }
+    var testInstructionScrollHeight: CGFloat {
+        layoutForTesting()
+        return instructionScroll.frame.height
+    }
+    var testInstructionScrollWidth: CGFloat {
+        layoutForTesting()
+        return instructionScroll.frame.width
+    }
+    var testContentScrollHeight: CGFloat {
+        layoutForTesting()
+        return contentScroll.frame.height
+    }
+    var testContentScrollWidth: CGFloat {
+        layoutForTesting()
+        return contentScroll.frame.width
+    }
+    var testWindowTextPreviewHeight: CGFloat {
+        layoutForTesting()
+        return windowTextPreviewScroll?.frame.height ?? 0
+    }
+    var testWindowTextPreviewWidth: CGFloat {
+        layoutForTesting()
+        return windowTextPreviewScroll?.frame.width ?? 0
+    }
+    var testScreenshotThumbView: NSImageView? { screenshotThumbView }
+    var testScreenshotPreviewRow: NSView? { screenshotPreviewRow }
+    var testCloseButtonFrameInPanel: CGRect {
+        layoutForTesting()
+        return closeWindowButton.convert(closeWindowButton.bounds, to: panel.contentView)
+    }
+    var testMinimizeButtonFrameInPanel: CGRect {
+        layoutForTesting()
+        return minimizeWindowButton.convert(minimizeWindowButton.bounds, to: panel.contentView)
+    }
+    var testZoomButtonFrameInPanel: CGRect {
+        layoutForTesting()
+        return zoomWindowButton.convert(zoomWindowButton.bounds, to: panel.contentView)
+    }
     var testStatusText: String { statusLabel.stringValue }
     var testStatusVisible: Bool { !statusLabel.isHidden }
     var testStatusFrameInScreen: CGRect {
@@ -403,6 +649,8 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         instruction.textView.placeholderText = Self.instructionPlaceholder
         instructionScroll = instruction.scroll
         instructionTextView = instruction.textView
+        contentScrollHeightConstraint = preview.heightConstraint
+        instructionScrollHeightConstraint = instruction.heightConstraint
 
         super.init()
         panel.escTarget = self
@@ -453,6 +701,33 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         sourceTitleLabel.isHidden = title.isEmpty
     }
 
+    private func makeFixedWidthConstraint(_ view: NSView, offset: CGFloat = 0) -> NSLayoutConstraint {
+        let inner = ComposePanelController.width - ComposePanelController.horizontalPadding * 2
+        let constraint = view.widthAnchor.constraint(equalToConstant: inner + offset)
+        constraint.isActive = true
+        widthEqualityConstraints.append((constraint, offset))
+        return constraint
+    }
+
+    private func updateWindowControlState() {
+        closeWindowButton.isEnabled = !sending
+        minimizeWindowButton.isEnabled = !sending
+        zoomWindowButton.isEnabled = !sending
+        closeWindowButton.toolTip = ComposePanelController.windowControlToolTip(kind: .close, isZoomed: isZoomed, isSending: sending)
+        minimizeWindowButton.toolTip = ComposePanelController.windowControlToolTip(kind: .minimize, isZoomed: isZoomed, isSending: sending)
+        zoomWindowButton.toolTip = ComposePanelController.windowControlToolTip(kind: .zoom, isZoomed: isZoomed, isSending: sending)
+        zoomWindowButton.isZoomedState = isZoomed
+        closeWindowButton.setAccessibilityLabel(ComposePanelController.windowControlLabel(kind: .close, isZoomed: isZoomed))
+        minimizeWindowButton.setAccessibilityLabel(ComposePanelController.windowControlLabel(kind: .minimize, isZoomed: isZoomed))
+        zoomWindowButton.setAccessibilityLabel(ComposePanelController.windowControlLabel(kind: .zoom, isZoomed: isZoomed))
+        closeWindowButton.setAccessibilityHelp(closeWindowButton.toolTip)
+        minimizeWindowButton.setAccessibilityHelp(minimizeWindowButton.toolTip)
+        zoomWindowButton.setAccessibilityHelp(zoomWindowButton.toolTip)
+        closeWindowButton.needsDisplay = true
+        minimizeWindowButton.needsDisplay = true
+        zoomWindowButton.needsDisplay = true
+    }
+
     private func updateContentCardPresentation() {
         let hasText = !contentTextView.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let emphasized = currentScreenshot != nil && hasText
@@ -474,16 +749,29 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         effect.layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.35).cgColor
 
         let innerWidth = ComposePanelController.width - ComposePanelController.horizontalPadding * 2
-        let cardInnerWidth = innerWidth - 20
 
         let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 10
         stack.translatesAutoresizingMaskIntoConstraints = false
+        stackView = stack
         effect.addSubview(stack)
 
-        // 顶部：来源 App 图标 + 名称 + 可选窗口标题
+        // 顶部：窗口控制按钮（关闭 / 最小化 / 最大化·还原）+ 来源 App 图标 + 名称 + 可选窗口标题
+        closeWindowButton.target = self
+        closeWindowButton.action = #selector(closeWindowClicked)
+        minimizeWindowButton.target = self
+        minimizeWindowButton.action = #selector(minimizeWindowClicked)
+        zoomWindowButton.target = self
+        zoomWindowButton.action = #selector(zoomWindowClicked)
+        updateWindowControlState()
+        let windowControls = NSStackView(views: [closeWindowButton, minimizeWindowButton, zoomWindowButton])
+        windowControls.orientation = .horizontal
+        windowControls.spacing = 4
+        windowControls.alignment = .centerY
+        windowControls.translatesAutoresizingMaskIntoConstraints = false
+
         let icon = NSImageView()
         if let appIcon = context.sourceAppIcon {
             icon.image = appIcon
@@ -510,12 +798,14 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         sourceTitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         updateWindowTitleLabel()
 
-        let header = NSStackView(views: [icon, sourceNameLabel, sourceTitleLabel])
+        let header = NSStackView(views: [windowControls, icon, sourceNameLabel, sourceTitleLabel])
         header.orientation = .horizontal
         header.spacing = 7
         header.alignment = .centerY
         header.translatesAutoresizingMaskIntoConstraints = false
-        header.widthAnchor.constraint(lessThanOrEqualToConstant: innerWidth).isActive = true
+        let headerLimit = header.widthAnchor.constraint(lessThanOrEqualToConstant: innerWidth)
+        headerLimit.isActive = true
+        headerWidthConstraint = headerLimit
         stack.addArrangedSubview(header)
 
         // 截图上下文卡片（仅在有截图或框选取消返回保留「未附截图」条时出现）
@@ -559,7 +849,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         shotHeader.spacing = 6
         shotHeader.alignment = .centerY
         shotHeader.translatesAutoresizingMaskIntoConstraints = false
-        shotHeader.widthAnchor.constraint(equalToConstant: cardInnerWidth).isActive = true
+        _ = makeFixedWidthConstraint(shotHeader, offset: -20)
         screenshotSection.addArrangedSubview(shotHeader)
 
         if let screenshot = currentScreenshot {
@@ -568,6 +858,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
             let image = NSImage(contentsOf: screenshot)
             let rawSize = image?.size ?? CGSize(width: 16, height: 9)
             let imageSize = rawSize.width > 0 && rawSize.height > 0 ? rawSize : CGSize(width: 16, height: 9)
+            screenshotImageSize = imageSize
             let scale = min(maxWidth / imageSize.width, maxHeight / imageSize.height)
             let thumb = NSImageView()
             thumb.image = image
@@ -577,8 +868,13 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
             thumb.layer?.borderWidth = 1
             thumb.layer?.borderColor = NSColor.separatorColor.cgColor
             thumb.translatesAutoresizingMaskIntoConstraints = false
-            thumb.widthAnchor.constraint(equalToConstant: max(40, (imageSize.width * scale).rounded())).isActive = true
-            thumb.heightAnchor.constraint(equalToConstant: max(24, (imageSize.height * scale).rounded())).isActive = true
+            let thumbWidth = thumb.widthAnchor.constraint(equalToConstant: max(40, (imageSize.width * scale).rounded()))
+            let thumbHeight = thumb.heightAnchor.constraint(equalToConstant: max(24, (imageSize.height * scale).rounded()))
+            thumbWidth.isActive = true
+            thumbHeight.isActive = true
+            screenshotThumbView = thumb
+            screenshotThumbWidthConstraint = thumbWidth
+            screenshotThumbHeightConstraint = thumbHeight
 
             let fileLabel = NSTextField(labelWithString: screenshot.lastPathComponent)
             fileLabel.font = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .regular)
@@ -591,7 +887,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
             shotRow.spacing = 10
             shotRow.alignment = .centerY
             shotRow.translatesAutoresizingMaskIntoConstraints = false
-            shotRow.widthAnchor.constraint(equalToConstant: cardInnerWidth).isActive = true
+            _ = makeFixedWidthConstraint(shotRow, offset: -20)
             screenshotPreviewRow = shotRow
             screenshotSection.addArrangedSubview(shotRow)
         } else if context.keepScreenshotHeaderWhenEmpty {
@@ -601,7 +897,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         } else {
             screenshotSection.isHidden = true
         }
-        screenshotSection.widthAnchor.constraint(equalToConstant: innerWidth).isActive = true
+        _ = makeFixedWidthConstraint(screenshotSection, offset: 0)
         stack.addArrangedSubview(screenshotSection)
 
         // 窗口文字预览卡片：展示本次将附带的窗口文字，可一键移除（只发截图）。
@@ -628,7 +924,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         windowTextHeader.spacing = 6
         windowTextHeader.alignment = .centerY
         windowTextHeader.translatesAutoresizingMaskIntoConstraints = false
-        windowTextHeader.widthAnchor.constraint(equalToConstant: cardInnerWidth).isActive = true
+        _ = makeFixedWidthConstraint(windowTextHeader, offset: -20)
         windowTextSection.addArrangedSubview(windowTextHeader)
         let windowPreview = ComposePanelController.makeTextView(
             height: 72,
@@ -636,11 +932,12 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         )
         windowPreview.textView.isEditable = false
         windowPreview.textView.isSelectable = true
-        windowPreview.scroll.widthAnchor.constraint(equalToConstant: cardInnerWidth).isActive = true
+        _ = makeFixedWidthConstraint(windowPreview.scroll, offset: -20)
         windowTextPreviewScroll = windowPreview.scroll
         windowTextPreviewTextView = windowPreview.textView
+        windowTextPreviewHeightConstraint = windowPreview.heightConstraint
         windowTextSection.addArrangedSubview(windowPreview.scroll)
-        windowTextSection.widthAnchor.constraint(equalToConstant: innerWidth).isActive = true
+        _ = makeFixedWidthConstraint(windowTextSection, offset: 0)
         windowTextSection.isHidden = true
         stack.addArrangedSubview(windowTextSection)
 
@@ -652,13 +949,13 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         styleCard(contentSection)
         contentSection.addArrangedSubview(contentCaptionLabel)
         contentSection.addArrangedSubview(contentScroll)
-        contentScroll.widthAnchor.constraint(equalToConstant: cardInnerWidth).isActive = true
-        contentSection.widthAnchor.constraint(equalToConstant: innerWidth).isActive = true
+        _ = makeFixedWidthConstraint(contentScroll, offset: -20)
+        _ = makeFixedWidthConstraint(contentSection, offset: 0)
         updateContentCardPresentation()
         stack.addArrangedSubview(contentSection)
 
         // 主指令输入框（自动聚焦，空态显示占位提示）
-        instructionScroll.widthAnchor.constraint(equalToConstant: innerWidth).isActive = true
+        _ = makeFixedWidthConstraint(instructionScroll, offset: 0)
         instructionScroll.layer?.cornerRadius = 8
         instructionScroll.layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.75).cgColor
         if let placeholderView = instructionTextView as? PlaceholderTextView {
@@ -677,7 +974,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         instructionSection.alignment = .leading
         instructionSection.spacing = 6
         instructionSection.translatesAutoresizingMaskIntoConstraints = false
-        instructionSection.widthAnchor.constraint(equalToConstant: innerWidth).isActive = true
+        _ = makeFixedWidthConstraint(instructionSection, offset: 0)
         stack.addArrangedSubview(instructionSection)
 
         sendButton.target = self
@@ -726,7 +1023,9 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         footerInfo.alignment = .leading
         footerInfo.spacing = 3
         footerInfo.translatesAutoresizingMaskIntoConstraints = false
-        footerInfo.widthAnchor.constraint(lessThanOrEqualToConstant: footerInfoMaxWidth).isActive = true
+        let footerInfoLimit = footerInfo.widthAnchor.constraint(lessThanOrEqualToConstant: footerInfoMaxWidth)
+        footerInfoLimit.isActive = true
+        footerInfoWidthConstraint = footerInfoLimit
 
         let footerSpacer = NSView()
         footerSpacer.setContentHuggingPriority(.init(1), for: .horizontal)
@@ -736,16 +1035,16 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         footerRow.spacing = 6
         footerRow.alignment = .centerY
         footerRow.translatesAutoresizingMaskIntoConstraints = false
-        footerRow.widthAnchor.constraint(equalToConstant: innerWidth).isActive = true
+        _ = makeFixedWidthConstraint(footerRow, offset: 0)
 
         // 快捷键提示独立占一行整宽，460pt 最小宽度下也不会被按钮挤压截断。
-        shortcutHintLabel.widthAnchor.constraint(equalToConstant: innerWidth).isActive = true
+        _ = makeFixedWidthConstraint(shortcutHintLabel, offset: 0)
         let footerContainer = NSStackView(views: [footerRow, shortcutHintLabel])
         footerContainer.orientation = .vertical
         footerContainer.alignment = .leading
         footerContainer.spacing = 3
         footerContainer.translatesAutoresizingMaskIntoConstraints = false
-        footerContainer.widthAnchor.constraint(equalToConstant: innerWidth).isActive = true
+        _ = makeFixedWidthConstraint(footerContainer, offset: 0)
         stack.addArrangedSubview(footerContainer)
 
         NSLayoutConstraint.activate([
@@ -754,12 +1053,15 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
             stack.topAnchor.constraint(equalTo: effect.topAnchor, constant: ComposePanelController.horizontalPadding),
             stack.bottomAnchor.constraint(equalTo: effect.bottomAnchor, constant: -ComposePanelController.horizontalPadding),
         ])
-        for view in stack.arrangedSubviews {
-            view.widthAnchor.constraint(lessThanOrEqualToConstant: innerWidth).isActive = true
+        stackWidthCapConstraints = stack.arrangedSubviews.map { view in
+            let constraint = view.widthAnchor.constraint(lessThanOrEqualToConstant: innerWidth)
+            constraint.isActive = true
+            return constraint
         }
 
         panel.contentView = effect
         panel.initialFirstResponder = instructionTextView
+        updateWindowControlState()
         effect.layoutSubtreeIfNeeded()
         panel.setContentSize(effect.fittingSize)
     }
@@ -882,7 +1184,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         }
     }
 
-    private static func makeTextView(height: CGFloat, font: NSFont) -> (scroll: NSScrollView, textView: PlaceholderTextView) {
+    private static func makeTextView(height: CGFloat, font: NSFont) -> (scroll: NSScrollView, textView: PlaceholderTextView, heightConstraint: NSLayoutConstraint) {
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
@@ -894,7 +1196,8 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         scroll.layer?.borderWidth = 1
         scroll.layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.8).cgColor
         scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.heightAnchor.constraint(equalToConstant: max(44, height)).isActive = true
+        let heightConstraint = scroll.heightAnchor.constraint(equalToConstant: max(44, height))
+        heightConstraint.isActive = true
 
         let textView = PlaceholderTextView()
         textView.isRichText = false
@@ -913,7 +1216,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         textView.textContainer?.widthTracksTextView = true
         textView.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
         scroll.documentView = textView
-        return (scroll, textView)
+        return (scroll, textView, heightConstraint)
     }
 
     // MARK: 显示
@@ -955,8 +1258,249 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
 
     /// 关掉并从 NSApp 的窗口列表里摘掉，别让每次派活都留下一个空窗口对象。
     func close() {
+        isMinimized = false
         removeEscapeMonitor()
         panel.close()
+    }
+
+    // MARK: 窗口按钮：关闭 / 最小化 / 最大化·还原
+
+    /// 关闭按钮与 Esc/取消同语义：发送中返回 .blockedWhileSending 并提示，正常关闭走 cancel() 清理与焦点归还路径。
+    @discardableResult
+    func requestWindowClose() -> EscAction {
+        if sending {
+            showSendingEscapeNotice()
+            return .blockedWhileSending
+        }
+        cancel()
+        return .closePanel
+    }
+
+    /// 收起面板但保留草稿与截图。accessory App（默认无 Dock 图标）无法依赖系统最小化到 Dock 再恢复，
+    /// 这里用显式的可恢复收起态（orderOut + isMinimized），由 AppDelegate 从菜单栏/唤起快捷键/Orca 插件再次唤起时还原。
+    @discardableResult
+    func minimize(activate: Bool = true) -> Bool {
+        if sending {
+            showSendingEscapeNotice()
+            return false
+        }
+        guard !cancelled else { return false }
+        if isMinimized { return true }
+        isMinimized = true
+        removeEscapeMonitor()
+        panel.orderOut(nil)
+        updateWindowControlState()
+        if activate && !AppProcessGuard.isProhibited {
+            delegate?.composePanelDidMinimize(self)
+        }
+        return true
+    }
+
+    /// 从收起态恢复：重新夹进当前屏 visibleFrame，保持原缩放态/草稿，并可在真实运行时重新激活、聚焦指令框、装回 Esc 监听。
+    @discardableResult
+    func restoreFromMinimize(activate: Bool = true) -> Bool {
+        guard isMinimized, !cancelled else { return false }
+        isMinimized = false
+        if panel.isMiniaturized { panel.deminiaturize(nil) }
+        let visible = zoomVisibleFrame()
+        if isZoomed {
+            let target = ComposePanelController.zoomedFrame(in: visible)
+            layoutForZoomedFrame(target.size)
+            panel.setFrame(target, display: false)
+        } else {
+            let defaultInner = ComposePanelController.width - ComposePanelController.horizontalPadding * 2
+            applyWidthConstraints(forPanelWidth: ComposePanelController.width)
+            resetBaseScrollHeights(zoomed: false, innerWidth: defaultInner)
+            effectView.layoutSubtreeIfNeeded()
+            let fitted = effectView.fittingSize
+            if fitted.height >= 120 {
+                let newSize = CGSize(width: ComposePanelController.width, height: fitted.height)
+                panel.setContentSize(newSize)
+                let referenceFrame = normalFrameBeforeZoom ?? panel.frame
+                let origin = ScreenGeometry.panelRefitOrigin(
+                    currentFrame: referenceFrame,
+                    newSize: newSize,
+                    visibleFrame: visible,
+                    margin: 8
+                )
+                panel.setFrameOrigin(origin)
+            } else {
+                let origin = ScreenGeometry.panelRefitOrigin(
+                    currentFrame: panel.frame,
+                    newSize: panel.frame.size,
+                    visibleFrame: visible,
+                    margin: 8
+                )
+                panel.setFrameOrigin(origin)
+            }
+        }
+        panel.layoutIfNeeded()
+        effectView.layoutSubtreeIfNeeded()
+        updateWindowControlState()
+        if activate {
+            if !AppProcessGuard.isProhibited {
+                needsInitialInstructionFocus = true
+                AppActivation.activateCurrentApp()
+                panel.makeKeyAndOrderFront(nil)
+                panel.orderFrontRegardless()
+                placeCursorInInstructionInput()
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.panel.isVisible, !self.isMinimized else { return }
+                    self.focusInstructionInputIfNeeded()
+                }
+            }
+            installEscapeMonitor()
+        }
+        return true
+    }
+
+    /// 最大化到当前屏 visibleFrame（留 12pt 边距）或还原为默认 460 宽自适应高度。
+    @discardableResult
+    func toggleZoom() -> Bool {
+        if sending {
+            showSendingEscapeNotice()
+            return false
+        }
+        guard !cancelled, !isMinimized else { return false }
+        if isZoomed {
+            exitZoomedMode()
+        } else {
+            enterZoomedMode()
+        }
+        updateWindowControlState()
+        return true
+    }
+
+    private func zoomVisibleFrame() -> CGRect {
+        if let override = testVisibleFrameOverride { return override }
+        if let screen = ScreenGeometry.screenContaining(rect: panel.frame, in: NSScreen.screens) {
+            return screen.visibleFrame
+        }
+        if let screen = ScreenGeometry.screenContaining(point: NSEvent.mouseLocation, in: NSScreen.screens) {
+            return screen.visibleFrame
+        }
+        if let screen = NSScreen.main { return screen.visibleFrame }
+        if let screen = NSScreen.screens.first { return screen.visibleFrame }
+        return CGRect(x: 0, y: 0, width: 1440, height: 900)
+    }
+
+    private func applyWidthConstraints(forPanelWidth width: CGFloat) {
+        let inner = max(1, width - ComposePanelController.horizontalPadding * 2)
+        for item in widthEqualityConstraints {
+            item.constraint.constant = max(1, inner + item.offset)
+        }
+        for constraint in stackWidthCapConstraints {
+            constraint.constant = inner
+        }
+        headerWidthConstraint?.constant = inner
+        let footerInfoMaxWidth = max(80, inner - 146)
+        footerInfoWidthConstraint?.constant = footerInfoMaxWidth
+        statusLabel.preferredMaxLayoutWidth = footerInfoMaxWidth
+        shortcutHintLabel.preferredMaxLayoutWidth = inner
+    }
+
+    private func updateScreenshotThumb(zoomed: Bool, cardInnerWidth: CGFloat) {
+        guard let thumb = screenshotThumbView,
+              let widthConstraint = screenshotThumbWidthConstraint,
+              let heightConstraint = screenshotThumbHeightConstraint else { return }
+        let size = screenshotImageSize.width > 0 && screenshotImageSize.height > 0
+            ? screenshotImageSize
+            : CGSize(width: 16, height: 9)
+        let maxWidth: CGFloat = zoomed ? min(max(240, cardInnerWidth * 0.42), 520) : 112
+        let maxHeight: CGFloat = zoomed ? 220 : 64
+        let scale = min(maxWidth / size.width, maxHeight / size.height)
+        let minWidth: CGFloat = zoomed ? 64 : 40
+        let minHeight: CGFloat = zoomed ? 48 : 24
+        widthConstraint.constant = max(minWidth, (size.width * scale).rounded())
+        heightConstraint.constant = max(minHeight, (size.height * scale).rounded())
+        thumb.needsDisplay = true
+    }
+
+    private func resetBaseScrollHeights(zoomed: Bool, innerWidth: CGFloat) {
+        let cardInnerWidth = max(1, innerWidth - 20)
+        let contentWidth = max(1, cardInnerWidth - 16)
+        contentScrollHeightConstraint?.constant = max(
+            44,
+            TextMetrics.height(contentTextView.string, width: contentWidth, font: previewFont, maxLines: 4)
+        )
+        instructionScrollHeightConstraint?.constant = 78
+        windowTextPreviewHeightConstraint?.constant = 72
+        updateScreenshotThumb(zoomed: zoomed, cardInnerWidth: cardInnerWidth)
+    }
+
+    private func allocateFlexibleHeights(extra: CGFloat) {
+        var flex: [(constraint: NSLayoutConstraint, weight: CGFloat)] = []
+        if let c = instructionScrollHeightConstraint { flex.append((c, 3)) }
+        if !windowTextSection.isHidden, let c = windowTextPreviewHeightConstraint { flex.append((c, 2.5)) }
+        if !contentSection.isHidden, let c = contentScrollHeightConstraint { flex.append((c, 2.5)) }
+        guard !flex.isEmpty else { return }
+        if extra >= 0 {
+            let totalWeight = flex.reduce(CGFloat(0)) { $0 + $1.weight }
+            var remaining = extra
+            for (index, item) in flex.enumerated() {
+                let share = index == flex.count - 1 ? remaining : extra * item.weight / totalWeight
+                item.constraint.constant += share
+                remaining -= share
+            }
+        } else {
+            var deficit = -extra
+            for item in flex.reversed() {
+                let minimumHeight: CGFloat = 44
+                let reducible = max(0, item.constraint.constant - minimumHeight)
+                let cut = min(reducible, deficit)
+                item.constraint.constant -= cut
+                deficit -= cut
+                if deficit <= 0.01 { break }
+            }
+        }
+    }
+
+    private func layoutForZoomedFrame(_ size: CGSize) {
+        applyWidthConstraints(forPanelWidth: size.width)
+        resetBaseScrollHeights(zoomed: true, innerWidth: size.width - ComposePanelController.horizontalPadding * 2)
+        effectView.layoutSubtreeIfNeeded()
+        let naturalHeight = effectView.fittingSize.height
+        allocateFlexibleHeights(extra: size.height - naturalHeight)
+        effectView.layoutSubtreeIfNeeded()
+        let fittedHeight = effectView.fittingSize.height
+        let delta = size.height - fittedHeight
+        if abs(delta) > 0.05, let instructionHeight = instructionScrollHeightConstraint {
+            instructionHeight.constant = max(44, instructionHeight.constant + delta)
+            effectView.layoutSubtreeIfNeeded()
+        }
+    }
+
+    private func enterZoomedMode() {
+        let target = ComposePanelController.zoomedFrame(in: zoomVisibleFrame())
+        normalFrameBeforeZoom = panel.frame
+        isZoomed = true
+        layoutForZoomedFrame(target.size)
+        panel.setFrame(target, display: true)
+        panel.layoutIfNeeded()
+        effectView.layoutSubtreeIfNeeded()
+    }
+
+    private func exitZoomedMode() {
+        let referenceFrame = normalFrameBeforeZoom ?? panel.frame
+        isZoomed = false
+        let defaultInner = ComposePanelController.width - ComposePanelController.horizontalPadding * 2
+        applyWidthConstraints(forPanelWidth: ComposePanelController.width)
+        resetBaseScrollHeights(zoomed: false, innerWidth: defaultInner)
+        effectView.layoutSubtreeIfNeeded()
+        let fitted = effectView.fittingSize
+        let newSize = CGSize(width: ComposePanelController.width, height: max(120, fitted.height))
+        panel.setContentSize(newSize)
+        let visible = zoomVisibleFrame()
+        let origin = ScreenGeometry.panelRefitOrigin(
+            currentFrame: referenceFrame,
+            newSize: newSize,
+            visibleFrame: visible,
+            margin: 8
+        )
+        panel.setFrameOrigin(origin)
+        normalFrameBeforeZoom = nil
+        panel.layoutIfNeeded()
+        effectView.layoutSubtreeIfNeeded()
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
@@ -1135,6 +1679,18 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         refitPanelSize()
     }
 
+    @objc private func closeWindowClicked() {
+        _ = requestWindowClose()
+    }
+
+    @objc private func minimizeWindowClicked() {
+        _ = minimize()
+    }
+
+    @objc private func zoomWindowClicked() {
+        _ = toggleZoom()
+    }
+
     @objc private func regionCaptureClicked() {
         guard !sending, !queued else { return }
         let snapshot = ComposeDraftSnapshot(
@@ -1203,6 +1759,14 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
     }
 
     private func refitPanelSize() {
+        if isMinimized { return }
+        if isZoomed {
+            let currentSize = panel.frame.size
+            layoutForZoomedFrame(currentSize)
+            panel.layoutIfNeeded()
+            effectView.layoutSubtreeIfNeeded()
+            return
+        }
         let oldFrame = panel.frame
         effectView.layoutSubtreeIfNeeded()
         let size = effectView.fittingSize
@@ -1248,6 +1812,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         cancelButton.isEnabled = false
         regionCaptureButton.isEnabled = false
         removeScreenshotButton.isEnabled = false
+        updateWindowControlState()
         setStatus(newChat ? "正在新建会话发送…" : "正在发送到入口会话…", error: false)
 
         // 只把 AppShot 上下文写进临时 JSON sidecar（不把大段 AX 文本塞 argv）；写入失败则优雅降级成纯截图。
@@ -1283,6 +1848,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         cancelButton.isEnabled = true
         regionCaptureButton.isEnabled = !queued
         removeScreenshotButton.isEnabled = !queued
+        updateWindowControlState()
         onSendFinished?()
         // 若已通过其他路径关闭，不再回写界面，也不要把面板弹回来。
         guard !cancelled else { return }
