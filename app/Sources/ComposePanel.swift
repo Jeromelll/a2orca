@@ -490,6 +490,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
     private var screenshotThumbView: NSImageView?
     private var screenshotThumbWidthConstraint: NSLayoutConstraint?
     private var screenshotThumbHeightConstraint: NSLayoutConstraint?
+    private var screenshotFileLabel: NSTextField?
     private var screenshotImageSize: CGSize = .zero
 
     private static let width: CGFloat = 460
@@ -946,43 +947,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         screenshotSection.addArrangedSubview(shotHeader)
 
         if let screenshot = currentScreenshot {
-            let maxWidth: CGFloat = 112
-            let maxHeight: CGFloat = 64
-            let image = NSImage(contentsOf: screenshot)
-            let rawSize = image?.size ?? CGSize(width: 16, height: 9)
-            let imageSize = rawSize.width > 0 && rawSize.height > 0 ? rawSize : CGSize(width: 16, height: 9)
-            screenshotImageSize = imageSize
-            let scale = min(maxWidth / imageSize.width, maxHeight / imageSize.height)
-            let thumb = NSImageView()
-            thumb.image = image
-            thumb.imageScaling = .scaleProportionallyUpOrDown
-            thumb.wantsLayer = true
-            thumb.layer?.cornerRadius = 5
-            thumb.layer?.borderWidth = 1
-            thumb.layer?.borderColor = NSColor.separatorColor.cgColor
-            thumb.translatesAutoresizingMaskIntoConstraints = false
-            let thumbWidth = thumb.widthAnchor.constraint(equalToConstant: max(40, (imageSize.width * scale).rounded()))
-            let thumbHeight = thumb.heightAnchor.constraint(equalToConstant: max(24, (imageSize.height * scale).rounded()))
-            thumbWidth.isActive = true
-            thumbHeight.isActive = true
-            screenshotThumbView = thumb
-            screenshotThumbWidthConstraint = thumbWidth
-            screenshotThumbHeightConstraint = thumbHeight
-
-            let fileLabel = NSTextField(labelWithString: screenshot.lastPathComponent)
-            fileLabel.font = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .regular)
-            fileLabel.textColor = .secondaryLabelColor
-            fileLabel.lineBreakMode = .byTruncatingMiddle
-            fileLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-            let shotRow = NSStackView(views: [thumb, fileLabel])
-            shotRow.orientation = .horizontal
-            shotRow.spacing = 10
-            shotRow.alignment = .centerY
-            shotRow.translatesAutoresizingMaskIntoConstraints = false
-            _ = makeFixedWidthConstraint(shotRow, offset: -20)
-            screenshotPreviewRow = shotRow
-            screenshotSection.addArrangedSubview(shotRow)
+            installOrUpdateScreenshotPreview(for: screenshot)
         } else if context.keepScreenshotHeaderWhenEmpty {
             screenshotBadgeLabel.stringValue = "未附截图"
             removeScreenshotButton.isHidden = true
@@ -1433,12 +1398,14 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         effectView.layoutSubtreeIfNeeded()
         updateWindowControlState()
         if activate {
+            needsInitialInstructionFocus = true
             if !AppProcessGuard.isProhibited {
-                needsInitialInstructionFocus = true
                 AppActivation.activateCurrentApp()
                 panel.makeKeyAndOrderFront(nil)
                 panel.orderFrontRegardless()
-                placeCursorInInstructionInput()
+            }
+            placeCursorInInstructionInput()
+            if !AppProcessGuard.isProhibited {
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.panel.isVisible, !self.isMinimized else { return }
                     self.focusInstructionInputIfNeeded()
@@ -1447,6 +1414,95 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
             installEscapeMonitor()
         }
         return true
+    }
+
+    /// 复用同一面板回收框选截图：替换截图并清掉原窗口上下文，保留草稿、缩放态与面板身份。
+    func applyRegionCaptureScreenshot(_ url: URL) {
+        let old = currentScreenshot
+        currentScreenshot = url
+        currentScreenshotKind = .regionSelection
+        currentWindowTitle = ""
+        currentAppshot = nil
+        visionGeneration &+= 1
+        installOrUpdateScreenshotPreview(for: url)
+        updateWindowTitleLabel()
+        refreshWindowTextPreview(refit: false)
+        updateRegionCaptureButtonToolTip()
+        updateContentCardPresentation()
+        if !isMinimized { refitPanelSize() }
+        if old != url { Screenshot.remove(old) }
+    }
+
+    /// 框选返回时更新提示行；nil 清空旧状态，保持与新建面板返回一致。
+    func showRegionCaptureNotice(_ notice: String?) {
+        if let notice, !notice.isEmpty {
+            setNotice(notice)
+        } else {
+            statusLabel.stringValue = ""
+            statusLabel.textColor = .secondaryLabelColor
+            statusLabel.isHidden = true
+            if !isMinimized { refitPanelSize() }
+        }
+    }
+
+    private func installOrUpdateScreenshotPreview(for screenshot: URL) {
+        let image = NSImage(contentsOf: screenshot)
+        let rawSize = image?.size ?? CGSize(width: 16, height: 9)
+        let imageSize = rawSize.width > 0 && rawSize.height > 0 ? rawSize : CGSize(width: 16, height: 9)
+        screenshotImageSize = imageSize
+        let maxWidth: CGFloat = 112
+        let maxHeight: CGFloat = 64
+        let scale = min(maxWidth / imageSize.width, maxHeight / imageSize.height)
+        let thumbWidthValue = max(40, (imageSize.width * scale).rounded())
+        let thumbHeightValue = max(24, (imageSize.height * scale).rounded())
+
+        if let thumb = screenshotThumbView,
+           let thumbWidth = screenshotThumbWidthConstraint,
+           let thumbHeight = screenshotThumbHeightConstraint,
+           let row = screenshotPreviewRow {
+            thumb.image = image
+            thumbWidth.constant = thumbWidthValue
+            thumbHeight.constant = thumbHeightValue
+            thumb.needsDisplay = true
+            screenshotFileLabel?.stringValue = screenshot.lastPathComponent
+            row.isHidden = false
+        } else {
+            let thumb = NSImageView()
+            thumb.image = image
+            thumb.imageScaling = .scaleProportionallyUpOrDown
+            thumb.wantsLayer = true
+            thumb.layer?.cornerRadius = 5
+            thumb.layer?.borderWidth = 1
+            thumb.layer?.borderColor = NSColor.separatorColor.cgColor
+            thumb.translatesAutoresizingMaskIntoConstraints = false
+            let thumbWidth = thumb.widthAnchor.constraint(equalToConstant: thumbWidthValue)
+            let thumbHeight = thumb.heightAnchor.constraint(equalToConstant: thumbHeightValue)
+            thumbWidth.isActive = true
+            thumbHeight.isActive = true
+            screenshotThumbView = thumb
+            screenshotThumbWidthConstraint = thumbWidth
+            screenshotThumbHeightConstraint = thumbHeight
+
+            let fileLabel = NSTextField(labelWithString: screenshot.lastPathComponent)
+            fileLabel.font = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .regular)
+            fileLabel.textColor = .secondaryLabelColor
+            fileLabel.lineBreakMode = .byTruncatingMiddle
+            fileLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            screenshotFileLabel = fileLabel
+
+            let shotRow = NSStackView(views: [thumb, fileLabel])
+            shotRow.orientation = .horizontal
+            shotRow.spacing = 10
+            shotRow.alignment = .centerY
+            shotRow.translatesAutoresizingMaskIntoConstraints = false
+            _ = makeFixedWidthConstraint(shotRow, offset: -20)
+            screenshotPreviewRow = shotRow
+            let insertIndex = min(1, screenshotSection.arrangedSubviews.count)
+            screenshotSection.insertArrangedSubview(shotRow, at: insertIndex)
+        }
+        screenshotPreviewRow?.isHidden = false
+        screenshotSection.isHidden = false
+        removeScreenshotButton.isHidden = false
     }
 
     /// 最大化到当前屏 visibleFrame（留 12pt 边距）或还原为默认 460 宽自适应高度。

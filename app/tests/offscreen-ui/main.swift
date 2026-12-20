@@ -5652,12 +5652,13 @@ do {
             capturedSkip = skip
         }
         delegate.testTriggerManualShot()
-        check("3.5.1 AppDelegate triggerManualShot：最小化态先恢复同一面板并继续进入框选截图，而非只恢复就结束",
-              !controller.testIsMinimized && delegate.testComposePanel === controller
+        check("3.5.1 AppDelegate triggerManualShot：最小化态保持隐藏进入框选并继续执行截图动作，不先恢复上屏",
+              controller.testIsMinimized && !controller.testPanel.isVisible
+                && delegate.testComposePanel === controller
                 && controller.testInstructionTextView.string == "最小化保留的 AppDelegate 草稿"
                 && captureCount == 1
                 && capturedSource?.processIdentifier == capturedRestore?.processIdentifier,
-              "minimized=\(controller.testIsMinimized) captures=\(captureCount) skip=\(String(describing: capturedSkip))")
+              "minimized=\(controller.testIsMinimized) visible=\(controller.testPanel.isVisible) captures=\(captureCount) skip=\(String(describing: capturedSkip))")
         controller.close()
         delegate.testComposePanel = nil
 
@@ -5682,6 +5683,281 @@ do {
         check("3.5.1 AppDelegate triggerManualShot：旧面板恢复失败返回 false 也不吞掉框选动作",
               captureCount == 1 && delegate.testComposePanel == nil,
               "captures=\(captureCount) nil=\(delegate.testComposePanel == nil)")
+
+        // 真实框选路径（不注入 testManualShotCaptureHandler）：
+        // 最小化面板保持隐藏到框选完成，选完复用同一控制器/面板回收结果与草稿，不关闭重建。
+        do {
+            let oldShot = v22TmpDir.appendingPathComponent("min-region-old.png")
+            let newShot = v22TmpDir.appendingPathComponent("min-region-new.png")
+            try? FileManager.default.removeItem(at: oldShot)
+            try? FileManager.default.removeItem(at: newShot)
+            try? FileManager.default.copyItem(at: windowPng, to: oldShot)
+            let appshot = AppShotContext(appName: "Safari", bundleId: "com.apple.Safari", windowTitle: "Long Window", axStatus: .ok, axText: windowText)
+            let (regionController, regionSpy) = makeWindowTestController(screenshot: oldShot, appshot: appshot)
+            regionController.testInstructionTextView.string = "最小化框选保留草稿"
+            regionController.toggleZoom()
+            _ = regionController.minimize(activate: false)
+            let shiftedVisible = CGRect(x: -1280, y: 0, width: 1280, height: 800)
+            regionController.testVisibleFrameOverride = shiftedVisible
+            delegate.testComposePanel = regionController
+            delegate.testManualShotPermissionProvider = { true }
+            delegate.testScreenCapturePermissionProvider = { true }
+            delegate.testManualShotCaptureHandler = nil
+            var overlayMinimized = false
+            var overlayVisible = true
+            var overlaySame = false
+            var overlayCancelled = true
+            var overlayActive = false
+            var overlayOldExists = false
+            var pendingCompletion: ((CGRect?) -> Void)?
+            delegate.testOverlayBeginHandler = { _, completion in
+                pendingCompletion = completion
+                overlayMinimized = regionController.testIsMinimized
+                overlayVisible = regionController.testPanel.isVisible
+                overlaySame = delegate.testComposePanel === regionController
+                overlayCancelled = regionController.isCancelled
+                overlayActive = delegate.testHasActiveOverlay
+                overlayOldExists = FileManager.default.fileExists(atPath: oldShot.path)
+            }
+            var captureRect: CGRect?
+            var oldExistedAtCapture = false
+            var regionCaptureCount = 0
+            delegate.testScreenshotCaptureProvider = { rect in
+                regionCaptureCount += 1
+                captureRect = rect
+                oldExistedAtCapture = FileManager.default.fileExists(atPath: oldShot.path)
+                try? FileManager.default.removeItem(at: newShot)
+                try? FileManager.default.copyItem(at: windowPng, to: newShot)
+                return newShot
+            }
+            delegate.testTriggerManualShot()
+            check("3.5.1 AppDelegate 最小化框选：进入遮罩时面板仍隐藏且未恢复上屏（避免被 screencapture 截入）",
+                  pendingCompletion != nil
+                    && overlayMinimized && !overlayVisible && overlaySame && !overlayCancelled
+                    && overlayActive && overlayOldExists,
+                  "minimized=\(overlayMinimized) visible=\(overlayVisible) same=\(overlaySame) cancelled=\(overlayCancelled) overlay=\(overlayActive) old=\(overlayOldExists)")
+            let targetRect = CGRect(x: 100, y: 120, width: 220, height: 140)
+            pendingCompletion?(targetRect)
+            let finished = waitUntil(timeout: 2.0) {
+                !delegate.testHasActiveOverlay
+                    && !regionController.testIsMinimized
+                    && regionController.testCurrentScreenshotURL == newShot
+            }
+            let expectedZoomFrame = ComposePanelController.zoomedFrame(in: shiftedVisible)
+            check("3.5.1 AppDelegate 最小化框选成功：回到同一 controller/面板并保留草稿/缩放态，按当前屏夹回并聚焦",
+                  finished
+                    && delegate.testComposePanel === regionController
+                    && !regionController.isCancelled && regionSpy.cancelCount == 0
+                    && regionController.testInstructionTextView.string == "最小化框选保留草稿"
+                    && regionController.testContentTextView.string == selectedText
+                    && regionController.testIsZoomed
+                    && regionController.testCurrentScreenshotURL == newShot
+                    && FileManager.default.fileExists(atPath: newShot.path)
+                    && regionCaptureCount == 1 && captureRect == targetRect
+                    && oldExistedAtCapture
+                    && !regionController.testWindowTextSectionVisible
+                    && regionController.testScreenshotBadgeText == "框选截图"
+                    && regionController.hasActiveEscapeMonitor
+                    && regionController.testPanel.firstResponder === regionController.testInstructionTextView
+                    && abs(regionController.testPanel.frame.minX - expectedZoomFrame.minX) < 0.5
+                    && abs(regionController.testPanel.frame.minY - expectedZoomFrame.minY) < 0.5
+                    && abs(regionController.testPanel.frame.width - expectedZoomFrame.width) < 0.5
+                    && abs(regionController.testPanel.frame.height - expectedZoomFrame.height) < 0.5,
+                  "finished=\(finished) same=\(delegate.testComposePanel === regionController) cancel=\(regionSpy.cancelCount) shot=\(String(describing: regionController.testCurrentScreenshotURL)) frame=\(regionController.testPanel.frame) expected=\(expectedZoomFrame) frOK=\(regionController.testPanel.firstResponder === regionController.testInstructionTextView)")
+            regionController.close()
+            delegate.testComposePanel = nil
+            delegate.testOverlayBeginHandler = nil
+            delegate.testScreenshotCaptureProvider = nil
+            delegate.testManualShotPermissionProvider = nil
+            delegate.testScreenCapturePermissionProvider = nil
+        }
+
+        // 最小化框选失败：复用同一面板，原截图文件/窗口文字/草稿/缩放态均保留并提示。
+        do {
+            let oldShot = v22TmpDir.appendingPathComponent("min-region-fail-old.png")
+            try? FileManager.default.removeItem(at: oldShot)
+            try? FileManager.default.copyItem(at: windowPng, to: oldShot)
+            let appshot = AppShotContext(appName: "Safari", bundleId: "com.apple.Safari", windowTitle: "Long Window", axStatus: .ok, axText: windowText)
+            let (failController, failSpy) = makeWindowTestController(screenshot: oldShot, appshot: appshot)
+            failController.testInstructionTextView.string = "失败也保留草稿"
+            failController.toggleZoom()
+            _ = failController.minimize(activate: false)
+            let failVisible = CGRect(x: 0, y: 0, width: 1024, height: 700)
+            failController.testVisibleFrameOverride = failVisible
+            delegate.testComposePanel = failController
+            delegate.testManualShotPermissionProvider = { true }
+            delegate.testScreenCapturePermissionProvider = { true }
+            delegate.testManualShotCaptureHandler = nil
+            var failCompletion: ((CGRect?) -> Void)?
+            var failOverlayMinimized = false
+            delegate.testOverlayBeginHandler = { _, completion in
+                failCompletion = completion
+                failOverlayMinimized = failController.testIsMinimized && !failController.testPanel.isVisible
+            }
+            var failCaptureCount = 0
+            delegate.testScreenshotCaptureProvider = { _ in
+                failCaptureCount += 1
+                return nil
+            }
+            delegate.testTriggerManualShot()
+            failCompletion?(CGRect(x: 10, y: 10, width: 80, height: 80))
+            let failFinished = waitUntil(timeout: 2.0) {
+                !delegate.testHasActiveOverlay && !failController.testIsMinimized
+                    && failController.testStatusText.contains("已保留原截图")
+            }
+            let expectedFailFrame = ComposePanelController.zoomedFrame(in: failVisible)
+            check("3.5.1 AppDelegate 最小化框选失败：复用同一面板，原截图文件/窗口文字/草稿/缩放态保留并提示",
+                  failOverlayMinimized
+                    && failFinished
+                    && delegate.testComposePanel === failController
+                    && !failController.isCancelled && failSpy.cancelCount == 0
+                    && failCaptureCount == 1
+                    && failController.testInstructionTextView.string == "失败也保留草稿"
+                    && failController.testContentTextView.string == selectedText
+                    && failController.testCurrentScreenshotURL == oldShot
+                    && FileManager.default.fileExists(atPath: oldShot.path)
+                    && failController.testWindowTextSectionVisible
+                    && failController.testWindowTextPreviewText == windowText
+                    && failController.testScreenshotBadgeText.contains("含窗口文字")
+                    && failController.testIsZoomed
+                    && failController.hasActiveEscapeMonitor
+                    && failController.testPanel.firstResponder === failController.testInstructionTextView
+                    && abs(failController.testPanel.frame.minX - expectedFailFrame.minX) < 0.5
+                    && abs(failController.testPanel.frame.width - expectedFailFrame.width) < 0.5,
+                  "overlay=\(failOverlayMinimized) finished=\(failFinished) same=\(delegate.testComposePanel === failController) shot=\(String(describing: failController.testCurrentScreenshotURL)) status=\(failController.testStatusText) exists=\(FileManager.default.fileExists(atPath: oldShot.path))")
+            failController.close()
+            delegate.testComposePanel = nil
+            delegate.testOverlayBeginHandler = nil
+            delegate.testScreenshotCaptureProvider = nil
+            delegate.testManualShotPermissionProvider = nil
+            delegate.testScreenCapturePermissionProvider = nil
+        }
+
+        // 最小化框选 Esc 取消：复用同一面板，不采集、不取消、不删原截图，保留窗口文字/草稿/缩放态。
+        do {
+            let oldShot = v22TmpDir.appendingPathComponent("min-region-cancel-old.png")
+            try? FileManager.default.removeItem(at: oldShot)
+            try? FileManager.default.copyItem(at: windowPng, to: oldShot)
+            let appshot = AppShotContext(appName: "Safari", bundleId: "com.apple.Safari", windowTitle: "Long Window", axStatus: .ok, axText: windowText)
+            let (cancelController, cancelSpy) = makeWindowTestController(screenshot: oldShot, appshot: appshot)
+            cancelController.testInstructionTextView.string = "取消也保留草稿"
+            cancelController.toggleZoom()
+            _ = cancelController.minimize(activate: false)
+            let cancelVisible = CGRect(x: 0, y: 0, width: 1180, height: 760)
+            cancelController.testVisibleFrameOverride = cancelVisible
+            delegate.testComposePanel = cancelController
+            delegate.testManualShotPermissionProvider = { true }
+            delegate.testScreenCapturePermissionProvider = { true }
+            delegate.testManualShotCaptureHandler = nil
+            var cancelCompletion: ((CGRect?) -> Void)?
+            var cancelOverlayMinimized = false
+            delegate.testOverlayBeginHandler = { _, completion in
+                cancelCompletion = completion
+                cancelOverlayMinimized = cancelController.testIsMinimized && !cancelController.testPanel.isVisible
+            }
+            var cancelCaptureCount = 0
+            delegate.testScreenshotCaptureProvider = { _ in
+                cancelCaptureCount += 1
+                return nil
+            }
+            delegate.testTriggerManualShot()
+            cancelCompletion?(nil)
+            let cancelFinished = waitUntil(timeout: 2.0) {
+                !delegate.testHasActiveOverlay && !cancelController.testIsMinimized
+            }
+            let expectedCancelFrame = ComposePanelController.zoomedFrame(in: cancelVisible)
+            check("3.5.1 AppDelegate 最小化框选 Esc 取消：复用同一面板，不采集、不取消、不删原截图并保留窗口文字/草稿/缩放态",
+                  cancelOverlayMinimized
+                    && cancelFinished
+                    && delegate.testComposePanel === cancelController
+                    && !cancelController.isCancelled && cancelSpy.cancelCount == 0
+                    && cancelCaptureCount == 0
+                    && cancelController.testInstructionTextView.string == "取消也保留草稿"
+                    && cancelController.testContentTextView.string == selectedText
+                    && cancelController.testCurrentScreenshotURL == oldShot
+                    && FileManager.default.fileExists(atPath: oldShot.path)
+                    && cancelController.testWindowTextSectionVisible
+                    && cancelController.testWindowTextPreviewText == windowText
+                    && cancelController.testIsZoomed
+                    && !cancelController.testStatusVisible
+                    && cancelController.hasActiveEscapeMonitor
+                    && cancelController.testPanel.firstResponder === cancelController.testInstructionTextView
+                    && abs(cancelController.testPanel.frame.minX - expectedCancelFrame.minX) < 0.5
+                    && abs(cancelController.testPanel.frame.width - expectedCancelFrame.width) < 0.5,
+                  "overlay=\(cancelOverlayMinimized) finished=\(cancelFinished) same=\(delegate.testComposePanel === cancelController) captures=\(cancelCaptureCount) shot=\(String(describing: cancelController.testCurrentScreenshotURL)) exists=\(FileManager.default.fileExists(atPath: oldShot.path))")
+            cancelController.close()
+            delegate.testComposePanel = nil
+            delegate.testOverlayBeginHandler = nil
+            delegate.testScreenshotCaptureProvider = nil
+            delegate.testManualShotPermissionProvider = nil
+            delegate.testScreenCapturePermissionProvider = nil
+        }
+
+        // 面板内点「框选」按钮：同样不关闭重建，选完由同一 controller 回收新截图与草稿。
+        do {
+            let oldShot = v22TmpDir.appendingPathComponent("panel-region-old.png")
+            let newShot = v22TmpDir.appendingPathComponent("panel-region-new.png")
+            try? FileManager.default.removeItem(at: oldShot)
+            try? FileManager.default.removeItem(at: newShot)
+            try? FileManager.default.copyItem(at: windowPng, to: oldShot)
+            let appshot = AppShotContext(appName: "Safari", bundleId: "com.apple.Safari", windowTitle: "Long Window", axStatus: .ok, axText: windowText)
+            let (panelController, panelSpy) = makeWindowTestController(screenshot: oldShot, appshot: appshot)
+            panelController.testInstructionTextView.string = "面板框选保留草稿"
+            panelController.toggleZoom()
+            delegate.testComposePanel = panelController
+            delegate.testWireRegionCaptureHandler(for: panelController)
+            delegate.testScreenCapturePermissionProvider = { true }
+            delegate.testManualShotCaptureHandler = nil
+            var panelCompletion: ((CGRect?) -> Void)?
+            var panelOverlayMinimized = false
+            var panelOverlayVisible = true
+            var panelOverlaySame = false
+            var panelOverlayCancelled = true
+            var panelOverlayActive = false
+            delegate.testOverlayBeginHandler = { _, completion in
+                panelCompletion = completion
+                panelOverlayMinimized = panelController.testIsMinimized
+                panelOverlayVisible = panelController.testPanel.isVisible
+                panelOverlaySame = delegate.testComposePanel === panelController
+                panelOverlayCancelled = panelController.isCancelled
+                panelOverlayActive = delegate.testHasActiveOverlay
+            }
+            delegate.testScreenshotCaptureProvider = { _ in
+                try? FileManager.default.removeItem(at: newShot)
+                try? FileManager.default.copyItem(at: windowPng, to: newShot)
+                return newShot
+            }
+            panelController.testRegionCaptureButton.performClick(nil)
+            check("3.5.1 AppDelegate 面板「框选」：进入遮罩时收起隐藏，原控制器未关闭/取消",
+                  panelCompletion != nil
+                    && panelOverlayMinimized && !panelOverlayVisible && panelOverlaySame
+                    && !panelOverlayCancelled && panelOverlayActive,
+                  "minimized=\(panelOverlayMinimized) visible=\(panelOverlayVisible) same=\(panelOverlaySame) cancelled=\(panelOverlayCancelled) overlay=\(panelOverlayActive)")
+            panelCompletion?(CGRect(x: 20, y: 20, width: 160, height: 100))
+            let panelFinished = waitUntil(timeout: 2.0) {
+                !delegate.testHasActiveOverlay && !panelController.testIsMinimized
+                    && panelController.testCurrentScreenshotURL == newShot
+            }
+            check("3.5.1 AppDelegate 面板「框选」成功：复用同一 controller/面板回收新图与草稿，不关闭重建",
+                  panelFinished
+                    && delegate.testComposePanel === panelController
+                    && !panelController.isCancelled && panelSpy.cancelCount == 0
+                    && panelController.testInstructionTextView.string == "面板框选保留草稿"
+                    && panelController.testContentTextView.string == selectedText
+                    && panelController.testIsZoomed
+                    && panelController.testCurrentScreenshotURL == newShot
+                    && FileManager.default.fileExists(atPath: newShot.path)
+                    && !panelController.testWindowTextSectionVisible
+                    && panelController.testScreenshotBadgeText == "框选截图"
+                    && panelController.hasActiveEscapeMonitor
+                    && panelController.testPanel.firstResponder === panelController.testInstructionTextView,
+                  "finished=\(panelFinished) same=\(delegate.testComposePanel === panelController) cancel=\(panelSpy.cancelCount) shot=\(String(describing: panelController.testCurrentScreenshotURL)) frOK=\(panelController.testPanel.firstResponder === panelController.testInstructionTextView)")
+            panelController.close()
+            delegate.testComposePanel = nil
+            delegate.testOverlayBeginHandler = nil
+            delegate.testScreenshotCaptureProvider = nil
+            delegate.testScreenCapturePermissionProvider = nil
+        }
     }
 }
 

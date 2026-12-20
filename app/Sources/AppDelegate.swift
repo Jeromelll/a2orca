@@ -522,17 +522,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
     }
 
     private func triggerManualShot() {
-        // 最小化收起态下点「框选截图」：先检查常规阻塞，再恢复同一面板（保留草稿），然后继续进入框选遮罩。
-        // 恢复完必须继续执行截图语义，不能把「框选截图」变成只恢复面板。
+        // 最小化收起态下点「框选截图」：不要在截图前把面板恢复上屏，否则真实 screencapture 会把面板截进选区；
+        // 面板保持隐藏直到框选完成，选完由同一控制器回收结果与草稿。
         guard !isBlocked(), !triggerCoordinator.isReading else { return }
-        if composePanel?.isMinimized == true {
-            _ = restoreMinimizedComposePanelIfNeeded()
-        }
         let frontmost = NSWorkspace.shared.frontmostApplication
         let frontmostIsSelf = isSelfApplication(frontmost)
         let resolvedExternal = externalAppTracker.resolveTargetApp(frontmost: frontmost)
+        let minimizedPanel: ComposePanelController?
+        if let panel = composePanel, panel.isMinimized {
+            if panel.isCancelled {
+                // 过期/已取消的收起面板不参与复用，清掉引用避免残留。
+                panel.close()
+                composePanel = nil
+                minimizedPanel = nil
+            } else {
+                minimizedPanel = panel
+            }
+        } else {
+            minimizedPanel = nil
+        }
 
         let granted = testManualShotPermissionProvider?()
+            ?? testScreenCapturePermissionProvider?()
             ?? (Permissions.requestScreenCaptureIfNeeded() && Permissions.screenCaptureGranted)
         guard granted else {
             SystemNotifier.post(
@@ -543,33 +554,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         }
 
         if let handler = testManualShotCaptureHandler {
-            handler(resolvedExternal, resolvedExternal, frontmostIsSelf)
+            handler(resolvedExternal, resolvedExternal, frontmostIsSelf || minimizedPanel != nil)
             return
         }
         // 手动从菜单栏/控制台点「框选截图」：前台若是本 App，则使用最近外部前台应用作为来源与焦点归还目标。
-        // 刚从最小化恢复的面板此刻按要求是可见的，不能让它把自己再判成阻塞。
         beginScreenshotCapture(
             sourceApp: resolvedExternal,
             restoreApp: resolvedExternal,
-            skipAXSelection: frontmostIsSelf,
-            allowVisibleComposePanel: true
+            skipAXSelection: frontmostIsSelf || minimizedPanel != nil,
+            reuseController: minimizedPanel
         )
+    }
+
+    private func startSelectionOverlay(
+        _ controller: SelectionOverlayController,
+        completion: @escaping (CGRect?) -> Void
+    ) {
+        if let handler = testOverlayBeginHandler {
+            handler(controller, completion)
+        } else {
+            controller.begin(completion: completion)
+        }
     }
 
     private func beginScreenshotCapture(
         sourceApp: NSRunningApplication?,
         restoreApp: NSRunningApplication?,
         skipAXSelection: Bool,
-        allowVisibleComposePanel: Bool = false
+        reuseController: ComposePanelController? = nil
     ) {
-        guard !isBlocked(allowVisibleComposePanel: allowVisibleComposePanel) else { return }
+        guard !isBlocked() else { return }
         // 先隐藏可能可见的控制台大窗口，防止后续激活把控制台拽到前景遮挡用户当前应用。
         dashboard?.hideForTransientOverlay()
 
         let shotSelectionBox = LockedSelectionBox()
         let shotSelectionCancel = ReadCancellationToken()
 
-        if !skipAXSelection, let sourcePID = sourceApp?.processIdentifier {
+        if reuseController == nil, !skipAXSelection, let sourcePID = sourceApp?.processIdentifier {
             DispatchQueue.global(qos: .userInitiated).async {
                 let text = SelectionReader.selectedTextViaAccessibility(
                     frontmostPID: sourcePID,
@@ -582,35 +603,73 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
 
         let controller = SelectionOverlayController()
         overlay = controller
-        controller.begin { [weak self] rect in
+        startSelectionOverlay(controller) { [weak self] rect in
             guard let self else { return }
             self.overlay = nil
             guard let rect else {
-                // Esc 或选区太小：取消后台 AX 读取并把焦点还给来源 App。
+                // Esc 或选区太小：取消后台 AX 读取；复用面板时把同一面板原样恢复，否则把焦点还给来源 App。
                 shotSelectionCancel.cancel()
-                self.restoreFocus(restoreApp ?? self.externalRestoreApp(sourceApp))
+                if let reuseController {
+                    self.restoreReusedPanelAfterRegionCapture(reuseController, notice: nil)
+                } else {
+                    self.restoreFocus(restoreApp ?? self.externalRestoreApp(sourceApp))
+                }
                 return
             }
             // 遮罩刚关掉；screencapture 也是外部进程，两样都别占主线程。
             // （遮罩移出合成的 60ms 等待在 SelectionOverlayController.finish 里。）
+            let captureProvider = self.testScreenshotCaptureProvider
             self.capturingScreenshot = true
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                let url = Screenshot.capture(appKitRect: rect)
-                let selectionText = shotSelectionBox.get()
+                let url: URL?
+                if let captureProvider {
+                    url = captureProvider(rect)
+                } else {
+                    url = Screenshot.capture(appKitRect: rect)
+                }
+                let selectionText = reuseController == nil ? shotSelectionBox.get() : ""
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.capturingScreenshot = false
-                    self.presentPanel(
-                        sourceApp: sourceApp,
-                        text: selectionText,
-                        screenshot: url,
-                        notice: url == nil ? "截图失败：screencapture 没有出图。可以手输内容再发。" : nil,
-                        restoreApp: restoreApp ?? self.externalRestoreApp(sourceApp),
-                        near: NSEvent.mouseLocation,
-                        allowBlockingAlerts: false
-                    )
+                    if let reuseController {
+                        self.finishReusedPanelRegionCapture(reuseController, capturedURL: url)
+                    } else {
+                        self.presentPanel(
+                            sourceApp: sourceApp,
+                            text: selectionText,
+                            screenshot: url,
+                            notice: url == nil ? "截图失败：screencapture 没有出图。可以手输内容再发。" : nil,
+                            restoreApp: restoreApp ?? self.externalRestoreApp(sourceApp),
+                            near: NSEvent.mouseLocation,
+                            allowBlockingAlerts: false
+                        )
+                    }
                 }
             }
+        }
+    }
+
+    private func restoreReusedPanelAfterRegionCapture(_ controller: ComposePanelController, notice: String?) {
+        guard !controller.isCancelled, composePanel === controller else { return }
+        controller.showRegionCaptureNotice(notice)
+        if controller.isMinimized {
+            _ = controller.restoreFromMinimize()
+        }
+    }
+
+    private func finishReusedPanelRegionCapture(_ controller: ComposePanelController, capturedURL: URL?) {
+        guard !controller.isCancelled, composePanel === controller else {
+            if let capturedURL { Screenshot.remove(capturedURL) }
+            return
+        }
+        if let capturedURL {
+            controller.applyRegionCaptureScreenshot(capturedURL)
+            restoreReusedPanelAfterRegionCapture(controller, notice: nil)
+        } else {
+            let notice = controller.screenshotURL == nil
+                ? "框选截图失败，可以重试「框选」或直接输入指令。"
+                : "框选截图失败，已保留原截图。"
+            restoreReusedPanelAfterRegionCapture(controller, notice: notice)
         }
     }
 
@@ -682,23 +741,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         controller.onSendFinished = { [weak self] in
             self?.dashboard?.refreshHistory()
         }
-        controller.onRequestRegionCapture = { [weak self, weak controller] draft in
+        controller.onRequestRegionCapture = { [weak self, weak controller] _ in
             guard let self, let controller else { return }
-            self.switchPanelToRegionCapture(controller: controller, sourceApp: sourceApp, restoreApp: restoreApp, draft: draft)
+            self.switchPanelToRegionCapture(controller: controller, sourceApp: sourceApp, restoreApp: restoreApp)
         }
         composePanel = controller
         controller.show(near: point)
     }
 
-    /// 从派活面板点击「框选」：收起面板进入框选遮罩，完成后替换截图并保留已有指令草稿与选中文字；
-    /// 若在遮罩中按 Esc 取消，则带着原截图与原草稿无缝回到面板，绝不丢草稿。
+    /// 从派活面板点击「框选」：收起同一面板进入框选遮罩，完成后由同一控制器替换截图并保留草稿/缩放态；
+    /// 若在遮罩中按 Esc 取消或截图失败，则原样回到同一面板并保留旧图、窗口文字与全部草稿。
     private func switchPanelToRegionCapture(
         controller: ComposePanelController,
         sourceApp: NSRunningApplication?,
-        restoreApp: NSRunningApplication?,
-        draft: ComposeDraftSnapshot
+        restoreApp: NSRunningApplication?
     ) {
-        let granted = Permissions.requestScreenCaptureIfNeeded() && Permissions.screenCaptureGranted
+        let granted = testScreenCapturePermissionProvider?()
+            ?? (Permissions.requestScreenCaptureIfNeeded() && Permissions.screenCaptureGranted)
         guard granted else {
             SystemNotifier.post(
                 title: "A2Orca 需要屏幕录制权限",
@@ -706,75 +765,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
             )
             return
         }
-
-        controller.close()
-        if composePanel === controller { composePanel = nil }
+        guard composePanel === controller, !controller.isCancelled else { return }
+        guard !isBlocked(allowVisibleComposePanel: true) else { return }
+        // 不关闭/重建面板：先收起隐藏（保留草稿/截图/缩放态），选完由同一控制器回收结果。
+        guard controller.minimize(activate: false) else { return }
         dashboard?.hideForTransientOverlay()
-
-        let overlayController = SelectionOverlayController()
-        overlay = overlayController
-        overlayController.begin { [weak self] rect in
-            guard let self else { return }
-            self.overlay = nil
-            guard let rect else {
-                // 用户取消框选：原样回到面板并保留旧图与全部草稿。
-                self.presentPanel(
-                    sourceApp: sourceApp,
-                    text: draft.text,
-                    screenshot: draft.oldScreenshot,
-                    screenshotKind: draft.oldScreenshotKind,
-                    windowTitle: draft.oldWindowTitle,
-                    appshot: draft.oldAppshot,
-                    initialInstruction: draft.instruction,
-                    keepScreenshotHeaderWhenEmpty: draft.keepScreenshotHeaderWhenEmpty,
-                    notice: nil,
-                    restoreApp: restoreApp,
-                    near: NSEvent.mouseLocation,
-                    allowBlockingAlerts: false
-                )
-                return
-            }
-
-            self.capturingScreenshot = true
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                let newURL = Screenshot.capture(appKitRect: rect)
-                DispatchQueue.main.async {
-                    guard let self else { return }
-                    self.capturingScreenshot = false
-                    if let newURL {
-                        Screenshot.remove(draft.oldScreenshot)
-                        self.presentPanel(
-                            sourceApp: sourceApp,
-                            text: draft.text,
-                            screenshot: newURL,
-                            screenshotKind: .regionSelection,
-                            windowTitle: "",
-                            appshot: nil,
-                            initialInstruction: draft.instruction,
-                            notice: nil,
-                            restoreApp: restoreApp,
-                            near: NSEvent.mouseLocation,
-                            allowBlockingAlerts: false
-                        )
-                    } else {
-                        self.presentPanel(
-                            sourceApp: sourceApp,
-                            text: draft.text,
-                            screenshot: draft.oldScreenshot,
-                            screenshotKind: draft.oldScreenshotKind,
-                            windowTitle: draft.oldWindowTitle,
-                            appshot: draft.oldAppshot,
-                            initialInstruction: draft.instruction,
-                            keepScreenshotHeaderWhenEmpty: draft.keepScreenshotHeaderWhenEmpty,
-                            notice: draft.oldScreenshot == nil ? "框选截图失败，可以重试「框选」或直接输入指令。" : "框选截图失败，已保留原截图。",
-                            restoreApp: restoreApp,
-                            near: NSEvent.mouseLocation,
-                            allowBlockingAlerts: false
-                        )
-                    }
-                }
-            }
-        }
+        beginScreenshotCapture(
+            sourceApp: sourceApp,
+            restoreApp: restoreApp,
+            skipAXSelection: true,
+            reuseController: controller
+        )
     }
 
     /// 从菜单栏/控制台点进来的场景，前台 App 是我们自己；这时不要把它当来源。
@@ -818,7 +819,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
     // MARK: 离屏测试注入（生产默认 nil，不改变真实行为）
 
     var testManualShotPermissionProvider: (() -> Bool)?
+    var testScreenCapturePermissionProvider: (() -> Bool)?
     var testManualShotCaptureHandler: ((_ sourceApp: NSRunningApplication?, _ restoreApp: NSRunningApplication?, _ skipAXSelection: Bool) -> Void)?
+    var testScreenshotCaptureProvider: ((CGRect) -> URL?)?
+    var testOverlayBeginHandler: ((SelectionOverlayController, @escaping (CGRect?) -> Void) -> Void)?
+    var testHasActiveOverlay: Bool { overlay != nil }
+    func testWireRegionCaptureHandler(for controller: ComposePanelController) {
+        controller.onRequestRegionCapture = { [weak self, weak controller] _ in
+            guard let self, let controller else { return }
+            self.switchPanelToRegionCapture(controller: controller, sourceApp: nil, restoreApp: nil)
+        }
+    }
     var testComposePanel: ComposePanelController? {
         get { composePanel }
         set { composePanel = newValue }

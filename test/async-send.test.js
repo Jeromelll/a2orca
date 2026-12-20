@@ -569,7 +569,12 @@ test("异步 send：后台失败保留 failed outbox 与通知，retry 可重发
   assert.equal(failed.attempts, 2);
   assert.equal(launches(t.calls()).length, 2);
   await waitUntil(() => t.notifications().length === 1, { label: "后台失败通知" });
-  const failedLog = t.logLines().find((l) => l.event === "delivery" && l.outboxId === failed.id);
+  // 通知先于 delivery 日志落盘（deliver 内 notify 后返回 processEntry 才 appendSendLog），
+  // 等日志出现再断言，避免偶发读到通知已写但日志尚未追加的中间态。
+  const failedLog = await waitUntil(
+    () => t.logLines().find((l) => l.event === "delivery" && l.outboxId === failed.id),
+    { label: "后台失败 delivery 日志" }
+  );
   assert.ok(failedLog && failedLog.ok === false && failedLog.status === "failed");
 
   const retry = await t.run(["retry", failed.id]);
