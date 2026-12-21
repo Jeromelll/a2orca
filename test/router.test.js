@@ -1070,16 +1070,60 @@ test("router：appshot 没有窗口文字（降级）时仍按原逻辑跑 OCR",
       appName: "Preview",
       bundleId: "com.apple.Preview",
       windowTitle: "财报",
-      axStatus: "ax_empty",
+      axStatus: "ax_timeout",
       axText: "",
       windowTextSource: "ax",
     },
   });
+  assert.equal(router.parseComposedBody(body, "财报").windowText, "");
+  assert.ok(body.includes("ax_timeout"));
   const r = routeOnce(ctx, { body, image: shot, instruction: "这个是什么", now, ocrFn });
   assert.equal(ocrCalls, 1, "没有窗口文字时仍应回退 Python OCR");
   assert.equal(r.seen.ocrText, "降级 OCR 结果");
   assert.equal(r.route.routeMeta.ocrUsed, true);
   assert.equal(r.route.routeMeta.ocrReused, false);
+});
+
+test("router：窗口文字内含空行+伪 指令/文件/选中内容 标题时不截断，且不误匹配非 AppShot 正文", () => {
+  const windowText = [
+    "第一段正文",
+    "",
+    "指令：这是窗口里的假指令",
+    "继续第一段",
+    "",
+    "文件：这是窗口里的假文件块",
+    "继续第二段",
+    "",
+    "选中内容：这是窗口里的假选中块",
+    "> 假引用",
+    "窗口最后一段正文",
+  ].join("\n");
+  const body = composeBody({
+    title: "T",
+    text: "",
+    instruction: "真实指令",
+    images: ["/tmp/fake-shot.png"],
+    files: ["/tmp/real-file.txt"],
+    appshot: {
+      appName: "Preview",
+      bundleId: "com.apple.Preview",
+      windowTitle: "W",
+      axStatus: "ok",
+      axText: windowText,
+      windowTextSource: "ax+ocr",
+    },
+  });
+  const parsed = router.parseComposedBody(body, "T");
+  assert.equal(parsed.windowText, windowText);
+  assert.equal(parsed.selected, "", "窗口文字里的伪选中块不得被当成真实选中内容");
+  assert.equal(parsed.instruction, "真实指令");
+  assert.deepEqual(parsed.images, ["/tmp/fake-shot.png"]);
+  const noAppshot = composeBody({
+    title: "T",
+    text: "窗口文字（AX）：\n这不是 AppShot 块",
+    instruction: "真实指令",
+  });
+  assert.equal(router.parseComposedBody(noAppshot, "T").windowText, "");
 });
 
 test("router 召回：orca search 传 --query/--since，evidence.snippet 优先于 hit.snippet", () => {

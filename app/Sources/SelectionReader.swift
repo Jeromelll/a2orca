@@ -6,16 +6,34 @@ import Carbon.HIToolbox
 final class ReadCancellationToken {
     private let lock = NSLock()
     private var cancelled = false
+    private var parents: [ReadCancellationToken] = []
 
     var isCancelled: Bool {
         lock.lock()
-        defer { lock.unlock() }
-        return cancelled
+        if cancelled {
+            lock.unlock()
+            return true
+        }
+        let currentParents = parents
+        lock.unlock()
+        for parent in currentParents where parent.isCancelled {
+            return true
+        }
+        return false
     }
 
     func cancel() {
         lock.lock()
         cancelled = true
+        lock.unlock()
+    }
+
+    /// 合并父令牌：任一父令牌取消时本令牌也视为取消（供整屏回退同时响应总取消与「禁止整屏回退」）。
+    func addParent(_ parent: ReadCancellationToken) {
+        lock.lock()
+        if !parents.contains(where: { $0 === parent }) {
+            parents.append(parent)
+        }
         lock.unlock()
     }
 }
@@ -69,7 +87,7 @@ enum SelectionReader {
                 probeSelectionViaAccessibility(frontmostPID: frontmostPID, cancellation: cancellation)
             },
             copyFallback: {
-                selectedTextViaCopy(cancellation: cancellation)
+                selectedTextViaCopy(targetPID: frontmostPID, cancellation: cancellation)
             }
         )
     }
@@ -193,23 +211,20 @@ enum SelectionReader {
         return nil
     }
 
+    /// 校验 AX 元素确实属于目标进程（防止面板抢到 key 后用 SystemWide 读到 A2Orca 自己的焦点元素）。
+    static func elementBelongsToPID(_ element: AXUIElement, pid: pid_t) -> Bool {
+        var elementPID: pid_t = 0
+        return AXUIElementGetPid(element, &elementPID) == .success && elementPID == pid
+    }
+
     private static func focusedElement(
         frontmostPID: pid_t?,
         cancellation: ReadCancellationToken,
         axTimeout: Float
     ) -> AXUIElement? {
         guard !cancellation.isCancelled else { return nil }
-        let system = AXUIElementCreateSystemWide()
-        AXUIElementSetMessagingTimeout(system, axTimeout)
-        var focused: CFTypeRef?
-        if AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
-           let element = focused,
-           CFGetTypeID(element) == AXUIElementGetTypeID() {
-            return (element as! AXUIElement)
-        }
-
-        guard !cancellation.isCancelled else { return nil }
-        // Electron / Chrome / Cursor 在部分状态下 SystemWide 查不到焦点元素，退到前台 App 句柄。
+        // 提供源 PID 时优先走目标 App 句柄，并校验 AXUIElementGetPid 归属；
+        // 面板可能已经在截图到达后激活抢走 key，绝不能读成 A2Orca 面板的焦点元素。
         if let pid = frontmostPID {
             let appElement = AXUIElementCreateApplication(pid)
             AXUIElementSetMessagingTimeout(appElement, axTimeout)
@@ -217,8 +232,26 @@ enum SelectionReader {
             if AXUIElementCopyAttributeValue(appElement, kAXFocusedUIElementAttribute as CFString, &appFocused) == .success,
                let element = appFocused,
                CFGetTypeID(element) == AXUIElementGetTypeID() {
-                return (element as! AXUIElement)
+                let axElement = element as! AXUIElement
+                if elementBelongsToPID(axElement, pid: pid) {
+                    return axElement
+                }
             }
+        }
+
+        guard !cancellation.isCancelled else { return nil }
+        // SystemWide 只作补充：提供了源 PID 时必须校验归属，不属于源进程的焦点元素直接丢弃。
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, axTimeout)
+        var focused: CFTypeRef?
+        if AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
+           let element = focused,
+           CFGetTypeID(element) == AXUIElementGetTypeID() {
+            let axElement = element as! AXUIElement
+            if let pid = frontmostPID {
+                return elementBelongsToPID(axElement, pid: pid) ? axElement : nil
+            }
+            return axElement
         }
         return nil
     }
@@ -228,6 +261,7 @@ enum SelectionReader {
     /// 避免 Electron / WebView / 微信等慢应用（~250ms 才响应复制）被过早判空误跳截图或反过来覆盖已还原的用户剪贴板。
     /// **不要在主线程调**：调用方放到后台队列，别用 usleep 冻住 App。
     static func selectedTextViaCopy(
+        targetPID: pid_t? = nil,
         changeCountTimeout: TimeInterval = 0.55,
         totalTimeout: TimeInterval = 0.65,
         modifierTimeout: TimeInterval = 0.80,
@@ -245,7 +279,7 @@ enum SelectionReader {
                 }
                 return ok
             },
-            postCopy: { postCommandC() },
+            postCopy: { postCommandC(to: targetPID) },
             changeCountTimeout: changeCountTimeout,
             totalTimeout: totalTimeout
         )
@@ -341,16 +375,43 @@ enum SelectionReader {
         CGEventSource.flagsState(.hidSystemState).intersection(watchedModifiers).isEmpty
     }
 
-    private static func postCommandC() {
+    /// 合成 ⌘C：有源 PID 时用 `CGEvent.postToPid` 定向投递，避免面板已激活后把复制快捷键发给 A2Orca 自己。
+    static func postCommandC(to pid: pid_t? = nil) {
         // 用 .privateState 独立事件源，避免物理或会话残留修饰键叠到合成的 ⌘C 上。
         let source = CGEventSource(stateID: .privateState)
         let keyDown = CGEvent(keyboardEventSource: source, virtualKey: UInt16(kVK_ANSI_C), keyDown: true)
         let keyUp = CGEvent(keyboardEventSource: source, virtualKey: UInt16(kVK_ANSI_C), keyDown: false)
-        keyDown?.flags = .maskCommand
-        keyUp?.flags = .maskCommand
-        keyDown?.post(tap: .cghidEventTap)
-        usleep(10_000)
-        keyUp?.post(tap: .cghidEventTap)
+        postCommandC(
+            keyDown: keyDown,
+            keyUp: keyUp,
+            to: pid,
+            postGlobal: { $0.post(tap: .cghidEventTap) },
+            postToPid: { event, target in event.postToPid(target) },
+            sleep: { usleep(10_000) }
+        )
+    }
+
+    /// 可注入投递闭包的 ⌘C 分发核心（离屏测试只验证投递目标，不真的向系统发键）。
+    static func postCommandC(
+        keyDown: CGEvent?,
+        keyUp: CGEvent?,
+        to pid: pid_t?,
+        postGlobal: (CGEvent) -> Void,
+        postToPid: (CGEvent, pid_t) -> Void,
+        sleep: () -> Void
+    ) {
+        guard let keyDown, let keyUp else { return }
+        keyDown.flags = .maskCommand
+        keyUp.flags = .maskCommand
+        if let pid {
+            postToPid(keyDown, pid)
+            sleep()
+            postToPid(keyUp, pid)
+        } else {
+            postGlobal(keyDown)
+            sleep()
+            postGlobal(keyUp)
+        }
     }
 }
 

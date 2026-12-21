@@ -2221,7 +2221,7 @@ do {
             _ = parallelSelectionGate.wait(timeout: .now() + 2.0)
             return "并行的选中强调文本"
         },
-        captureAppShotProgress: { _, _, screenshotCB, _, finishedCB in
+        captureAppShotProgress: { _, _, _, screenshotCB, _, finishedCB in
             onScreenshotCB = screenshotCB
             onFinishedCB = finishedCB
         },
@@ -6161,7 +6161,7 @@ do {
                 _ = selectionGate.wait(timeout: .now() + 2.0)
                 return "迟到的选中文字"
             },
-            captureAppShotProgress: { _, _, screenshotCB, textCB, finishedCB in
+            captureAppShotProgress: { _, _, _, screenshotCB, textCB, finishedCB in
                 onScreenshot = screenshotCB
                 onText = textCB
                 onFinished = finishedCB
@@ -6237,7 +6237,7 @@ do {
             isAutoAppShotEnabled: { true },
             promptAccessibility: {},
             readSelection: { _, _, _ in "先到的选中文字" },
-            captureAppShotProgress: { _, _, screenshotCB, _, finishedCB in
+            captureAppShotProgress: { _, _, _, screenshotCB, _, finishedCB in
                 onScreenshot = screenshotCB
                 onFinished = finishedCB
             },
@@ -6275,7 +6275,7 @@ do {
             isAutoAppShotEnabled: { true },
             promptAccessibility: {},
             readSelection: { _, _, _ in nil },
-            captureAppShotProgress: { _, _, _, _, finishedCB in onFinished = finishedCB },
+            captureAppShotProgress: { _, _, _, _, _, finishedCB in onFinished = finishedCB },
             openPanel: { _, _, _, _ in openedCount += 1 },
             onContextUpdate: { _, _, _ in },
             startScreenshot: { _ in },
@@ -6321,7 +6321,7 @@ do {
                 }
                 return nil
             },
-            captureAppShotProgress: { _, _, screenshotCB, textCB, _ in
+            captureAppShotProgress: { _, _, _, screenshotCB, textCB, _ in
                 onScreenshot = screenshotCB
                 onText = textCB
             },
@@ -6370,7 +6370,7 @@ do {
                 }
                 return nil
             },
-            captureAppShotProgress: { _, _, screenshotCB, textCB, finishedCB in
+            captureAppShotProgress: { _, _, _, screenshotCB, textCB, finishedCB in
                 streams.append((screenshotCB, textCB, finishedCB))
             },
             openPanel: { text, shot, _, _ in opened.append((text, shot)) },
@@ -6598,7 +6598,7 @@ do {
             isAutoAppShotEnabled: { true },
             promptAccessibility: {},
             readSelection: { _, _, _ in "等待中补齐的选字" },
-            captureAppShotProgress: { _, _, screenshotCB, textCB, finishedCB in
+            captureAppShotProgress: { _, _, _, screenshotCB, textCB, finishedCB in
                 onScreenshot = screenshotCB
                 onText = textCB
                 onFinished = finishedCB
@@ -6688,7 +6688,7 @@ do {
             isAutoAppShotEnabled: { true },
             promptAccessibility: {},
             readSelection: { _, _, _ in "就绪选字" },
-            captureAppShotProgress: { _, _, screenshotCB, textCB, finishedCB in
+            captureAppShotProgress: { _, _, _, screenshotCB, textCB, finishedCB in
                 onScreenshot = screenshotCB
                 onText = textCB
                 onFinished = finishedCB
@@ -6729,6 +6729,378 @@ do {
                 && (capturedSidecar?["axText"] as? String)?.contains("最终窗口文字") == true,
               "elapsedMs=\(elapsedMs) source=\(String(describing: capturedSidecar?["windowTextSource"]))")
         coordinator.cancelActiveContext()
+        panel.close()
+    }
+}
+
+
+// =========================================================================
+// [11] 3.5.2 复审修复：选字定向、回退截图防截面板、pending 种子降级、框选取消保留、发送文案
+// =========================================================================
+print("\n[11] 3.5.2 复审修复：选字定向 / 整屏回退保护 / pending 种子元数据 / 框选取消 / 发送状态")
+do {
+    let pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    func writePNG11(_ name: String) -> URL {
+        let url = v22TmpDir.appendingPathComponent(name)
+        if let data = Data(base64Encoded: pngBase64) { try? data.write(to: url) }
+        return url
+    }
+    let bots11 = [
+        BotInfo(name: "主", directory: v22TmpDir.appendingPathComponent("s11b1")),
+        BotInfo(name: "开发", directory: v22TmpDir.appendingPathComponent("s11b2")),
+    ]
+
+    // 11.1 选字定向：AX 元素 PID 校验 + ⌘C 定向投递到源 PID
+    do {
+        let ownPid = getpid()
+        let ownApp = AXUIElementCreateApplication(ownPid)
+        check("11.1 AX 元素归属校验：源 PID 匹配才接受，其他 PID/SystemWide 丢弃",
+              SelectionReader.elementBelongsToPID(ownApp, pid: ownPid)
+                && !SelectionReader.elementBelongsToPID(ownApp, pid: pid_t(1))
+                && !SelectionReader.elementBelongsToPID(AXUIElementCreateSystemWide(), pid: ownPid))
+        let source = CGEventSource(stateID: .privateState)
+        let keyDown = CGEvent(keyboardEventSource: source, virtualKey: 8, keyDown: true)
+        let keyUp = CGEvent(keyboardEventSource: source, virtualKey: 8, keyDown: false)
+        var globalPosts = 0
+        var directedPosts = 0
+        var lastDirectedPid: pid_t = 0
+        SelectionReader.postCommandC(
+            keyDown: keyDown,
+            keyUp: keyUp,
+            to: 4242,
+            postGlobal: { _ in globalPosts += 1 },
+            postToPid: { _, pid in directedPosts += 1; lastDirectedPid = pid },
+            sleep: {}
+        )
+        check("11.1 ⌘C 指定源 PID 时走 postToPid 定向投递，不发 cghid 全局事件",
+              globalPosts == 0 && directedPosts == 2 && lastDirectedPid == 4242,
+              "global=\(globalPosts) directed=\(directedPosts) pid=\(lastDirectedPid)")
+        globalPosts = 0
+        directedPosts = 0
+        SelectionReader.postCommandC(
+            keyDown: keyDown,
+            keyUp: keyUp,
+            to: nil,
+            postGlobal: { _ in globalPosts += 1 },
+            postToPid: { _, _ in directedPosts += 1 },
+            sleep: {}
+        )
+        check("11.1 ⌘C 无源 PID 时保持全局投递兼容旧调用",
+              globalPosts == 2 && directedPosts == 0,
+              "global=\(globalPosts) directed=\(directedPosts)")
+    }
+
+    // 11.2 选字先弹面板后：禁止整屏回退截到 A2Orca 面板；窗口 -l 截图仍可后续回填
+    do {
+        let shotURL = writePNG11("region-fallback-guard.png")
+        let seed = AppShotResult(
+            url: shotURL,
+            kind: .window(title: "目标窗口"),
+            windowTitle: "目标窗口",
+            appName: "Preview",
+            bundleId: "com.apple.Preview",
+            axStatus: .unavailable,
+            windowTextPending: true
+        )
+        var opened: [(String, AppShotResult?)] = []
+        var updates: [(String?, AppShotResult?)] = []
+        var fallbackToken: ReadCancellationToken?
+        var onScreenshot: ((AppShotResult) -> Void)?
+        var onFinished: (() -> Void)?
+        let coordinator = TextTriggerCoordinator(
+            isBlocked: { false },
+            isAccessibilityTrusted: { true },
+            isScreenCaptureGranted: { true },
+            isAutoAppShotEnabled: { true },
+            promptAccessibility: {},
+            readSelection: { _, _, _ in "先到的选中文字" },
+            captureAppShotProgress: { _, _, fallbackCancellation, screenshotCB, _, finishedCB in
+                fallbackToken = fallbackCancellation
+                onScreenshot = screenshotCB
+                onFinished = finishedCB
+            },
+            openPanel: { text, shot, _, _ in opened.append((text, shot)) },
+            onContextUpdate: { text, shot, _ in updates.append((text, shot)) },
+            startScreenshot: { _ in },
+            notify: { _, _ in },
+            readQueue: DispatchQueue(label: "com.onorca.a2orca.test.s11.2", attributes: .concurrent),
+            mainQueue: .main
+        )
+        coordinator.trigger(source: .hotKey, isFrontmostSelf: false, sourcePID: 202)
+        let openedOnText = waitUntil(timeout: 0.5) { !opened.isEmpty && fallbackToken != nil }
+        check("11.2 选字先弹面板：立即作废整屏回退令牌，避免把已上屏的 A2Orca 截进去",
+              openedOnText && opened.count == 1 && opened[0].0 == "先到的选中文字"
+                && fallbackToken?.isCancelled == true,
+              "opened=\(opened.count) fallbackCancelled=\(fallbackToken?.isCancelled ?? false)")
+        onScreenshot?(seed)
+        let windowShotBackfilled = waitUntil(timeout: 0.5) {
+            updates.contains { $0.1?.url == shotURL }
+        }
+        check("11.2 仅禁用整屏回退，窗口 -l 截图仍可迟到回填到已开面板",
+              windowShotBackfilled && opened.count == 1)
+        onFinished?()
+        coordinator.cancelActiveContext()
+
+        let parentA = ReadCancellationToken()
+        let parentB = ReadCancellationToken()
+        let child = ReadCancellationToken()
+        child.addParent(parentA)
+        child.addParent(parentB)
+        let initiallyClear = !child.isCancelled
+        parentB.cancel()
+        check("11.2 ReadCancellationToken 父令牌传播：任一父令牌取消即取消",
+              initiallyClear && child.isCancelled)
+        let cancelledA = ReadCancellationToken(); cancelledA.cancel()
+        let cancelledB = ReadCancellationToken(); cancelledB.cancel()
+        check("11.2 整屏回退守卫：主取消或回退取消任一成立都跳过 screenFallback",
+              AppShotCapturer.shouldRunScreenFallback(
+                  cancellation: ReadCancellationToken(),
+                  screenFallbackCancellation: ReadCancellationToken()
+              )
+                && !AppShotCapturer.shouldRunScreenFallback(
+                    cancellation: cancelledA,
+                    screenFallbackCancellation: ReadCancellationToken()
+                )
+                && !AppShotCapturer.shouldRunScreenFallback(
+                    cancellation: ReadCancellationToken(),
+                    screenFallbackCancellation: cancelledB
+                ))
+    }
+
+    // 11.3 & 11.5 pending 种子发送超时：保留元数据、写 ax_timeout 降级 sidecar；状态文案只在实际等待时显示并恢复
+    do {
+        let shotURL = writePNG11("pending-seed-timeout.png")
+        let pendingContext = AppShotContext(
+            appName: "Preview",
+            bundleId: "com.apple.Preview",
+            windowTitle: "财报 PDF",
+            axStatus: .unavailable,
+            axText: "",
+            windowTextSource: "ax"
+        )
+        var sendCount = 0
+        var capturedReq: SendRequest?
+        var capturedSidecar: [String: Any]?
+        var statusAtSend = ""
+        var waitHandlerCalls = 0
+        var pendingCompletion: ((Bool) -> Void)?
+        var panelRef: ComposePanelController?
+        let panel = ComposePanelController(context: ComposeContext(
+            sourceAppName: "Preview",
+            sourceAppIcon: nil,
+            text: "",
+            screenshot: shotURL,
+            screenshotKind: .window(title: "财报 PDF"),
+            windowTitle: "财报 PDF",
+            bots: bots11,
+            initialBot: "主",
+            notice: nil,
+            restoreApp: nil,
+            appshot: pendingContext,
+            appshotPending: true,
+            configuredTargetBot: "主"
+        )) { req, completion in
+            sendCount += 1
+            capturedReq = req
+            statusAtSend = panelRef?.testStatusText ?? ""
+            if let data = FileManager.default.contents(atPath: req.appshotContextPath),
+               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                capturedSidecar = obj
+            }
+            completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
+        }
+        panelRef = panel
+        panel.prepareOffscreenForTesting()
+        check("11.3 pending 种子首屏：截图可见、窗口文字卡片隐藏、不提前显示假的降级标签",
+              panel.testScreenshotSectionVisible
+                && !panel.testWindowTextSectionVisible
+                && !panel.testScreenshotBadgeText.contains("无窗口文字"),
+              "badge=\(panel.testScreenshotBadgeText)")
+        panel.hasPendingContextForSend = { true }
+        panel.contextWaitTimeout = 0.05
+        panel.contextWaitHandler = { _, completion in
+            waitHandlerCalls += 1
+            pendingCompletion = completion
+        }
+        panel.testInstructionTextView.string = "pending 种子超时也要带元数据"
+        panel.testSendButton.performClick(nil)
+        check("11.5 确实在等待时显示「正在补齐窗口上下文…」且尚未发送",
+              waitHandlerCalls == 1 && pendingCompletion != nil && sendCount == 0
+                && panel.testStatusText == "正在补齐窗口上下文…",
+              "waitCalls=\(waitHandlerCalls) status=\(panel.testStatusText) count=\(sendCount)")
+        pendingCompletion?(true)
+        let sent = waitUntil(timeout: 0.5) { sendCount == 1 }
+        check("11.5 等待结束开始发送前状态恢复为「正在新建会话发送…」",
+              sent && statusAtSend == "正在新建会话发送…",
+              "statusAtSend=\(statusAtSend) sent=\(sent)")
+        let sidecar = capturedSidecar
+        let argv = capturedReq.map { Bridge.arguments(for: $0) } ?? []
+        check("11.3 pending 种子发送超时：仍写 sidecar 并保留 App/bundle/窗口标题与 ax_timeout 降级标记",
+              sent && capturedReq?.images == [shotURL.path]
+                && argv.contains("--appshot-context")
+                && (argv.firstIndex(of: "--appshot-context").map { argv[$0 + 1] } == capturedReq?.appshotContextPath)
+                && sidecar?["appName"] as? String == "Preview"
+                && sidecar?["bundleId"] as? String == "com.apple.Preview"
+                && sidecar?["windowTitle"] as? String == "财报 PDF"
+                && sidecar?["axStatus"] as? String == "ax_timeout"
+                && (sidecar?["axText"] as? String ?? "") == ""
+                && sidecar?["windowTextSource"] as? String == "ax",
+              "sidecar=\(String(describing: sidecar)) argv=\(argv)")
+        panel.close()
+
+        // pending==0 时不显示「正在补齐窗口上下文…」、不进入等待，直接保持发送文案
+        let shotURL2 = writePNG11("no-pending-status.png")
+        var sendCount2 = 0
+        var statusAtSend2 = ""
+        var waitCalls2 = 0
+        var panel2Ref: ComposePanelController?
+        let panel2 = ComposePanelController(context: ComposeContext(
+            sourceAppName: "Preview",
+            sourceAppIcon: nil,
+            text: "已有上下文",
+            screenshot: shotURL2,
+            screenshotKind: .window(title: "无待补齐"),
+            windowTitle: "无待补齐",
+            bots: bots11,
+            initialBot: "主",
+            notice: nil,
+            restoreApp: nil,
+            appshot: nil
+        )) { _, completion in
+            sendCount2 += 1
+            statusAtSend2 = panel2Ref?.testStatusText ?? ""
+            completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
+        }
+        panel2Ref = panel2
+        panel2.prepareOffscreenForTesting()
+        panel2.hasPendingContextForSend = { false }
+        panel2.contextWaitHandler = { _, completion in
+            waitCalls2 += 1
+            completion(false)
+        }
+        panel2.testInstructionTextView.string = "没有后台任务"
+        panel2.testSendButton.performClick(nil)
+        let sent2 = waitUntil(timeout: 0.5) { sendCount2 == 1 }
+        check("11.5 无 pending 后台任务时不显示「正在补齐窗口上下文…」也不走等待",
+              sent2 && waitCalls2 == 0 && statusAtSend2 == "正在新建会话发送…",
+              "waitCalls=\(waitCalls2) statusAtSend=\(statusAtSend2)")
+        panel2.close()
+    }
+
+    // 11.4 pending 上下文时框选后取消：不得提前取消旧会话，迟到补齐仍可回填，旧截图/窗口文字保留
+    do {
+        let oldShot = writePNG11("region-cancel-pending-old.png")
+        let oldAppshot = AppShotContext(
+            appName: "Preview",
+            bundleId: "com.apple.Preview",
+            windowTitle: "旧窗口",
+            axStatus: .ok,
+            axText: "旧窗口文字",
+            windowTextSource: "ax"
+        )
+        let panel = ComposePanelController(context: ComposeContext(
+            sourceAppName: "Preview",
+            sourceAppIcon: nil,
+            text: "",
+            screenshot: oldShot,
+            screenshotKind: .window(title: "旧窗口"),
+            windowTitle: "旧窗口",
+            bots: bots11,
+            initialBot: "主",
+            notice: nil,
+            restoreApp: nil,
+            appshot: oldAppshot
+        ))
+        panel.prepareOffscreenForTesting()
+        panel.testInstructionTextView.string = "框选取消后保留的草稿"
+        let delegate = AppDelegate(launchShowsDashboard: false, launchInBackground: true)
+        delegate.testComposePanel = panel
+        delegate.testManualShotPermissionProvider = { true }
+        delegate.testScreenCapturePermissionProvider = { true }
+        delegate.testManualShotCaptureHandler = nil
+        var onScreenshot: ((AppShotResult) -> Void)?
+        var onText: ((AppShotResult) -> Void)?
+        var onFinished: (() -> Void)?
+        let coordinator = TextTriggerCoordinator(
+            isBlocked: { false },
+            isAccessibilityTrusted: { true },
+            isScreenCaptureGranted: { true },
+            isAutoAppShotEnabled: { true },
+            promptAccessibility: {},
+            readSelection: { _, _, _ in nil },
+            captureAppShotProgress: { _, _, _, screenshotCB, textCB, finishedCB in
+                onScreenshot = screenshotCB
+                onText = textCB
+                onFinished = finishedCB
+            },
+            openPanel: { _, _, _, _ in },
+            onContextUpdate: { text, shot, _ in
+                if let text { panel.applyLateSelectionText(text) }
+                if let shot { panel.applyLateAppshot(shot) }
+            },
+            startScreenshot: { _ in },
+            notify: { _, _ in },
+            readQueue: DispatchQueue(label: "com.onorca.a2orca.test.s11.4", attributes: .concurrent),
+            mainQueue: .main
+        )
+        delegate.testTriggerCoordinator = coordinator
+        let initialSeed = AppShotResult(
+            url: oldShot,
+            kind: .window(title: "旧窗口"),
+            windowTitle: "旧窗口",
+            appName: "Preview",
+            bundleId: "com.apple.Preview",
+            axStatus: .unavailable,
+            windowTextPending: true
+        )
+        coordinator.trigger(source: .hotKey, isFrontmostSelf: false, sourcePID: 204)
+        let callbacksReady = waitUntil(timeout: 0.5) { onScreenshot != nil && onText != nil && onFinished != nil }
+        onScreenshot?(initialSeed)
+        let coordinatorOpen = waitUntil(timeout: 0.5) { !coordinator.isReading }
+        var overlayCompletion: ((CGRect?) -> Void)?
+        delegate.testOverlayBeginHandler = { _, completion in overlayCompletion = completion }
+        delegate.testWireRegionCaptureHandler(for: panel)
+        panel.testRegionCaptureButton.performClick(nil)
+        let enteredOverlay = waitUntil(timeout: 0.5) {
+            panel.testIsMinimized && delegate.testHasActiveOverlay && overlayCompletion != nil
+        }
+        check("11.4 面板点框选：进入遮罩并保留原面板/草稿",
+              callbacksReady && coordinatorOpen && enteredOverlay
+                && delegate.testComposePanel === panel
+                && panel.testInstructionTextView.string == "框选取消后保留的草稿",
+              "ready=\(callbacksReady) open=\(coordinatorOpen) overlay=\(enteredOverlay)")
+        overlayCompletion?(nil)
+        let restored = waitUntil(timeout: 0.5) {
+            !panel.testIsMinimized && !delegate.testHasActiveOverlay
+        }
+        check("11.4 框选取消：恢复同一面板且旧截图/窗口文字保留",
+              restored && panel.testCurrentScreenshotURL == oldShot
+                && panel.testWindowTextPreviewText == "旧窗口文字"
+                && panel.testInstructionTextView.string == "框选取消后保留的草稿")
+        let lateUpdate = AppShotResult(
+            url: oldShot,
+            kind: .window(title: "旧窗口"),
+            windowTitle: "旧窗口",
+            appName: "Preview",
+            bundleId: "com.apple.Preview",
+            axStatus: .ok,
+            axText: "旧窗口文字\n后台补齐的新行",
+            windowTextSource: "ax+ocr",
+            windowTextPending: false
+        )
+        onText?(lateUpdate)
+        let lateApplied = waitUntil(timeout: 0.5) {
+            panel.testWindowTextPreviewText.contains("后台补齐的新行")
+        }
+        check("11.4 pending 上下文时框选后取消：不取消后台会话，迟到补齐仍能回填旧面板",
+              lateApplied && panel.testCurrentScreenshotURL == oldShot
+                && panel.testContentTextView.string.isEmpty,
+              "applied=\(lateApplied) preview=\(panel.testWindowTextPreviewText.prefix(40))")
+        onFinished?()
+        coordinator.cancelActiveContext()
+        delegate.testComposePanel = nil
+        delegate.testTriggerCoordinator = nil
+        delegate.testOverlayBeginHandler = nil
         panel.close()
     }
 }

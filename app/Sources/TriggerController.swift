@@ -276,6 +276,12 @@ final class TriggerContextSession {
         self.mainQueue = mainQueue
     }
 
+    var hasPendingJobs: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return !cancelled && pending > 0
+    }
+
     func beginJob() {
         lock.lock()
         pending += 1
@@ -347,6 +353,7 @@ final class TriggerContextSession {
 typealias AppShotStreamHandler = (
     _ pid: pid_t?,
     _ cancellation: ReadCancellationToken,
+    _ screenFallbackCancellation: ReadCancellationToken,
     _ onScreenshotReady: @escaping (AppShotResult) -> Void,
     _ onWindowTextUpdate: @escaping (AppShotResult) -> Void,
     _ onFinished: @escaping () -> Void
@@ -357,6 +364,8 @@ private final class TriggerRunState {
     let generation: UInt64
     let ticketId: UInt64
     let cancellation: ReadCancellationToken
+    /// 面板提前上屏（选字先到）后立即取消整屏回退，仅保留窗口 `-l` 截图。
+    let screenFallbackCancellation = ReadCancellationToken()
     let session: TriggerContextSession
     let source: TextTriggerSource
     let shouldRestoreFocus: Bool
@@ -475,6 +484,17 @@ final class TextTriggerCoordinator {
             return
         }
         _ = beginNewContextGeneration()
+    }
+
+    /// 面板发送前查询：本轮后台是否仍有未完成的选字 / AX / OCR 任务（用于决定是否显示「正在补齐窗口上下文…」）。
+    var hasPendingContextForSend: Bool {
+        guard Thread.isMainThread else { return false }
+        guard let session = activeSession,
+              let state = activeState,
+              state.panelOpened,
+              !state.cancelled
+        else { return false }
+        return session.hasPendingJobs
     }
 
     /// 面板发送前调用：若本轮后台上下文仍在补齐，最多等待 `timeout`；完成或到点后回调（恰好一次）。
@@ -614,6 +634,7 @@ final class TextTriggerCoordinator {
             session.beginJob()
             if let progressive = captureAppShotProgress {
                 let cancellation = ticket.cancellation
+                let fallbackCancellation = state.screenFallbackCancellation
                 readQueue.async { [weak self] in
                     let lock = NSLock()
                     var finishSent = false
@@ -635,6 +656,7 @@ final class TextTriggerCoordinator {
                     progressive(
                         sourcePID,
                         cancellation,
+                        fallbackCancellation,
                         { seed in
                             self?.mainQueue.async { self?.handleShotScreenshot(state: state, shot: seed) }
                         },
@@ -762,6 +784,8 @@ final class TextTriggerCoordinator {
             )
             guard case .openPanel = action else { return }
             state.panelOpened = true
+            // 面板马上要上屏：禁止后台整屏回退截图，避免把 A2Orca 面板自己截进 AppShot。
+            state.screenFallbackCancellation.cancel()
             state.lastDeliveredShot = shot
             if let shot { state.deliveredScreenshotURL = shot.url }
             _ = gate.finish(token: state.ticketId)

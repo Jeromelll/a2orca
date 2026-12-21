@@ -24,7 +24,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         isTerminated: { $0.isTerminated }
     )
     /// 后台读选区与唤起快捷键一键通吃编排器（含 SelectionReadGate 超时看门狗，防 reading 状态卡死）。
-    private lazy var triggerCoordinator: TextTriggerCoordinator = makeTriggerCoordinator()
+    private lazy var defaultTriggerCoordinator: TextTriggerCoordinator = makeTriggerCoordinator()
+    /// 离屏测试可注入桩协调器；生产始终用 defaultTriggerCoordinator。
+    var testTriggerCoordinator: TextTriggerCoordinator?
+    private var triggerCoordinator: TextTriggerCoordinator { testTriggerCoordinator ?? defaultTriggerCoordinator }
     /// 正在后台跑 screencapture 期间阻止重入。
     private var capturingScreenshot = false
     private let launchShowsDashboard: Bool
@@ -435,12 +438,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
             readSelection: { _, pid, cancellation in
                 SelectionReader.readCurrentSelection(frontmostPID: pid, cancellation: cancellation)
             },
-            captureAppShotProgress: { [weak self] pid, cancellation, onScreenshot, onTextUpdate, onFinished in
+            captureAppShotProgress: { [weak self] pid, cancellation, screenFallbackCancellation, onScreenshot, onTextUpdate, onFinished in
                 let mouseLocation = self?.pendingMouseLocation ?? NSEvent.mouseLocation
                 AppShotCapturer.captureProgressive(
                     frontmostPID: pid,
                     mouseLocation: mouseLocation,
                     cancellation: cancellation,
+                    screenFallbackCancellation: screenFallbackCancellation,
                     onScreenshotReady: onScreenshot,
                     onWindowTextUpdate: onTextUpdate,
                     onFinished: onFinished
@@ -455,15 +459,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
                 self.pendingRestoreApp = nil
                 self.pendingMouseLocation = nil
                 let effectiveRestore = restoreTarget ?? (shouldRestoreFocus ? self.externalRestoreApp(sourceApp) : nil)
-                // 截图阶段种子（windowTextPending=true）只上屏截图，窗口文字等 AX/OCR 后台补齐后再回填。
-                let appshotContext = (screenshot?.windowTextPending == false) ? screenshot?.appshotContext : nil
+                // pending 种子也保留 App/bundle/窗口标题元数据（ComposePanel 标记 pending 隐藏降级标签；
+                // 发送仍 pending 时用 ax_timeout 降级 sidecar 发出，而不是丢掉全部窗口元数据）。
                 self.presentPanel(
                     sourceApp: sourceApp,
                     text: text,
                     screenshot: screenshot?.url,
                     screenshotKind: screenshot?.kind ?? .regionSelection,
                     windowTitle: screenshot?.windowTitle ?? "",
-                    appshot: appshotContext,
+                    appshot: screenshot?.appshotContext,
+                    appshotPending: screenshot?.windowTextPending ?? false,
                     notice: notice,
                     restoreApp: effectiveRestore,
                     near: mouseLocation,
@@ -573,12 +578,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         }
 
         if let handler = testManualShotCaptureHandler {
-            if minimizedPanel != nil { triggerCoordinator.cancelActiveContext() }
             handler(resolvedExternal, resolvedExternal, frontmostIsSelf || minimizedPanel != nil)
             return
         }
         // 手动从菜单栏/控制台点「框选截图」：前台若是本 App，则使用最近外部前台应用作为来源与焦点归还目标。
-        if minimizedPanel != nil { triggerCoordinator.cancelActiveContext() }
         beginScreenshotCapture(
             sourceApp: resolvedExternal,
             restoreApp: resolvedExternal,
@@ -684,6 +687,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
             return
         }
         if let capturedURL {
+            // 新 region 截图确认替换旧整窗上下文：此时才作废旧 generation，丢弃迟到的整窗 AX/OCR/选字回填。
+            triggerCoordinator.cancelActiveContext()
             controller.applyRegionCaptureScreenshot(capturedURL)
             restoreReusedPanelAfterRegionCapture(controller, notice: nil)
         } else {
@@ -703,6 +708,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         screenshotKind: AppShotKind = .regionSelection,
         windowTitle: String = "",
         appshot: AppShotContext? = nil,
+        appshotPending: Bool = false,
         initialInstruction: String = "",
         keepScreenshotHeaderWhenEmpty: Bool = false,
         notice: String?,
@@ -755,6 +761,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
             notice: notice,
             restoreApp: restoreApp,
             appshot: appshot,
+            appshotPending: appshotPending,
             configuredTargetBot: configuredTargetBot
         )
         let controller = ComposePanelController(context: context)
@@ -765,6 +772,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
                 return
             }
             self.triggerCoordinator.waitForPendingContext(timeout: timeout, completion: completion)
+        }
+        controller.hasPendingContextForSend = { [weak self] in
+            self?.triggerCoordinator.hasPendingContextForSend ?? false
         }
         controller.onSendFinished = { [weak self] in
             self?.dashboard?.refreshHistory()
@@ -795,8 +805,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         }
         guard composePanel === controller, !controller.isCancelled else { return }
         guard !isBlocked(allowVisibleComposePanel: true) else { return }
-        // 切到局部框选前作废整窗 AX/OCR/选字后台补齐，避免迟到回填污染 region 上下文。
-        triggerCoordinator.cancelActiveContext()
+        // 打开遮罩时不取消后台补齐：Esc 取消 / 截图失败要原样恢复旧窗口文字并允许补齐继续。
+        // 只有真正拿到新 region 截图、即将替换旧上下文时才在 finishReusedPanelRegionCapture 里作废旧 generation。
         // 不关闭/重建面板：先收起隐藏（保留草稿/截图/缩放态），选完由同一控制器回收结果。
         guard controller.minimize(activate: false) else { return }
         dashboard?.hideForTransientOverlay()

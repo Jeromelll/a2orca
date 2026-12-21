@@ -192,8 +192,6 @@ function parseComposedBody(body, subject) {
   const source = pick(/^来源：([^\n]+)/m);
   const sourceApp = pick(/^来源 App：([^\n]+)/m);
   const url = pick(/^URL：([^\n]+)/m);
-  const selectedMatch = text.match(/选中内容[^：]*：\n([\s\S]+?)(?:\n\n指令：|\n\n文件：|$)/);
-  const selected = selectedMatch ? String(selectedMatch[1] || "").trim() : "";
   const images = [];
   const imgRe = /原图文件：([^\n]+)/g;
   let m;
@@ -208,11 +206,31 @@ function parseComposedBody(body, subject) {
     const tail = text.slice(idx + "指令：".length).trim();
     if (tail) instruction = tail;
   }
+
+  // 按 composeBody 的固定区块顺序从后往前剥离真实尾部区块，避免窗口文字里的
+  // `\n\n指令：/文件：/选中内容…：` 同形标题把正文截断或误当成真实选中内容。
+  const instrBlockIdx = text.lastIndexOf("\n\n指令：");
+  let block = instrBlockIdx >= 0 ? text.slice(0, instrBlockIdx) : text;
+  const filesSuffix = block.match(/\n\n文件：\n(?:- [^\n]*(?:\n|$))+$/);
+  if (filesSuffix) block = block.slice(0, filesSuffix.index);
+  const selectedSuffix = block.match(/\n\n(选中内容[^：\n]*：\n(?:> [^\n]*(?:\n|$))+)$/);
+  let selected = "";
+  if (selectedSuffix) {
+    selected = selectedSuffix[1].split("\n").slice(1).join("\n").trim();
+    block = block.slice(0, selectedSuffix.index);
+  }
+
   // AppShot 已附带的窗口文字（AX / AX+OCR / OCR / 视觉模型）；用于路由时复用，避免重复跑 Python Vision OCR。
-  const windowMatch = text.match(
-    /窗口文字（[^）]*）：\n([\s\S]+?)(?=\n\n(?:选中内容[^：\n]*：|文件：|指令：)|$)/
-  );
-  const windowText = windowMatch ? String(windowMatch[1] || "").trim() : "";
+  // 只在真实 AppShot 块内取第一个行首锚定的 `窗口文字（…）：\n` 到该块末尾；没有 AppShot 块时绝不误匹配普通正文。
+  const windowText = (() => {
+    const appshotMatch = block.match(/(?:^|\n\n)已附当前窗口截图（AppShot）：/);
+    if (!appshotMatch) return "";
+    const afterAppshot = block.slice(appshotMatch.index);
+    const heading = afterAppshot.match(/(?:^|\n)窗口文字（[^）\n]*）：\n/);
+    if (!heading) return "";
+    const contentStart = heading.index + heading[0].length;
+    return String(afterAppshot.slice(contentStart) || "").trim();
+  })();
   return { source, sourceApp, url, selected, image, images, windowText, instruction };
 }
 

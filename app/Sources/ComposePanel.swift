@@ -22,6 +22,8 @@ struct ComposeContext {
     var restoreApp: NSRunningApplication?
     /// AppShot 窗口上下文（App/bundle id/窗口标题/AX 状态与文本）；无 AppShot 或框选截图为 nil。
     var appshot: AppShotContext? = nil
+    /// 3.5.2：appshot 只是截图阶段种子（AX/OCR 仍在后台补齐）。为 true 时保留元数据但不显示窗口文字/降级标签。
+    var appshotPending: Bool = false
     /// 配置里的 targetBot（自动路由兜底 Bot 的候选；由 main 注入，测试可显式传入）。
     var configuredTargetBot: String? = nil
     /// 可选本机视觉模型补充通道（测试可注入；生产用 WindowVisionClient）。
@@ -432,6 +434,9 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
     /// 3.5.2 流式上下文：发送时如果后台 AX/OCR/选字还没补齐，由宿主注入等待器（最多等到预算上限）。
     /// 默认 nil 保持旧同步发送路径（离屏单测/手动面板没有后台任务）。
     var contextWaitHandler: ((TimeInterval, @escaping (Bool) -> Void) -> Void)?
+    /// 供宿主判断是否真的有后台任务在跑：false 时直接发送，不显示「正在补齐窗口上下文…」也不走异步等待。
+    /// nil 视为可能等待（兼容只注入 contextWaitHandler 的测试/调用方）。
+    var hasPendingContextForSend: (() -> Bool)?
     /// 发送前等待后台上下文补齐的上限（秒），默认 0.9s（≤1.0s）。
     var contextWaitTimeout: TimeInterval = ComposePanelController.defaultContextWaitTimeout
 
@@ -485,6 +490,8 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
     private var currentScreenshotKind: AppShotKind
     private var currentWindowTitle: String
     private var currentAppshot: AppShotContext?
+    /// 窗口文字仍在后台补齐（种子元数据已保留，但不展示降级标签/写入假文字）。
+    private var windowTextPending = false
     private let previewFont = NSFont.systemFont(ofSize: 12.5)
     private var isZoomed = false
     private(set) var isMinimized = false
@@ -708,10 +715,14 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         self.currentScreenshotKind = context.screenshotKind
         self.currentWindowTitle = context.windowTitle
         // 框选截图（regionSelection）绝不携带原窗口 AX 文本；无截图时也不保留上下文。
-        if context.screenshot != nil, context.screenshotKind != .regionSelection {
-            self.currentAppshot = context.appshot
+        if context.screenshot != nil,
+           context.screenshotKind != .regionSelection,
+           let appshot = context.appshot {
+            self.currentAppshot = appshot
+            self.windowTextPending = context.appshotPending
         } else {
             self.currentAppshot = nil
+            self.windowTextPending = false
         }
         self.sendHandler = sendHandler ?? { request, completion in
             DispatchQueue.global(qos: .userInitiated).async {
@@ -928,7 +939,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         screenshotBadgeLabel.stringValue = ComposePanelController.screenshotBadgeText(
             kind: currentScreenshotKind,
             sourceAppName: context.sourceAppName,
-            appshot: currentAppshot,
+            appshot: windowTextPending ? nil : currentAppshot,
             hasScreenshot: currentScreenshot != nil
         )
         screenshotBadgeLabel.setContentHuggingPriority(.init(1), for: .horizontal)
@@ -1193,7 +1204,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
     private func refreshWindowTextPreview(refit: Bool = true) {
         let hasScreenshot = currentScreenshot != nil && currentScreenshotKind != .regionSelection
         let text = currentAppshot?.axText.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let hasText = hasScreenshot && !text.isEmpty
+        let hasText = hasScreenshot && !windowTextPending && !text.isEmpty
         windowTextSection.isHidden = !hasText
         if hasText, let appshot = currentAppshot {
             windowTextCaptionLabel.stringValue = ComposePanelController.windowTextCaption(appshot: appshot)
@@ -1205,7 +1216,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         screenshotBadgeLabel.stringValue = ComposePanelController.screenshotBadgeText(
             kind: currentScreenshotKind,
             sourceAppName: context.sourceAppName,
-            appshot: currentAppshot,
+            appshot: windowTextPending ? nil : currentAppshot,
             hasScreenshot: currentScreenshot != nil
         )
         if refit { refitPanelSize() }
@@ -1213,6 +1224,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
 
     private func startVisionEnrichmentIfNeeded() {
         guard let url = currentScreenshot, currentScreenshotKind != .regionSelection,
+              !windowTextPending,
               let appshot = currentAppshot else { return }
         let text = appshot.axText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !appshot.windowTextSource.contains("vision") else { return }
@@ -1436,6 +1448,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         currentScreenshotKind = .regionSelection
         currentWindowTitle = ""
         currentAppshot = nil
+        windowTextPending = false
         windowTextDismissed = true
         removedScreenshot = false
         visionGeneration &+= 1
@@ -1913,6 +1926,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         currentScreenshot = nil
         currentWindowTitle = ""
         currentAppshot = nil
+        windowTextPending = false
         removedScreenshot = true
         windowTextDismissed = true
         Screenshot.remove(removed)
@@ -1935,6 +1949,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         guard currentAppshot != nil else { return }
         visionGeneration &+= 1
         windowTextDismissed = true
+        windowTextPending = false
         currentAppshot = nil
         refreshWindowTextPreview(refit: true)
         setStatus("已移除窗口文字，本次只发送截图。", error: false)
@@ -2017,9 +2032,12 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         regionCaptureButton.isEnabled = false
         removeScreenshotButton.isEnabled = false
         updateWindowControlState()
-        setStatus(newChat ? "正在新建会话发送…" : "正在发送到入口会话…", error: false)
+        let sendingText = newChat ? "正在新建会话发送…" : "正在发送到入口会话…"
+        setStatus(sendingText, error: false)
 
-        guard let waitHandler = contextWaitHandler else {
+        guard let waitHandler = contextWaitHandler,
+              hasPendingContextForSend?() ?? true
+        else {
             dispatchSend(newChat: newChat)
             return
         }
@@ -2027,9 +2045,22 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         waitHandler(contextWaitTimeout) { [weak self] _ in
             DispatchQueue.main.async { [weak self] in
                 guard let self, !self.cancelled, self.sending else { return }
+                self.setStatus(sendingText, error: false)
                 self.dispatchSend(newChat: newChat)
             }
         }
+    }
+
+    private func sidecarContextForSend() -> AppShotContext? {
+        guard let currentAppshot else { return nil }
+        if windowTextPending {
+            var degraded = currentAppshot
+            degraded.axStatus = .timeout
+            degraded.axText = ""
+            degraded.windowTextSource = "ax"
+            return degraded
+        }
+        return currentAppshot
     }
 
     private func dispatchSend(newChat: Bool) {
@@ -2039,11 +2070,13 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         contextFrozenForSend = true
 
         // 只把 AppShot 上下文写进临时 JSON sidecar（不把大段 AX 文本塞 argv）；写入失败则优雅降级成纯截图。
+        // pending 种子发送超时时也写 sidecar：保留 App/bundle/窗口标题元数据，并用 ax_timeout 明确标降级，
+        // bridge 看到空 axText + ax_timeout 不会误当真实窗口文字，会按原逻辑回退 OCR/路由。
         var contextSidecarURL: URL?
         if currentScreenshot != nil,
            currentScreenshotKind != .regionSelection,
-           let currentAppshot {
-            contextSidecarURL = currentAppshot.writeTemporarySidecar()
+           let sidecarContext = sidecarContextForSend() {
+            contextSidecarURL = sidecarContext.writeTemporarySidecar()
         }
         let request = SendRequest(
             bot: selectedBot,
@@ -2158,25 +2191,29 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
                 updateWindowTitleLabel()
                 needsRefit = true
             }
-            // 中间 AX 更新与最终 OCR 更新都走这里；pending 种子不提前写窗口文字/降级标签。
-            if !shot.windowTextPending, !windowTextDismissed {
+            // 中间 AX 更新与最终 OCR 更新都走这里；pending 种子只保留 App/bundle/标题元数据，不展示假窗口文字/降级标签。
+            if !windowTextDismissed {
                 currentAppshot = shot.appshotContext
+                windowTextPending = shot.windowTextPending
                 refreshWindowTextPreview(refit: false)
                 updateContentCardPresentation()
                 updateRegionCaptureButtonToolTip()
-                startVisionEnrichmentIfNeeded()
+                if !shot.windowTextPending {
+                    startVisionEnrichmentIfNeeded()
+                }
                 needsRefit = true
             }
             if needsRefit && !isMinimized { refitPanelSize() }
             return
         }
-        // 面板由选字先弹、截图随后到达：挂上截图（窗口文字待 AX/OCR 后续回填）。
+        // 面板由选字先弹、截图随后到达：挂上截图并保留 AppShot 元数据（窗口文字待 AX/OCR 后续回填）。
         guard !removedScreenshot else { return }
         currentScreenshot = shot.url
         currentScreenshotKind = shot.kind
         if !shot.windowTitle.isEmpty { currentWindowTitle = shot.windowTitle }
-        if !shot.windowTextPending, !windowTextDismissed {
+        if !windowTextDismissed {
             currentAppshot = shot.appshotContext
+            windowTextPending = shot.windowTextPending
         }
         visionGeneration &+= 1
         installOrUpdateScreenshotPreview(for: shot.url)
@@ -2184,7 +2221,9 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         refreshWindowTextPreview(refit: false)
         updateRegionCaptureButtonToolTip()
         updateContentCardPresentation()
-        startVisionEnrichmentIfNeeded()
+        if !shot.windowTextPending {
+            startVisionEnrichmentIfNeeded()
+        }
         if !isMinimized { refitPanelSize() }
     }
 

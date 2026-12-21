@@ -455,6 +455,15 @@ enum AppShotCapturer {
             }
         )
     }
+    /// 是否允许整屏回退截图：总任务已取消或面板已提前上屏（选字先到）时必须跳过，
+    /// 否则全屏 `screencapture -R` 会把已经浮在屏幕上的 A2Orca 面板截进去。
+    static func shouldRunScreenFallback(
+        cancellation: ReadCancellationToken,
+        screenFallbackCancellation: ReadCancellationToken
+    ) -> Bool {
+        !cancellation.isCancelled && !screenFallbackCancellation.isCancelled
+    }
+
     /// 渐进式采集：截图一落盘就回调 onScreenshotReady（可立即开面板），
     /// 随后后台补齐 AX / Vision OCR，并把 AX 中间结果与最终合并结果通过 onWindowTextUpdate 回填；
     /// 无论成功、回退、取消还是失败，onFinished 恰好回调一次。回调可能来自任意线程。
@@ -462,6 +471,7 @@ enum AppShotCapturer {
         frontmostPID: pid_t?,
         mouseLocation: CGPoint,
         cancellation: ReadCancellationToken = ReadCancellationToken(),
+        screenFallbackCancellation: ReadCancellationToken = ReadCancellationToken(),
         totalTimeout: TimeInterval = defaultTotalTimeout,
         onScreenshotReady: @escaping (AppShotResult) -> Void,
         onWindowTextUpdate: @escaping (AppShotResult) -> Void,
@@ -603,20 +613,26 @@ enum AppShotCapturer {
                 }
             }
 
-            // 窗口截图失败/无目标窗口：在剩余预算内回退截当前屏（不附窗口文字，直接算最终产物）。
-            guard !cancellation.isCancelled else { return }
+            // 窗口截图失败/无目标窗口：仅在面板尚未提前上屏（整屏回退未被禁止）时回退截当前屏。
+            guard shouldRunScreenFallback(
+                cancellation: cancellation,
+                screenFallbackCancellation: screenFallbackCancellation
+            ) else { return }
             let fallbackRemaining = overallDeadline.timeIntervalSinceNow
             guard fallbackRemaining > defaultMinFallbackTimeout else { return }
+            let fallbackToken = ReadCancellationToken()
+            fallbackToken.addParent(cancellation)
+            fallbackToken.addParent(screenFallbackCancellation)
             let screenFrame = ScreenGeometry.screenContaining(point: mouseLocation, in: NSScreen.screens)?.frame
                 ?? NSScreen.main?.frame
             guard let screenFrame,
                   let url = Screenshot.capture(
                       appKitRect: screenFrame,
                       timeout: fallbackRemaining,
-                      cancellation: cancellation
+                      cancellation: fallbackToken
                   )
             else { return }
-            guard !cancellation.isCancelled else {
+            guard !fallbackToken.isCancelled else {
                 Screenshot.remove(url)
                 return
             }
