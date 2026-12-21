@@ -211,9 +211,19 @@ function parseComposedBody(body, subject) {
   // `\n\n指令：/文件：/选中内容…：` 同形标题把正文截断或误当成真实选中内容。
   const instrBlockIdx = text.lastIndexOf("\n\n指令：");
   let block = instrBlockIdx >= 0 ? text.slice(0, instrBlockIdx) : text;
-  const filesSuffix = block.match(/\n\n文件：\n(?:- [^\n]*(?:\n|$))+$/);
+  // 真实文件块由 CLI 归一化成绝对路径（- /... 或 - ~/...）；窗口文字末尾的伪 `- x` 不能当成真实文件块。
+  const filesSuffix = block.match(/\n\n文件：\n(?:- (?:\/|~\/|\.{1,2}\/)[^\n]*(?:\n|$))+$/);
   if (filesSuffix) block = block.slice(0, filesSuffix.index);
-  const selectedSuffix = block.match(/\n\n(选中内容[^：\n]*：\n(?:> [^\n]*(?:\n|$))+)$/);
+  // 带截图时 composeBody 的真实选中块标题固定为 `选中内容（重点强调）：`；不带截图才是 `选中内容：`。
+  // 超长选中（>MAX_SELECTION）会在引用行后附 `\n\n（原文共 N 字，只送前 M 字）`，解析时必须把附注一起匹配并保留。
+  const selectedHeading = images.length ? "选中内容（重点强调）：" : "选中内容：";
+  const selectedSuffix = block.match(
+    new RegExp(
+      "\\n\\n(" +
+        escapeRegExp(selectedHeading) +
+        "\\n(?:> [^\\n]*(?:\\n|$))+(?:\\n（原文共 \\d+ 字，只送前 \\d+ 字）)?)$"
+    )
+  );
   let selected = "";
   if (selectedSuffix) {
     selected = selectedSuffix[1].split("\n").slice(1).join("\n").trim();

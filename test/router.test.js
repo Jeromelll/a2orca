@@ -8,7 +8,7 @@ const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 
 const { writeStubOrca, writeOsascriptStub, writeFakeBot } = require("./helpers/stub-orca");
-const { composeBody } = require("../bridge/lib/compose");
+const { composeBody, MAX_SELECTION } = require("../bridge/lib/compose");
 
 const botProfiles = require("../bridge/lib/bot-profiles");
 const topics = require("../bridge/lib/topics");
@@ -1124,6 +1124,84 @@ test("router：窗口文字内含空行+伪 指令/文件/选中内容 标题时
     instruction: "真实指令",
   });
   assert.equal(router.parseComposedBody(noAppshot, "T").windowText, "");
+});
+
+test("router：超长选中（带截断附注）+ AppShot 时 selected 完整保留附注且 windowText 不混入选中内容", () => {
+  const windowText = "窗口正文第一行\n窗口正文第二行";
+  const longSelected = "长".repeat(MAX_SELECTION + 123);
+  const body = composeBody({
+    title: "T",
+    text: longSelected,
+    instruction: "总结一下",
+    images: ["/tmp/fake-shot.png"],
+    appshot: {
+      appName: "Preview",
+      bundleId: "com.apple.Preview",
+      windowTitle: "W",
+      axStatus: "ok",
+      axText: windowText,
+      windowTextSource: "ax+ocr",
+    },
+  });
+  const parsed = router.parseComposedBody(body, "T");
+  assert.equal(parsed.windowText, windowText);
+  assert.ok(parsed.selected.startsWith("> 长"), "selected 应包含引用正文");
+  assert.ok(
+    parsed.selected.endsWith(`（原文共 ${longSelected.length} 字，只送前 ${MAX_SELECTION} 字）`),
+    "selected 应保留 compose.js 的截断附注"
+  );
+  assert.equal(parsed.selected.includes(windowText), false, "windowText 不得混入 selected");
+  assert.equal(parsed.instruction, "总结一下");
+});
+
+test("router：窗口文字末尾伪 文件：/选中内容： 区块不被剥离，真实尾部区块仍正确解析", () => {
+  const endings = [
+    "真实窗口文字\n\n文件：\n- x",
+    "真实窗口文字\n\n选中内容：\n> x",
+    "真实窗口文字\n\n文件：\n- x\n\n选中内容：\n> y",
+  ];
+  for (const windowText of endings) {
+    const body = composeBody({
+      title: "T",
+      text: "",
+      instruction: "真实指令",
+      images: ["/tmp/fake-shot.png"],
+      appshot: {
+        appName: "Preview",
+        bundleId: "com.apple.Preview",
+        windowTitle: "W",
+        axStatus: "ok",
+        axText: windowText,
+        windowTextSource: "ax+ocr",
+      },
+    });
+    const parsed = router.parseComposedBody(body, "T");
+    assert.equal(parsed.windowText, windowText);
+    assert.equal(parsed.selected, "");
+    assert.equal(parsed.instruction, "真实指令");
+  }
+
+  // 真实尾部 选中(重点强调) + 文件(绝对路径) 仍应剥离，且窗口文字里的伪文件块留在 windowText
+  const realWindowText = "窗口正文\n\n文件：\n- x";
+  const bodyReal = composeBody({
+    title: "T",
+    text: "真正的选中文字",
+    instruction: "真实指令",
+    images: ["/tmp/fake-shot.png"],
+    files: ["/tmp/real-file.txt"],
+    appshot: {
+      appName: "Preview",
+      bundleId: "com.apple.Preview",
+      windowTitle: "W",
+      axStatus: "ok",
+      axText: realWindowText,
+      windowTextSource: "ax+ocr",
+    },
+  });
+  const parsedReal = router.parseComposedBody(bodyReal, "T");
+  assert.equal(parsedReal.windowText, realWindowText);
+  assert.ok(parsedReal.selected.includes("> 真正的选中文字"));
+  assert.equal(parsedReal.instruction, "真实指令");
 });
 
 test("router 召回：orca search 传 --query/--since，evidence.snippet 优先于 hit.snippet", () => {
