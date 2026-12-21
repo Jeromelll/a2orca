@@ -1019,6 +1019,69 @@ test("router 召回：结构化 sessionId、按 cwd 映射 Bot、过滤排除会
   assert.equal(route.body.includes("OCR"), false);
 });
 
+test("router：appshot 已有窗口文字时优先复用，不重复调用 Python Vision OCR", () => {
+  const ctx = setupBots();
+  const now = Date.parse("2026-12-18T04:00:00Z");
+  let ocrCalls = 0;
+  const ocrFn = () => {
+    ocrCalls += 1;
+    return "重复 OCR 的结果";
+  };
+  const shot = "/tmp/fake-shot.png";
+  const body = composeBody({
+    title: "财报",
+    text: "",
+    instruction: "这个是什么",
+    images: [shot],
+    appshot: {
+      appName: "Preview",
+      bundleId: "com.apple.Preview",
+      windowTitle: "财报",
+      axStatus: "ok",
+      axText: "窗口正文\n营收 42%",
+      windowTextSource: "ax+ocr",
+    },
+  });
+  const parsed = router.parseComposedBody(body, "财报");
+  assert.equal(parsed.windowText, "窗口正文\n营收 42%");
+  const r = routeOnce(ctx, { body, image: shot, instruction: "这个是什么", now, ocrFn });
+  assert.equal(ocrCalls, 0, "已有 appshot 窗口文字时不该再跑 Python Vision OCR");
+  assert.ok(r.seen && r.seen.ocrText.includes("营收 42%"), "路由 LLM 应收到已有窗口文字摘要");
+  assert.equal(r.route.routeMeta.ocrUsed, true);
+  assert.equal(r.route.routeMeta.ocrReused, true);
+  assert.equal(r.route.routeMeta.ocrMs, 0);
+});
+
+test("router：appshot 没有窗口文字（降级）时仍按原逻辑跑 OCR", () => {
+  const ctx = setupBots();
+  const now = Date.parse("2026-12-18T04:00:00Z");
+  let ocrCalls = 0;
+  const ocrFn = () => {
+    ocrCalls += 1;
+    return "降级 OCR 结果";
+  };
+  const shot = "/tmp/fake-shot.png";
+  const body = composeBody({
+    title: "财报",
+    text: "",
+    instruction: "这个是什么",
+    images: [shot],
+    appshot: {
+      appName: "Preview",
+      bundleId: "com.apple.Preview",
+      windowTitle: "财报",
+      axStatus: "ax_empty",
+      axText: "",
+      windowTextSource: "ax",
+    },
+  });
+  const r = routeOnce(ctx, { body, image: shot, instruction: "这个是什么", now, ocrFn });
+  assert.equal(ocrCalls, 1, "没有窗口文字时仍应回退 Python OCR");
+  assert.equal(r.seen.ocrText, "降级 OCR 结果");
+  assert.equal(r.route.routeMeta.ocrUsed, true);
+  assert.equal(r.route.routeMeta.ocrReused, false);
+});
+
 test("router 召回：orca search 传 --query/--since，evidence.snippet 优先于 hit.snippet", () => {
   const ctx = setupBots(["主", "投研｜研究执行"]);
   const now = Date.parse("2026-12-18T04:00:00Z");

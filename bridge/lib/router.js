@@ -208,7 +208,12 @@ function parseComposedBody(body, subject) {
     const tail = text.slice(idx + "指令：".length).trim();
     if (tail) instruction = tail;
   }
-  return { source, sourceApp, url, selected, image, images, instruction };
+  // AppShot 已附带的窗口文字（AX / AX+OCR / OCR / 视觉模型）；用于路由时复用，避免重复跑 Python Vision OCR。
+  const windowMatch = text.match(
+    /窗口文字（[^）]*）：\n([\s\S]+?)(?=\n\n(?:选中内容[^：\n]*：|文件：|指令：)|$)/
+  );
+  const windowText = windowMatch ? String(windowMatch[1] || "").trim() : "";
+  return { source, sourceApp, url, selected, image, images, windowText, instruction };
 }
 
 function parseOverrides(instruction, profiles = []) {
@@ -1022,6 +1027,7 @@ function baseRouteMeta({ bot, mainBot = "", action = "off", reason = "" } = {}) 
     reason: reason || "",
     gateNote: "",
     ocrUsed: false,
+    ocrReused: false,
     ocrMs: 0,
     searchMs: 0,
     llmMs: 0,
@@ -1169,8 +1175,10 @@ function resolveRoute(opts = {}) {
   };
 
   // 1) 按需 OCR（只作背景，不参与交易判定）
+  // AppShot 正文已带窗口文字（AX / AX+OCR / OCR）时直接复用，不再重复拉起 Python Vision OCR。
   let ocrText = "";
   let ocrUsed = false;
+  let ocrReused = false;
   let ocrMs = 0;
   if (
     shouldUseOCR({
@@ -1181,18 +1189,25 @@ function resolveRoute(opts = {}) {
     remaining() > ROUTE_BUDGET_MARGIN_MS
   ) {
     ocrUsed = true;
-    const timeout = stageTimeout(OCR_BUDGET_MS);
-    const t0 = Date.now();
-    if (timeout > 0 && parsed.image) {
-      try {
-        const fn = typeof deps.ocr === "function" ? deps.ocr : recognizeImage;
-        const text = fn(parsed.image, { timeoutMs: timeout, env });
-        ocrText = String(text == null ? "" : text).slice(0, 450);
-      } catch {
-        ocrText = "";
+    const existingWindowText = String(parsed.windowText || "").trim();
+    if (existingWindowText) {
+      ocrReused = true;
+      ocrText = existingWindowText.slice(0, 450);
+      ocrMs = 0;
+    } else {
+      const timeout = stageTimeout(OCR_BUDGET_MS);
+      const t0 = Date.now();
+      if (timeout > 0 && parsed.image) {
+        try {
+          const fn = typeof deps.ocr === "function" ? deps.ocr : recognizeImage;
+          const text = fn(parsed.image, { timeoutMs: timeout, env });
+          ocrText = String(text == null ? "" : text).slice(0, 450);
+        } catch {
+          ocrText = "";
+        }
       }
+      ocrMs = Date.now() - t0;
     }
-    ocrMs = Date.now() - t0;
   }
 
   // 2) 读本地 topics（冷启动优先复用）
@@ -1562,6 +1577,7 @@ function resolveRoute(opts = {}) {
   meta.proposedBotName = proposedBotName;
   meta.gateNote = gateNote;
   meta.ocrUsed = ocrUsed;
+  meta.ocrReused = ocrReused;
   meta.ocrMs = ocrMs;
   meta.searchMs = searchMs;
   meta.llmMs = llmMs;

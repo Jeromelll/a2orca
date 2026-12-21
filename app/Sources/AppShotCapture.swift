@@ -147,6 +147,9 @@ struct AppShotResult: Equatable {
     var axStatus: AppShotAXStatus = .unavailable
     var axText: String = ""
     var windowTextSource: String = "ax"
+    /// 截图阶段产物：截图已落盘可立即上屏，但 AX / OCR 还在后台补齐。
+    /// true 时面板把它当作「纯截图」显示（不提前展示降级标签，也不写进 sidecar 的窗口文字）。
+    var windowTextPending: Bool = false
 
     var appshotContext: AppShotContext {
         AppShotContext(
@@ -452,4 +455,174 @@ enum AppShotCapturer {
             }
         )
     }
+    /// 渐进式采集：截图一落盘就回调 onScreenshotReady（可立即开面板），
+    /// 随后后台补齐 AX / Vision OCR，并把 AX 中间结果与最终合并结果通过 onWindowTextUpdate 回填；
+    /// 无论成功、回退、取消还是失败，onFinished 恰好回调一次。回调可能来自任意线程。
+    static func captureProgressive(
+        frontmostPID: pid_t?,
+        mouseLocation: CGPoint,
+        cancellation: ReadCancellationToken = ReadCancellationToken(),
+        totalTimeout: TimeInterval = defaultTotalTimeout,
+        onScreenshotReady: @escaping (AppShotResult) -> Void,
+        onWindowTextUpdate: @escaping (AppShotResult) -> Void,
+        onFinished: @escaping () -> Void
+    ) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            var finishedSent = false
+            func finishOnce() {
+                guard !finishedSent else { return }
+                finishedSent = true
+                onFinished()
+            }
+            defer { finishOnce() }
+
+            guard !cancellation.isCancelled else { return }
+            guard !AppProcessGuard.isProhibited else { return }
+            guard Permissions.screenCaptureGranted else { return }
+            let overallDeadline = Date().addingTimeInterval(totalTimeout)
+
+            if let pid = frontmostPID,
+               let target = WindowTargetSelector.pickFrontmostWindow(
+                   forPID: pid,
+                   from: WindowTargetSelector.listOnScreenWindows()
+               ) {
+                let identity = runningAppIdentity(forPID: pid, fallbackOwnerName: target.ownerName)
+                let axTarget = AXCaptureTarget(
+                    pid: pid,
+                    windowTitle: target.title,
+                    windowBounds: target.bounds,
+                    appName: identity.appName,
+                    bundleId: identity.bundleId
+                )
+                let windowBudget = min(defaultMaxWindowTimeout, max(0, overallDeadline.timeIntervalSinceNow))
+                if !cancellation.isCancelled, windowBudget > 0 {
+                    // AX 与窗口截图并行，不额外拉长总预算：AX 最多 0.8s。
+                    let axBudget = min(AXWindowTextCollector.defaultBudget, max(0, windowBudget))
+                    let started = Date()
+                    let axBox = AXResultBox()
+                    let axSemaphore = DispatchSemaphore(value: 0)
+                    DispatchQueue.global(qos: .utility).async {
+                        let result = AXWindowTextCollector.collect(
+                            target: axTarget,
+                            cancellation: cancellation,
+                            budget: axBudget
+                        )
+                        axBox.set(result)
+                        axSemaphore.signal()
+                    }
+
+                    if let url = Screenshot.captureWindow(
+                        windowID: target.windowID,
+                        timeout: windowBudget,
+                        cancellation: cancellation
+                    ) {
+                        guard !cancellation.isCancelled else {
+                            Screenshot.remove(url)
+                            return
+                        }
+                        // 1) 截图落盘：只带身份/窗口元信息，窗口文字标为 pending，先让面板上屏。
+                        let seed = AppShotResult(
+                            url: url,
+                            kind: .window(title: target.title),
+                            windowTitle: target.title,
+                            appName: identity.appName,
+                            bundleId: identity.bundleId,
+                            axStatus: .unavailable,
+                            axText: "",
+                            windowTextSource: "ax",
+                            windowTextPending: true
+                        )
+                        var lastEmitted = seed
+                        onScreenshotReady(seed)
+
+                        // 2) 截图落盘后立刻启动 Vision OCR，与剩余 AX 并行；不再挡住面板显示。
+                        let ocrBudget = min(WindowOCR.defaultTimeout, max(0, overallDeadline.timeIntervalSinceNow - 0.12))
+                        let ocrBox = WindowOCRBox()
+                        let ocrSemaphore = DispatchSemaphore(value: 0)
+                        if !cancellation.isCancelled, ocrBudget > 0.12 {
+                            DispatchQueue.global(qos: .utility).async {
+                                let result = WindowOCR.recognize(
+                                    imageURL: url,
+                                    timeout: ocrBudget,
+                                    cancellation: cancellation
+                                )
+                                ocrBox.set(result)
+                                ocrSemaphore.signal()
+                            }
+                        } else {
+                            ocrBox.set(WindowOCRResult.empty(error: "no_budget", timedOut: true))
+                            ocrSemaphore.signal()
+                        }
+
+                        let axWait = started.addingTimeInterval(axBudget).timeIntervalSinceNow
+                        if axWait > 0 {
+                            _ = axSemaphore.wait(timeout: .now() + axWait)
+                        }
+                        let ax = axBox.get() ?? AXCaptureResult(status: .timeout, text: "")
+                        if !cancellation.isCancelled {
+                            let axText = ax.status == .ok
+                                ? ax.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                                : ""
+                            if !axText.isEmpty {
+                                // 3) AX 强窗口先回填 AX 文本，不等 OCR 完成。
+                                let axOnly = makeWindowResult(
+                                    url: url,
+                                    target: target,
+                                    identity: identity,
+                                    ax: ax,
+                                    windowTextSource: "ax"
+                                )
+                                if axOnly != lastEmitted {
+                                    lastEmitted = axOnly
+                                    onWindowTextUpdate(axOnly)
+                                }
+                            }
+                        }
+
+                        let ocrWait = overallDeadline.addingTimeInterval(-0.08).timeIntervalSinceNow
+                        if ocrWait > 0 {
+                            _ = ocrSemaphore.wait(timeout: .now() + ocrWait)
+                        }
+                        guard !cancellation.isCancelled else { return }
+                        let ocr = ocrBox.get() ?? WindowOCRResult.empty(error: "ocr_timeout", timedOut: true)
+                        let resolved = resolveWindowText(ax: ax, ocr: ocr)
+                        let final = makeWindowResult(
+                            url: url,
+                            target: target,
+                            identity: identity,
+                            ax: resolved.result,
+                            windowTextSource: resolved.source
+                        )
+                        // 4) 最终合并结果（含 OCR 补充或降级状态）回填；与上一条相同则跳过。
+                        if final != lastEmitted {
+                            lastEmitted = final
+                            onWindowTextUpdate(final)
+                        }
+                        return
+                    }
+                }
+            }
+
+            // 窗口截图失败/无目标窗口：在剩余预算内回退截当前屏（不附窗口文字，直接算最终产物）。
+            guard !cancellation.isCancelled else { return }
+            let fallbackRemaining = overallDeadline.timeIntervalSinceNow
+            guard fallbackRemaining > defaultMinFallbackTimeout else { return }
+            let screenFrame = ScreenGeometry.screenContaining(point: mouseLocation, in: NSScreen.screens)?.frame
+                ?? NSScreen.main?.frame
+            guard let screenFrame,
+                  let url = Screenshot.capture(
+                      appKitRect: screenFrame,
+                      timeout: fallbackRemaining,
+                      cancellation: cancellation
+                  )
+            else { return }
+            guard !cancellation.isCancelled else {
+                Screenshot.remove(url)
+                return
+            }
+            let identity = runningAppIdentity(forPID: frontmostPID)
+            onScreenshotReady(makeFallbackResult(url: url, identity: identity))
+        }
+    }
+
 }

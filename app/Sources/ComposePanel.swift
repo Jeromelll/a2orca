@@ -429,6 +429,11 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
     var onSendFinished: (() -> Void)?
     /// 点击截图条上的「框选」按钮时回调，由宿主切入框选遮罩并在完成后保留草稿重新打开面板。
     var onRequestRegionCapture: ((ComposeDraftSnapshot) -> Void)?
+    /// 3.5.2 流式上下文：发送时如果后台 AX/OCR/选字还没补齐，由宿主注入等待器（最多等到预算上限）。
+    /// 默认 nil 保持旧同步发送路径（离屏单测/手动面板没有后台任务）。
+    var contextWaitHandler: ((TimeInterval, @escaping (Bool) -> Void) -> Void)?
+    /// 发送前等待后台上下文补齐的上限（秒），默认 0.9s（≤1.0s）。
+    var contextWaitTimeout: TimeInterval = ComposePanelController.defaultContextWaitTimeout
 
     private let context: ComposeContext
     private let sendHandler: SendHandler
@@ -464,6 +469,12 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
     private var keyMonitor: Any?
     private var offscreenMonitorActive = false
     private var sending = false
+    /// 发送请求已按当时的上下文构造完毕并交给桥：之后到达的流式上下文回填必须丢弃，防止改写已发内容。
+    private var contextFrozenForSend = false
+    /// 用户主动移除过窗口文字/截图：迟到的 AX/OCR/截图回填不得把它们复活。
+    private var windowTextDismissed = false
+    private var removedScreenshot = false
+    private var contentEditedByUser = false
     /// 桥返回 exit 2＝已经写进 outbox。这时再发一次就是重复条目，所以禁掉发送。
     private var queued = false
     private var cancelled = false
@@ -493,6 +504,8 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
     private var screenshotFileLabel: NSTextField?
     private var screenshotImageSize: CGSize = .zero
 
+    /// 3.5.2 发送前等待后台上下文补齐的默认上限（秒）；需求约束 ≤0.8–1.0s。
+    static let defaultContextWaitTimeout: TimeInterval = 0.9
     private static let width: CGFloat = 460
     private static let horizontalPadding: CGFloat = 16
     private static let zoomMargin: CGFloat = 12
@@ -1220,7 +1233,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         run(url, WindowVisionClient.defaultTimeout) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self, self.visionGeneration == generation,
-                      !self.sending, !self.cancelled,
+                      !self.contextFrozenForSend, !self.cancelled,
                       self.currentScreenshot == baseShot,
                       let current = self.currentAppshot,
                       current.axText == baseText, current.windowTextSource == baseSource,
@@ -1423,6 +1436,8 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         currentScreenshotKind = .regionSelection
         currentWindowTitle = ""
         currentAppshot = nil
+        windowTextDismissed = true
+        removedScreenshot = false
         visionGeneration &+= 1
         installOrUpdateScreenshotPreview(for: url)
         updateWindowTitleLabel()
@@ -1898,6 +1913,8 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         currentScreenshot = nil
         currentWindowTitle = ""
         currentAppshot = nil
+        removedScreenshot = true
+        windowTextDismissed = true
         Screenshot.remove(removed)
         // 只隐藏缩略图与「×」按钮，保留「框选」按钮方便用户移掉整窗 AppShot 后继续框选局部区域。
         screenshotPreviewRow?.isHidden = true
@@ -1917,6 +1934,7 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         guard !sending, !queued else { return }
         guard currentAppshot != nil else { return }
         visionGeneration &+= 1
+        windowTextDismissed = true
         currentAppshot = nil
         refreshWindowTextPreview(refit: true)
         setStatus("已移除窗口文字，本次只发送截图。", error: false)
@@ -2001,6 +2019,25 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         updateWindowControlState()
         setStatus(newChat ? "正在新建会话发送…" : "正在发送到入口会话…", error: false)
 
+        guard let waitHandler = contextWaitHandler else {
+            dispatchSend(newChat: newChat)
+            return
+        }
+        setStatus("正在补齐窗口上下文…", error: false)
+        waitHandler(contextWaitTimeout) { [weak self] _ in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.cancelled, self.sending else { return }
+                self.dispatchSend(newChat: newChat)
+            }
+        }
+    }
+
+    private func dispatchSend(newChat: Bool) {
+        guard !cancelled, !contextFrozenForSend else { return }
+        let text = contentTextView.string
+        let instruction = instructionTextView.string
+        contextFrozenForSend = true
+
         // 只把 AppShot 上下文写进临时 JSON sidecar（不把大段 AX 文本塞 argv）；写入失败则优雅降级成纯截图。
         var contextSidecarURL: URL?
         if currentScreenshot != nil,
@@ -2031,6 +2068,10 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
 
     private func finish(_ outcome: SendOutcome) {
         sending = false
+        if outcome.code != 0 && outcome.code != 2 {
+            // 发送失败：面板留着、草稿留着，解除发送冻结，允许后台上下文继续回填或重试。
+            contextFrozenForSend = false
+        }
         cancelButton.isEnabled = true
         regionCaptureButton.isEnabled = !queued
         removeScreenshotButton.isEnabled = !queued
@@ -2065,8 +2106,6 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
         }
     }
 
-    // MARK: NSTextViewDelegate
-
     func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         if commandSelector == #selector(NSResponder.insertNewline(_:)) {
             // 输入法组字中：回车用于上屏，不发送。
@@ -2086,6 +2125,75 @@ final class ComposePanelController: NSObject, NSTextViewDelegate, NSWindowDelega
             }
         }
         return false
+    }
+
+    // MARK: 3.5.2 流式上下文回填
+
+    /// 选字在面板显示后才读完（如 ⌘C 回退）时回填内容卡片；不覆盖用户已编辑/已有的内容。
+    func applyLateSelectionText(_ text: String) {
+        guard !cancelled, !queued, !contextFrozenForSend else { return }
+        guard SelectionReader.isValidSelection(text) else { return }
+        if contentTextView.string == text { return }
+        guard contentTextView.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !contentEditedByUser
+        else { return }
+        contentTextView.string = text
+        let innerWidth = ComposePanelController.width - ComposePanelController.horizontalPadding * 2
+        contentScrollHeightConstraint?.constant = max(
+            44,
+            TextMetrics.height(text, width: innerWidth - 36, font: previewFont, maxLines: 4)
+        )
+        updateContentCardPresentation()
+        if !isMinimized { refitPanelSize() }
+    }
+
+    /// 截图（面板从选字先弹时）或 AX/OCR 补齐后的 AppShot 回填；按截图 URL/类型与用户移除操作防串轮。
+    func applyLateAppshot(_ shot: AppShotResult) {
+        guard !cancelled, !queued, !contextFrozenForSend else { return }
+        if let existing = currentScreenshot {
+            guard existing == shot.url, currentScreenshotKind != .regionSelection else { return }
+            var needsRefit = false
+            if currentWindowTitle.isEmpty, !shot.windowTitle.isEmpty {
+                currentWindowTitle = shot.windowTitle
+                updateWindowTitleLabel()
+                needsRefit = true
+            }
+            // 中间 AX 更新与最终 OCR 更新都走这里；pending 种子不提前写窗口文字/降级标签。
+            if !shot.windowTextPending, !windowTextDismissed {
+                currentAppshot = shot.appshotContext
+                refreshWindowTextPreview(refit: false)
+                updateContentCardPresentation()
+                updateRegionCaptureButtonToolTip()
+                startVisionEnrichmentIfNeeded()
+                needsRefit = true
+            }
+            if needsRefit && !isMinimized { refitPanelSize() }
+            return
+        }
+        // 面板由选字先弹、截图随后到达：挂上截图（窗口文字待 AX/OCR 后续回填）。
+        guard !removedScreenshot else { return }
+        currentScreenshot = shot.url
+        currentScreenshotKind = shot.kind
+        if !shot.windowTitle.isEmpty { currentWindowTitle = shot.windowTitle }
+        if !shot.windowTextPending, !windowTextDismissed {
+            currentAppshot = shot.appshotContext
+        }
+        visionGeneration &+= 1
+        installOrUpdateScreenshotPreview(for: shot.url)
+        updateWindowTitleLabel()
+        refreshWindowTextPreview(refit: false)
+        updateRegionCaptureButtonToolTip()
+        updateContentCardPresentation()
+        startVisionEnrichmentIfNeeded()
+        if !isMinimized { refitPanelSize() }
+    }
+
+    // MARK: NSTextViewDelegate
+
+    func textDidChange(_ notification: Notification) {
+        if let textView = notification.object as? NSTextView, textView === contentTextView {
+            contentEditedByUser = true
+        }
     }
 
     func cancel() {

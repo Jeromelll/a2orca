@@ -435,12 +435,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
             readSelection: { _, pid, cancellation in
                 SelectionReader.readCurrentSelection(frontmostPID: pid, cancellation: cancellation)
             },
-            captureAppShot: { [weak self] pid, cancellation in
+            captureAppShotProgress: { [weak self] pid, cancellation, onScreenshot, onTextUpdate, onFinished in
                 let mouseLocation = self?.pendingMouseLocation ?? NSEvent.mouseLocation
-                return AppShotCapturer.capture(
+                AppShotCapturer.captureProgressive(
                     frontmostPID: pid,
                     mouseLocation: mouseLocation,
-                    cancellation: cancellation
+                    cancellation: cancellation,
+                    onScreenshotReady: onScreenshot,
+                    onWindowTextUpdate: onTextUpdate,
+                    onFinished: onFinished
                 )
             },
             openPanel: { [weak self] text, screenshot, notice, shouldRestoreFocus in
@@ -452,18 +455,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
                 self.pendingRestoreApp = nil
                 self.pendingMouseLocation = nil
                 let effectiveRestore = restoreTarget ?? (shouldRestoreFocus ? self.externalRestoreApp(sourceApp) : nil)
+                // 截图阶段种子（windowTextPending=true）只上屏截图，窗口文字等 AX/OCR 后台补齐后再回填。
+                let appshotContext = (screenshot?.windowTextPending == false) ? screenshot?.appshotContext : nil
                 self.presentPanel(
                     sourceApp: sourceApp,
                     text: text,
                     screenshot: screenshot?.url,
                     screenshotKind: screenshot?.kind ?? .regionSelection,
                     windowTitle: screenshot?.windowTitle ?? "",
-                    appshot: screenshot?.appshotContext,
+                    appshot: appshotContext,
                     notice: notice,
                     restoreApp: effectiveRestore,
                     near: mouseLocation,
                     allowBlockingAlerts: false
                 )
+            },
+            onContextUpdate: { [weak self] text, screenshot, notice in
+                guard let self, let controller = self.composePanel, !controller.isCancelled else { return }
+                if let text, !text.isEmpty {
+                    controller.applyLateSelectionText(text)
+                }
+                if let screenshot {
+                    controller.applyLateAppshot(screenshot)
+                }
+                if let notice, !notice.isEmpty {
+                    controller.showRegionCaptureNotice(notice)
+                }
             },
             startScreenshot: { [weak self] notice in
                 guard let self else { return }
@@ -556,10 +573,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         }
 
         if let handler = testManualShotCaptureHandler {
+            if minimizedPanel != nil { triggerCoordinator.cancelActiveContext() }
             handler(resolvedExternal, resolvedExternal, frontmostIsSelf || minimizedPanel != nil)
             return
         }
         // 手动从菜单栏/控制台点「框选截图」：前台若是本 App，则使用最近外部前台应用作为来源与焦点归还目标。
+        if minimizedPanel != nil { triggerCoordinator.cancelActiveContext() }
         beginScreenshotCapture(
             sourceApp: resolvedExternal,
             restoreApp: resolvedExternal,
@@ -740,6 +759,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         )
         let controller = ComposePanelController(context: context)
         controller.delegate = self
+        controller.contextWaitHandler = { [weak self] timeout, completion in
+            guard let self else {
+                completion(false)
+                return
+            }
+            self.triggerCoordinator.waitForPendingContext(timeout: timeout, completion: completion)
+        }
         controller.onSendFinished = { [weak self] in
             self?.dashboard?.refreshHistory()
         }
@@ -769,6 +795,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         }
         guard composePanel === controller, !controller.isCancelled else { return }
         guard !isBlocked(allowVisibleComposePanel: true) else { return }
+        // 切到局部框选前作废整窗 AX/OCR/选字后台补齐，避免迟到回填污染 region 上下文。
+        triggerCoordinator.cancelActiveContext()
         // 不关闭/重建面板：先收起隐藏（保留草稿/截图/缩放态），选完由同一控制器回收结果。
         guard controller.minimize(activate: false) else { return }
         dashboard?.hideForTransientOverlay()
@@ -788,6 +816,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
 
     func composePanelDidSend(_ controller: ComposePanelController, bot: String) {
         lastSuccessAt = Date()
+        triggerCoordinator.cancelActiveContext()
         controller.close()
         if composePanel === controller { composePanel = nil }
         // 历史刷新已在 controller.onSendFinished 统一触发一次，避免重复刷新。
@@ -798,6 +827,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
     func composePanelDidCancel(_ controller: ComposePanelController) {
         // 发送中点取消：桥可能正在读这张截图，别现在删（任务里标了 1 天后清扫）。
         let inFlight = controller.isSending
+        triggerCoordinator.cancelActiveContext()
         controller.close()
         if composePanel === controller { composePanel = nil }
         if !inFlight { Screenshot.remove(controller.screenshotURL) }

@@ -258,32 +258,150 @@ final class SelectionReadGate {
     }
 }
 
-/// 并行后台抓取时的线程安全结果容器。
-private final class ParallelCaptureBox {
+/// 一次唤起后台上下文补齐会话：跟踪选字 / 截图 / AX / OCR 任务。
+/// 面板发送时如果后台还在跑，`wait(timeout:)` 最多等待预算；任务全部结束或超时后恰好回调一次。
+final class TriggerContextSession {
+    /// 发送时等待后台上下文补齐的默认上限（≤1.0s，避免按 Enter 后卡太久）。
+    static let defaultSendWait: TimeInterval = 0.9
+
     private let lock = NSLock()
-    private var textValue: String?
-    private var shotValue: AppShotResult?
+    private let mainQueue: DispatchQueue
+    private var pending = 0
+    private var waiters: [(Bool) -> Void] = []
+    private var timeoutItem: DispatchWorkItem?
+    private var waiterGeneration: UInt64 = 0
+    private var cancelled = false
 
-    func setText(_ value: String?) {
+    init(mainQueue: DispatchQueue = .main) {
+        self.mainQueue = mainQueue
+    }
+
+    func beginJob() {
         lock.lock()
-        textValue = value
+        pending += 1
         lock.unlock()
     }
 
-    func setShot(_ value: AppShotResult?) {
+    func endJob() {
         lock.lock()
-        shotValue = value
+        if pending > 0 { pending -= 1 }
+        let idle = pending == 0
         lock.unlock()
+        if idle { fire(timedOut: false) }
     }
 
-    func snapshot() -> (text: String?, shot: AppShotResult?) {
+    /// 等待所有后台任务结束；`timedOut == true` 表示等到预算上限仍有任务未完成（按已就绪部分降级发送）。
+    func wait(timeout: TimeInterval, completion: @escaping (Bool) -> Void) {
         lock.lock()
-        defer { lock.unlock() }
-        return (textValue, shotValue)
+        if cancelled || pending <= 0 {
+            lock.unlock()
+            mainQueue.async { completion(false) }
+            return
+        }
+        waiters.append(completion)
+        waiterGeneration &+= 1
+        let generation = waiterGeneration
+        let item = DispatchWorkItem { [weak self] in self?.timeoutFired(generation: generation) }
+        timeoutItem?.cancel()
+        timeoutItem = item
+        lock.unlock()
+
+        let clamped = max(0, timeout)
+        if clamped <= 0 {
+            fire(timedOut: true)
+        } else {
+            mainQueue.asyncAfter(deadline: .now() + clamped, execute: item)
+        }
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        lock.unlock()
+        fire(timedOut: true)
+    }
+
+    private func timeoutFired(generation: UInt64) {
+        lock.lock()
+        let stillCurrent = generation == waiterGeneration && !waiters.isEmpty
+        lock.unlock()
+        if stillCurrent { fire(timedOut: true) }
+    }
+
+    private func fire(timedOut: Bool) {
+        lock.lock()
+        let pendingWaiters = waiters
+        waiters.removeAll()
+        waiterGeneration &+= 1
+        timeoutItem?.cancel()
+        timeoutItem = nil
+        lock.unlock()
+        guard !pendingWaiters.isEmpty else { return }
+        for waiter in pendingWaiters {
+            mainQueue.async { waiter(timedOut) }
+        }
+    }
+}
+
+/// 渐进式截图采集回调：截图就绪 / 窗口文字（AX 或最终 OCR 合并）更新 / 全部结束。
+typealias AppShotStreamHandler = (
+    _ pid: pid_t?,
+    _ cancellation: ReadCancellationToken,
+    _ onScreenshotReady: @escaping (AppShotResult) -> Void,
+    _ onWindowTextUpdate: @escaping (AppShotResult) -> Void,
+    _ onFinished: @escaping () -> Void
+) -> Void
+
+/// 单次唤起的运行态（只在 `mainQueue` 上读写）。
+private final class TriggerRunState {
+    let generation: UInt64
+    let ticketId: UInt64
+    let cancellation: ReadCancellationToken
+    let session: TriggerContextSession
+    let source: TextTriggerSource
+    let shouldRestoreFocus: Bool
+    let accessibilityTrusted: Bool
+    let screenCaptureGranted: Bool
+    let autoAppShot: Bool
+    let shortcutDisplay: String
+    var selectionDone = false
+    var selectionText: String?
+    var shotDone = false
+    var currentShot: AppShotResult?
+    var lastDeliveredShot: AppShotResult?
+    var panelOpened = false
+    var decided = false
+    var timedOut = false
+    var deliveredScreenshotURL: URL?
+    var cancelled = false
+
+    init(
+        generation: UInt64,
+        ticketId: UInt64,
+        cancellation: ReadCancellationToken,
+        session: TriggerContextSession,
+        source: TextTriggerSource,
+        shouldRestoreFocus: Bool,
+        accessibilityTrusted: Bool,
+        screenCaptureGranted: Bool,
+        autoAppShot: Bool,
+        shortcutDisplay: String
+    ) {
+        self.generation = generation
+        self.ticketId = ticketId
+        self.cancellation = cancellation
+        self.session = session
+        self.source = source
+        self.shouldRestoreFocus = shouldRestoreFocus
+        self.accessibilityTrusted = accessibilityTrusted
+        self.screenCaptureGranted = screenCaptureGranted
+        self.autoAppShot = autoAppShot
+        self.shortcutDisplay = shortcutDisplay
     }
 }
 
 /// 编排「唤起快捷键（默认双击 ⌥，默认并行 AppShot + 选字强调）」与手动派活流程（依赖全部可注入，供离屏测试无副作用验证）。
+/// 3.5.2 起采用流式上下文：截图或有效选字任一先就绪就立即开面板，AX / OCR / ⌘C 选字回退在面板显示后继续补齐。
 final class TextTriggerCoordinator {
     /// 默认看门狗超时严格大于 AppShot 3.0s 总预算，避免提前掐死正常回退中的截图。
     static let defaultReadTimeout: TimeInterval = 4.0
@@ -297,12 +415,19 @@ final class TextTriggerCoordinator {
     private let promptAccessibility: () -> Void
     private let readSelection: (TextTriggerSource, pid_t?, ReadCancellationToken) -> String?
     private let captureAppShot: (pid_t?, ReadCancellationToken) -> AppShotResult?
+    private let captureAppShotProgress: AppShotStreamHandler?
     private let openPanel: (_ text: String, _ screenshot: AppShotResult?, _ notice: String?, _ shouldRestoreFocus: Bool) -> Void
+    private let onContextUpdate: ((_ text: String?, _ screenshot: AppShotResult?, _ notice: String?) -> Void)?
     private let startScreenshot: (_ notice: String?) -> Void
     private let notify: (_ title: String, _ message: String) -> Void
     private let readQueue: DispatchQueue
     private let mainQueue: DispatchQueue
     private let readTimeout: TimeInterval
+
+    private var activeGeneration: UInt64 = 0
+    private var activeState: TriggerRunState?
+    private var activeSession: TriggerContextSession?
+    private var activeCancellation: ReadCancellationToken?
 
     var isReading: Bool { gate.isReading }
 
@@ -315,7 +440,9 @@ final class TextTriggerCoordinator {
         promptAccessibility: @escaping () -> Void,
         readSelection: @escaping (TextTriggerSource, pid_t?, ReadCancellationToken) -> String?,
         captureAppShot: @escaping (pid_t?, ReadCancellationToken) -> AppShotResult? = { _, _ in nil },
+        captureAppShotProgress: AppShotStreamHandler? = nil,
         openPanel: @escaping (_ text: String, _ screenshot: AppShotResult?, _ notice: String?, _ shouldRestoreFocus: Bool) -> Void,
+        onContextUpdate: ((_ text: String?, _ screenshot: AppShotResult?, _ notice: String?) -> Void)? = nil,
         startScreenshot: @escaping (_ notice: String?) -> Void,
         notify: @escaping (_ title: String, _ message: String) -> Void,
         readQueue: DispatchQueue = DispatchQueue.global(qos: .userInitiated),
@@ -331,12 +458,62 @@ final class TextTriggerCoordinator {
         self.promptAccessibility = promptAccessibility
         self.readSelection = readSelection
         self.captureAppShot = captureAppShot
+        self.captureAppShotProgress = captureAppShotProgress
         self.openPanel = openPanel
+        self.onContextUpdate = onContextUpdate
         self.startScreenshot = startScreenshot
         self.notify = notify
         self.readQueue = readQueue
         self.mainQueue = mainQueue
         self.readTimeout = readTimeout
+    }
+
+    /// 取消当前唤起的后台上下文（关闭/发送/框选/新一轮唤起）：取消令牌并使迟到回调失效。
+    func cancelActiveContext() {
+        guard Thread.isMainThread else {
+            mainQueue.async { [weak self] in self?.cancelActiveContext() }
+            return
+        }
+        _ = beginNewContextGeneration()
+    }
+
+    /// 面板发送前调用：若本轮后台上下文仍在补齐，最多等待 `timeout`；完成或到点后回调（恰好一次）。
+    func waitForPendingContext(
+        timeout: TimeInterval = TriggerContextSession.defaultSendWait,
+        completion: @escaping (Bool) -> Void
+    ) {
+        let work: () -> Void = { [weak self] in
+            guard let self else { completion(false); return }
+            guard let session = self.activeSession,
+                  let state = self.activeState,
+                  state.panelOpened,
+                  !state.cancelled
+            else {
+                self.mainQueue.async { completion(false) }
+                return
+            }
+            session.wait(timeout: timeout, completion: completion)
+        }
+        if Thread.isMainThread {
+            work()
+        } else {
+            mainQueue.async(execute: work)
+        }
+    }
+
+    @discardableResult
+    private func beginNewContextGeneration() -> UInt64 {
+        activeGeneration &+= 1
+        activeCancellation?.cancel()
+        activeCancellation = nil
+        activeSession?.cancel()
+        activeSession = nil
+        if let old = activeState {
+            old.cancelled = true
+            old.session.cancel()
+        }
+        activeState = nil
+        return activeGeneration
     }
 
     func trigger(source: TextTriggerSource, isFrontmostSelf: Bool, sourcePID: pid_t? = nil) {
@@ -385,62 +562,239 @@ final class TextTriggerCoordinator {
             return
         }
 
+        let generation = beginNewContextGeneration()
+        var stateRef: TriggerRunState?
         guard let ticket = gate.begin(timeout: readTimeout, onTimeout: { [weak self] in
-            guard let self else { return }
-            NSLog("A2Orca capture/selection timed out after %.2fs; cancellation signaled & reading gate reset", self.readTimeout)
-            switch source {
-            case .doubleTapOption, .hotKey:
-                self.notify("A2Orca 抓取上下文超时", "目标应用响应过慢，请重试或稍后再按\(shortcutDisplay)。")
-            case .manual:
-                self.openPanel("", nil, "读取选中文字超时，可以直接手输内容发送。", !isFrontmostSelf)
-            }
+            guard let self, let state = stateRef else { return }
+            self.handleTimeout(state)
         }) else {
             return
         }
 
+        let session = TriggerContextSession(mainQueue: mainQueue)
+        let state = TriggerRunState(
+            generation: generation,
+            ticketId: ticket.id,
+            cancellation: ticket.cancellation,
+            session: session,
+            source: source,
+            shouldRestoreFocus: !isFrontmostSelf,
+            accessibilityTrusted: trusted,
+            screenCaptureGranted: screenGranted,
+            autoAppShot: autoShot,
+            shortcutDisplay: shortcutDisplay
+        )
+        stateRef = state
+        activeState = state
+        activeSession = session
+        activeCancellation = ticket.cancellation
+
         let shouldReadSelection = trusted
         let shouldCaptureShot = (source == .doubleTapOption || source == .hotKey) && autoShot && screenGranted
-        let box = ParallelCaptureBox()
-        let group = DispatchGroup()
+        // 未调度的那一路视为已完成，避免「只剩单路」时永远等不到终态。
+        state.selectionDone = !shouldReadSelection
+        state.shotDone = !shouldCaptureShot
 
         if shouldReadSelection {
-            group.enter()
+            session.beginJob()
             readQueue.async { [weak self] in
-                defer { group.leave() }
-                guard let self else { return }
-                let text = self.readSelection(source, sourcePID, ticket.cancellation)
-                box.setText(text)
+                let text = self?.readSelection(source, sourcePID, ticket.cancellation)
+                guard let self else {
+                    session.endJob()
+                    return
+                }
+                self.mainQueue.async {
+                    self.handleSelectionFinished(state: state, text: text)
+                    session.endJob()
+                }
             }
         }
 
         if shouldCaptureShot {
-            group.enter()
-            readQueue.async { [weak self] in
-                defer { group.leave() }
-                guard let self else { return }
-                let shot = self.captureAppShot(sourcePID, ticket.cancellation)
-                box.setShot(shot)
+            session.beginJob()
+            if let progressive = captureAppShotProgress {
+                let cancellation = ticket.cancellation
+                readQueue.async { [weak self] in
+                    let lock = NSLock()
+                    var finishSent = false
+                    let finishOnce: () -> Void = { [weak self] in
+                        lock.lock()
+                        let first = !finishSent
+                        finishSent = true
+                        lock.unlock()
+                        guard first else { return }
+                        guard let self else {
+                            session.endJob()
+                            return
+                        }
+                        self.mainQueue.async {
+                            self.handleShotFinished(state: state)
+                            session.endJob()
+                        }
+                    }
+                    progressive(
+                        sourcePID,
+                        cancellation,
+                        { seed in
+                            self?.mainQueue.async { self?.handleShotScreenshot(state: state, shot: seed) }
+                        },
+                        { update in
+                            self?.mainQueue.async { self?.handleShotEnriched(state: state, shot: update) }
+                        },
+                        finishOnce
+                    )
+                }
+            } else {
+                let legacyCapture = captureAppShot
+                let cancellation = ticket.cancellation
+                readQueue.async { [weak self] in
+                    let shot = legacyCapture(sourcePID, cancellation)
+                    guard let self else {
+                        session.endJob()
+                        return
+                    }
+                    self.mainQueue.async {
+                        if let shot {
+                            self.handleShotScreenshot(state: state, shot: shot)
+                            self.handleShotEnriched(state: state, shot: shot)
+                        }
+                        self.handleShotFinished(state: state)
+                        session.endJob()
+                    }
+                }
             }
         }
 
-        group.notify(queue: mainQueue) { [weak self] in
-            guard let self else { return }
-            let result = box.snapshot()
-            guard self.gate.finish(token: ticket.id) else {
-                NSLog("A2Orca capture/selection completed after timeout; discarding stale result")
-                Screenshot.remove(result.shot?.url)
+        if !shouldReadSelection && !shouldCaptureShot {
+            mainQueue.async { [weak self] in
+                self?.evaluateOpenOrFinish(state)
+            }
+        }
+    }
+
+    private func isCurrent(_ state: TriggerRunState) -> Bool {
+        activeGeneration == state.generation && activeState === state && !state.cancelled
+    }
+
+    private func handleSelectionFinished(state: TriggerRunState, text: String?) {
+        guard isCurrent(state) else { return }
+        state.selectionDone = true
+        state.selectionText = text
+        guard !state.timedOut else { return }
+        if !state.panelOpened && !state.decided {
+            evaluateOpenOrFinish(state)
+        } else if state.panelOpened {
+            if let text, SelectionReader.isValidSelection(text) {
+                onContextUpdate?(text, nil, nil)
+            }
+        }
+    }
+
+    private func handleShotScreenshot(state: TriggerRunState, shot: AppShotResult) {
+        guard isCurrent(state) else {
+            Screenshot.remove(shot.url)
+            return
+        }
+        if state.timedOut || (state.decided && !state.panelOpened) {
+            Screenshot.remove(shot.url)
+            return
+        }
+        if let existing = state.currentShot {
+            guard existing.url == shot.url else {
+                Screenshot.remove(shot.url)
                 return
             }
+            state.currentShot = shot
+        } else {
+            state.currentShot = shot
+        }
+        if !state.panelOpened && !state.decided {
+            evaluateOpenOrFinish(state)
+        } else if state.panelOpened {
+            if state.lastDeliveredShot == shot { return }
+            state.lastDeliveredShot = shot
+            state.deliveredScreenshotURL = shot.url
+            onContextUpdate?(nil, shot, nil)
+        }
+    }
+
+    private func handleShotEnriched(state: TriggerRunState, shot: AppShotResult) {
+        guard isCurrent(state), !state.timedOut else { return }
+        if state.decided && !state.panelOpened { return }
+        if let existing = state.currentShot, existing.url != shot.url { return }
+        state.currentShot = shot
+        if !state.panelOpened && !state.decided {
+            evaluateOpenOrFinish(state)
+        } else if state.panelOpened {
+            if state.lastDeliveredShot == shot { return }
+            state.lastDeliveredShot = shot
+            state.deliveredScreenshotURL = shot.url
+            onContextUpdate?(nil, shot, nil)
+        }
+    }
+
+    private func handleShotFinished(state: TriggerRunState) {
+        guard isCurrent(state) else { return }
+        state.shotDone = true
+        guard !state.timedOut else { return }
+        if !state.panelOpened && !state.decided {
+            evaluateOpenOrFinish(state)
+        }
+    }
+
+    private func evaluateOpenOrFinish(_ state: TriggerRunState) {
+        guard isCurrent(state), !state.timedOut, !state.panelOpened, !state.decided else { return }
+        let validText = (state.selectionText != nil && SelectionReader.isValidSelection(state.selectionText!))
+            ? state.selectionText!
+            : ""
+        let hasText = !validText.isEmpty
+        let shot = state.currentShot
+
+        if hasText || shot != nil {
             let action = TextTriggerPolicy.decideAfterCapture(
-                source: source,
-                text: result.text,
-                appShot: result.shot,
-                autoAppShot: autoShot,
-                screenCaptureGranted: self.isScreenCaptureGranted(),
-                accessibilityTrusted: trusted,
-                shortcutDisplay: self.shortcutDisplayProvider()
+                source: state.source,
+                text: hasText ? validText : nil,
+                appShot: shot,
+                autoAppShot: state.autoAppShot,
+                screenCaptureGranted: state.screenCaptureGranted,
+                accessibilityTrusted: state.accessibilityTrusted,
+                shortcutDisplay: state.shortcutDisplay
             )
-            self.apply(action, shouldRestoreFocus: !isFrontmostSelf)
+            guard case .openPanel = action else { return }
+            state.panelOpened = true
+            state.lastDeliveredShot = shot
+            if let shot { state.deliveredScreenshotURL = shot.url }
+            _ = gate.finish(token: state.ticketId)
+            apply(action, shouldRestoreFocus: state.shouldRestoreFocus)
+            return
+        }
+
+        guard state.selectionDone && state.shotDone else { return }
+        state.decided = true
+        _ = gate.finish(token: state.ticketId)
+        let action = TextTriggerPolicy.decideAfterCapture(
+            source: state.source,
+            text: nil,
+            appShot: nil,
+            autoAppShot: state.autoAppShot,
+            screenCaptureGranted: state.screenCaptureGranted,
+            accessibilityTrusted: state.accessibilityTrusted,
+            shortcutDisplay: state.shortcutDisplay
+        )
+        apply(action, shouldRestoreFocus: state.shouldRestoreFocus)
+    }
+
+    private func handleTimeout(_ state: TriggerRunState) {
+        guard isCurrent(state), !state.panelOpened, !state.decided else { return }
+        state.timedOut = true
+        state.decided = true
+        state.cancellation.cancel()
+        NSLog("A2Orca capture/selection timed out after %.2fs; cancellation signaled & reading gate reset", readTimeout)
+        switch state.source {
+        case .doubleTapOption, .hotKey:
+            notify("A2Orca 抓取上下文超时", "目标应用响应过慢，请重试或稍后再按\(state.shortcutDisplay)。")
+        case .manual:
+            openPanel("", nil, "读取选中文字超时，可以直接手输内容发送。", state.shouldRestoreFocus)
         }
     }
 

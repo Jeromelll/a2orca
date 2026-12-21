@@ -2203,9 +2203,14 @@ do {
     )
     check("autoAppShot=false 无选字+有录屏：保持切入手动框选截图", legacyNoText == .startScreenshot(notice: nil))
 
-    // 端到端并行抓取验证：SelectionReader 与 AppShotCapturer 并行执行并合并到同一面板
+    // 端到端并行抓取验证（3.5.2 流式）：截图先到即开面板，选字并行完成后回填，不重开面板
     var openedText: String?
     var openedShot: AppShotResult?
+    var updatedText: String?
+    var openedCount = 0
+    var onScreenshotCB: ((AppShotResult) -> Void)?
+    var onFinishedCB: (() -> Void)?
+    let parallelSelectionGate = DispatchSemaphore(value: 0)
     let parallelCoordinator = TextTriggerCoordinator(
         isBlocked: { false },
         isAccessibilityTrusted: { true },
@@ -2213,29 +2218,37 @@ do {
         isAutoAppShotEnabled: { true },
         promptAccessibility: { },
         readSelection: { _, _, _ in
-            usleep(20_000)
+            _ = parallelSelectionGate.wait(timeout: .now() + 2.0)
             return "并行的选中强调文本"
         },
-        captureAppShot: { _, _ in
-            usleep(20_000)
-            return sampleShot
+        captureAppShotProgress: { _, _, screenshotCB, _, finishedCB in
+            onScreenshotCB = screenshotCB
+            onFinishedCB = finishedCB
         },
         openPanel: { text, shot, _, _ in
+            openedCount += 1
             openedText = text
             openedShot = shot
         },
+        onContextUpdate: { text, _, _ in updatedText = text },
         startScreenshot: { _ in },
         notify: { _, _ in },
         readQueue: DispatchQueue(label: "com.onorca.a2orca.test.parallel", attributes: .concurrent),
         mainQueue: .main
     )
     parallelCoordinator.trigger(source: .doubleTapOption, isFrontmostSelf: false, sourcePID: 500)
-    let pDeadline = Date().addingTimeInterval(1.0)
-    while openedShot == nil && Date() < pDeadline {
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
-    }
-    check("并行协调器（autoAppShot=true）：同时拿到窗口截图与选中文字并打开面板",
-          openedText == "并行的选中强调文本" && openedShot == sampleShot && !parallelCoordinator.isReading)
+    let callbacksReady = waitUntil(timeout: 0.5) { onScreenshotCB != nil && onFinishedCB != nil }
+    onScreenshotCB?(sampleShot)
+    let openedEarly = waitUntil(timeout: 0.5) { openedCount == 1 }
+    check("并行协调器（autoAppShot=true）：截图先到即开面板，不等选字完成",
+          callbacksReady && openedEarly && openedText == "" && openedShot == sampleShot && !parallelCoordinator.isReading)
+    parallelSelectionGate.signal()
+    let backfilled = waitUntil(timeout: 0.5) { updatedText == "并行的选中强调文本" }
+    check("并行协调器：并行选字完成后回填更新，不重复开面板",
+          backfilled && openedCount == 1)
+    onFinishedCB?()
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+    parallelCoordinator.cancelActiveContext()
 }
 
 // 6.3 ComposePanel 2.3.0 离屏测试（AppShot + 强调选字、纯 AppShot 隐藏选字框、「×」移除、「框选」保草稿、发送传 --image + --text）
@@ -6074,6 +6087,649 @@ do {
             delegate.testManualShotPermissionProvider = nil
             delegate.testScreenCapturePermissionProvider = nil
         }
+    }
+}
+
+
+// =========================================================================
+// [10] 3.5.2 唤起提速：首个产物先弹面板、后台流式补齐、发送等待与竞态防护
+// =========================================================================
+print("\n[10] 3.5.2 流式上下文：面板先弹 / 后台补齐 / 发送等待 / 竞态防护")
+do {
+    let pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    func writeTinyPNG(_ name: String) -> URL {
+        let url = v22TmpDir.appendingPathComponent(name)
+        if let data = Data(base64Encoded: pngBase64) { try? data.write(to: url) }
+        return url
+    }
+    let bots = [
+        BotInfo(name: "主", directory: v22TmpDir.appendingPathComponent("s10b1")),
+        BotInfo(name: "开发", directory: v22TmpDir.appendingPathComponent("s10b2")),
+    ]
+
+    // 10.1 截图先到：不等待选字/AX/OCR，立刻开面板；随后 AX、OCR、选字逐项回填
+    do {
+        let shotURL = writeTinyPNG("stream-shot-101.png")
+        let seed = AppShotResult(
+            url: shotURL,
+            kind: .window(title: "财报 PDF"),
+            windowTitle: "财报 PDF",
+            appName: "Preview",
+            bundleId: "com.apple.Preview",
+            axStatus: .unavailable,
+            axText: "",
+            windowTextSource: "ax",
+            windowTextPending: true
+        )
+        let axUpdate = AppShotResult(
+            url: shotURL,
+            kind: .window(title: "财报 PDF"),
+            windowTitle: "财报 PDF",
+            appName: "Preview",
+            bundleId: "com.apple.Preview",
+            axStatus: .ok,
+            axText: "AX 正文\n营收 42%",
+            windowTextSource: "ax",
+            windowTextPending: false
+        )
+        let ocrUpdate = AppShotResult(
+            url: shotURL,
+            kind: .window(title: "财报 PDF"),
+            windowTitle: "财报 PDF",
+            appName: "Preview",
+            bundleId: "com.apple.Preview",
+            axStatus: .ok,
+            axText: "AX 正文\n营收 42%\n[OCR 补充]\nOCR 补充行",
+            windowTextSource: "ax+ocr",
+            windowTextPending: false
+        )
+        var opened: [(String, AppShotResult?)] = []
+        var updates: [(String?, AppShotResult?)] = []
+        var onScreenshot: ((AppShotResult) -> Void)?
+        var onText: ((AppShotResult) -> Void)?
+        var onFinished: (() -> Void)?
+        var selectionStarted = false
+        let selectionGate = DispatchSemaphore(value: 0)
+        let coordinator = TextTriggerCoordinator(
+            isBlocked: { false },
+            isAccessibilityTrusted: { true },
+            isScreenCaptureGranted: { true },
+            isAutoAppShotEnabled: { true },
+            promptAccessibility: {},
+            readSelection: { _, _, _ in
+                selectionStarted = true
+                _ = selectionGate.wait(timeout: .now() + 2.0)
+                return "迟到的选中文字"
+            },
+            captureAppShotProgress: { _, _, screenshotCB, textCB, finishedCB in
+                onScreenshot = screenshotCB
+                onText = textCB
+                onFinished = finishedCB
+            },
+            openPanel: { text, shot, _, _ in opened.append((text, shot)) },
+            onContextUpdate: { text, shot, _ in updates.append((text, shot)) },
+            startScreenshot: { _ in },
+            notify: { _, _ in },
+            readQueue: DispatchQueue(label: "com.onorca.a2orca.test.streaming101", attributes: .concurrent),
+            mainQueue: .main
+        )
+        coordinator.trigger(source: .hotKey, isFrontmostSelf: false, sourcePID: 101)
+        let callbacksReady = waitUntil { selectionStarted && onScreenshot != nil && onText != nil && onFinished != nil }
+        let t0 = Date()
+        onScreenshot?(seed)
+        let openedFast = waitUntil(timeout: 0.3) { !opened.isEmpty }
+        let openMs = Int(Date().timeIntervalSince(t0) * 1000)
+        check("10.1 首个产物截图到达即开面板（不等选字/AX/OCR）",
+              callbacksReady && openedFast && opened.count == 1
+                && opened[0].0 == "" && opened[0].1?.url == shotURL
+                && opened[0].1?.windowTextPending == true && !coordinator.isReading,
+              "openMs=\(openMs) opened=\(opened.count) reading=\(coordinator.isReading)")
+
+        // AX 文本先回填（OCR 还没完成、选字也还在阻塞）
+        onText?(axUpdate)
+        let axBackfilled = waitUntil(timeout: 0.5) {
+            updates.contains { $0.1?.axText == "AX 正文\n营收 42%" && $0.1?.windowTextSource == "ax" }
+        }
+        check("10.1 AX 强窗口：AX 文本先回填，不等 OCR 完成、不重开面板",
+              axBackfilled && opened.count == 1 && updates.count >= 1)
+
+        onText?(ocrUpdate)
+        let ocrBackfilled = waitUntil(timeout: 0.5) {
+            updates.contains { $0.1?.windowTextSource == "ax+ocr" && ($0.1?.axText.contains("OCR 补充行") == true) }
+        }
+        check("10.1 OCR 完成后继续回填（来源 ax+ocr），面板仍只开一次",
+              ocrBackfilled && opened.count == 1)
+
+        selectionGate.signal()
+        let selectionBackfilled = waitUntil(timeout: 0.5) {
+            updates.contains { $0.0 == "迟到的选中文字" }
+        }
+        check("10.1 选字迟到后作为上下文更新回填，不重开面板",
+              selectionBackfilled && opened.count == 1)
+        onFinished?()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        check("10.1 后台收尾后仍不重复开面板", opened.count == 1)
+        coordinator.cancelActiveContext()
+    }
+
+    // 10.2 选字先到：仅带选字立即开面板；截图随后到达作为更新挂上
+    do {
+        let shotURL = writeTinyPNG("stream-shot-102.png")
+        let seed = AppShotResult(
+            url: shotURL,
+            kind: .window(title: "备忘录"),
+            windowTitle: "备忘录",
+            appName: "Notes",
+            bundleId: "com.apple.Notes",
+            axStatus: .unavailable,
+            axText: "",
+            windowTextSource: "ax",
+            windowTextPending: true
+        )
+        var opened: [(String, AppShotResult?)] = []
+        var updates: [(String?, AppShotResult?)] = []
+        var onScreenshot: ((AppShotResult) -> Void)?
+        var onFinished: (() -> Void)?
+        let coordinator = TextTriggerCoordinator(
+            isBlocked: { false },
+            isAccessibilityTrusted: { true },
+            isScreenCaptureGranted: { true },
+            isAutoAppShotEnabled: { true },
+            promptAccessibility: {},
+            readSelection: { _, _, _ in "先到的选中文字" },
+            captureAppShotProgress: { _, _, screenshotCB, _, finishedCB in
+                onScreenshot = screenshotCB
+                onFinished = finishedCB
+            },
+            openPanel: { text, shot, _, _ in opened.append((text, shot)) },
+            onContextUpdate: { text, shot, _ in updates.append((text, shot)) },
+            startScreenshot: { _ in },
+            notify: { _, _ in },
+            readQueue: DispatchQueue(label: "com.onorca.a2orca.test.streaming102", attributes: .concurrent),
+            mainQueue: .main
+        )
+        coordinator.trigger(source: .hotKey, isFrontmostSelf: false, sourcePID: 102)
+        let openedOnText = waitUntil(timeout: 0.5) { !opened.isEmpty }
+        check("10.2 选字先到：只带选字立即开面板，不等截图",
+              openedOnText && opened.count == 1 && opened[0].0 == "先到的选中文字"
+                && opened[0].1 == nil && !coordinator.isReading)
+        onScreenshot?(seed)
+        let shotBackfilled = waitUntil(timeout: 0.5) {
+            updates.contains { $0.1?.url == shotURL && $0.1?.windowTitle == "备忘录" }
+        }
+        check("10.2 迟到的截图挂到已开面板，不重开面板", shotBackfilled && opened.count == 1)
+        onFinished?()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        coordinator.cancelActiveContext()
+    }
+
+    // 10.3 无图无字：仍然绝不弹空面板（仅轻量通知）
+    do {
+        var openedCount = 0
+        var notifications = 0
+        var onFinished: (() -> Void)?
+        let coordinator = TextTriggerCoordinator(
+            isBlocked: { false },
+            isAccessibilityTrusted: { true },
+            isScreenCaptureGranted: { true },
+            isAutoAppShotEnabled: { true },
+            promptAccessibility: {},
+            readSelection: { _, _, _ in nil },
+            captureAppShotProgress: { _, _, _, _, finishedCB in onFinished = finishedCB },
+            openPanel: { _, _, _, _ in openedCount += 1 },
+            onContextUpdate: { _, _, _ in },
+            startScreenshot: { _ in },
+            notify: { _, _ in notifications += 1 },
+            readQueue: DispatchQueue(label: "com.onorca.a2orca.test.streaming103", attributes: .concurrent),
+            mainQueue: .main
+        )
+        coordinator.trigger(source: .hotKey, isFrontmostSelf: false, sourcePID: 103)
+        let cbReady = waitUntil(timeout: 0.5) { onFinished != nil }
+        onFinished?()
+        let settled = waitUntil(timeout: 0.5) { !coordinator.isReading }
+        check("10.3 流式采集无图无字：绝不弹空面板，只发轻量通知",
+              cbReady && settled && openedCount == 0 && notifications == 1,
+              "opened=\(openedCount) notify=\(notifications)")
+    }
+
+    // 10.4 看门狗超时后迟到的截图/文本不得弹面板，落盘截图中途丢弃并清理
+    do {
+        let lateURL = writeTinyPNG("stream-shot-104.png")
+        let lateSeed = AppShotResult(
+            url: lateURL,
+            kind: .window(title: "迟到窗口"),
+            windowTitle: "迟到窗口",
+            axStatus: .unavailable,
+            windowTextPending: true
+        )
+        var openedCount = 0
+        var notifications = 0
+        var onScreenshot: ((AppShotResult) -> Void)?
+        var onText: ((AppShotResult) -> Void)?
+        var sawCancel = false
+        let coordinator = TextTriggerCoordinator(
+            isBlocked: { false },
+            isAccessibilityTrusted: { true },
+            isScreenCaptureGranted: { true },
+            isAutoAppShotEnabled: { true },
+            promptAccessibility: {},
+            readSelection: { _, _, cancellation in
+                let deadline = Date().addingTimeInterval(0.3)
+                while Date() < deadline {
+                    if cancellation.isCancelled { sawCancel = true; return nil }
+                    usleep(10_000)
+                }
+                return nil
+            },
+            captureAppShotProgress: { _, _, screenshotCB, textCB, _ in
+                onScreenshot = screenshotCB
+                onText = textCB
+            },
+            openPanel: { _, _, _, _ in openedCount += 1 },
+            onContextUpdate: { _, _, _ in },
+            startScreenshot: { _ in },
+            notify: { _, _ in notifications += 1 },
+            readQueue: DispatchQueue(label: "com.onorca.a2orca.test.streaming104", attributes: .concurrent),
+            mainQueue: .main,
+            readTimeout: 0.06
+        )
+        coordinator.trigger(source: .hotKey, isFrontmostSelf: false, sourcePID: 104)
+        let timedOut = waitUntil(timeout: 0.5) { notifications == 1 && !coordinator.isReading }
+        onScreenshot?(lateSeed)
+        onText?(lateSeed)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.08))
+        check("10.4 超时后迟到截图不弹面板且清理未交付文件；选字收到取消令牌",
+              timedOut && sawCancel && openedCount == 0 && notifications == 1
+                && !FileManager.default.fileExists(atPath: lateURL.path),
+              "timedOut=\(timedOut) cancel=\(sawCancel) opened=\(openedCount) fileExists=\(FileManager.default.fileExists(atPath: lateURL.path))")
+    }
+
+    // 10.5 取消/新一轮唤起隔离：上一轮迟到回填不得混入新面板
+    do {
+        let shot1 = writeTinyPNG("stream-shot-105a.png")
+        let shot2 = writeTinyPNG("stream-shot-105b.png")
+        let seed1 = AppShotResult(url: shot1, kind: .window(title: "第一轮"), windowTitle: "第一轮", axStatus: .unavailable, windowTextPending: true)
+        let seed2 = AppShotResult(url: shot2, kind: .window(title: "第二轮"), windowTitle: "第二轮", axStatus: .unavailable, windowTextPending: true)
+        let oldUpdate = AppShotResult(url: shot1, kind: .window(title: "第一轮"), windowTitle: "第一轮", axStatus: .ok, axText: "第一轮旧文字", windowTextSource: "ax", windowTextPending: false)
+        var opened: [(String, AppShotResult?)] = []
+        var updates: [(String?, AppShotResult?)] = []
+        var streams: [((AppShotResult) -> Void, (AppShotResult) -> Void, () -> Void)] = []
+        var selectionCall = 0
+        let firstSelectionGate = DispatchSemaphore(value: 0)
+        let coordinator = TextTriggerCoordinator(
+            isBlocked: { false },
+            isAccessibilityTrusted: { true },
+            isScreenCaptureGranted: { true },
+            isAutoAppShotEnabled: { true },
+            promptAccessibility: {},
+            readSelection: { _, _, _ in
+                selectionCall += 1
+                if selectionCall == 1 {
+                    _ = firstSelectionGate.wait(timeout: .now() + 2.0)
+                    return "第一轮迟到选字"
+                }
+                return nil
+            },
+            captureAppShotProgress: { _, _, screenshotCB, textCB, finishedCB in
+                streams.append((screenshotCB, textCB, finishedCB))
+            },
+            openPanel: { text, shot, _, _ in opened.append((text, shot)) },
+            onContextUpdate: { text, shot, _ in updates.append((text, shot)) },
+            startScreenshot: { _ in },
+            notify: { _, _ in },
+            readQueue: DispatchQueue(label: "com.onorca.a2orca.test.streaming105", attributes: .concurrent),
+            mainQueue: .main
+        )
+        coordinator.trigger(source: .hotKey, isFrontmostSelf: false, sourcePID: 105)
+        let stream1Ready = waitUntil(timeout: 0.5) { streams.count == 1 }
+        streams[0].0(seed1)
+        let opened1 = waitUntil(timeout: 0.5) { opened.count == 1 }
+        coordinator.cancelActiveContext()
+        streams[0].1(oldUpdate)
+        firstSelectionGate.signal()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.08))
+        check("10.5 cancelActiveContext 后上一轮 AX/选字迟到回填被丢弃",
+              stream1Ready && opened1 && opened.count == 1 && updates.isEmpty,
+              "opened=\(opened.count) updates=\(updates.count)")
+
+        coordinator.trigger(source: .hotKey, isFrontmostSelf: false, sourcePID: 106)
+        let stream2Ready = waitUntil(timeout: 0.5) { streams.count == 2 }
+        streams[1].0(seed2)
+        let opened2 = waitUntil(timeout: 0.5) { opened.count == 2 }
+        // 第一轮回调在新一轮之后继续迟到
+        streams[0].1(oldUpdate)
+        streams[0].2()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.08))
+        check("10.5 新一轮唤起只显示新上下文，不混入上一轮迟到状态",
+              stream2Ready && opened2 && opened.count == 2
+                && opened[1].1?.url == shot2 && opened[1].0 == ""
+                && !updates.contains { $0.0 == "第一轮迟到选字" || $0.1?.axText == "第一轮旧文字" },
+              "opened=\(opened.count) updates=\(updates.count)")
+        coordinator.cancelActiveContext()
+    }
+
+    // 10.6 面板迟到回填：选字不改已有内容、AX→OCR 逐级回填、移除窗口文字/框选/移除截图后不被复活
+    do {
+        let shotURL = writeTinyPNG("stream-shot-106.png")
+        let regionURL = writeTinyPNG("stream-region-106.png")
+        let seed = AppShotResult(url: shotURL, kind: .window(title: "财报 PDF"), windowTitle: "财报 PDF", appName: "Preview", bundleId: "com.apple.Preview", axStatus: .unavailable, windowTextPending: true)
+        let axUpdate = AppShotResult(url: shotURL, kind: .window(title: "财报 PDF"), windowTitle: "财报 PDF", appName: "Preview", bundleId: "com.apple.Preview", axStatus: .ok, axText: "AX 正文\n营收 42%", windowTextSource: "ax", windowTextPending: false)
+        let ocrUpdate = AppShotResult(url: shotURL, kind: .window(title: "财报 PDF"), windowTitle: "财报 PDF", appName: "Preview", bundleId: "com.apple.Preview", axStatus: .ok, axText: "AX 正文\n营收 42%\n[OCR 补充]\nOCR 补充行", windowTextSource: "ax+ocr", windowTextPending: false)
+        let noAppshotPanel = ComposePanelController(context: ComposeContext(
+            sourceAppName: "Preview",
+            sourceAppIcon: nil,
+            text: "",
+            screenshot: shotURL,
+            screenshotKind: .window(title: "财报 PDF"),
+            windowTitle: "财报 PDF",
+            bots: bots,
+            initialBot: "主",
+            notice: nil,
+            restoreApp: nil,
+            appshot: nil
+        ))
+        noAppshotPanel.prepareOffscreenForTesting()
+        check("10.6 流式种子开面板：先显示截图，不提前显示假的降级窗口文字",
+              noAppshotPanel.testScreenshotSectionVisible
+                && !noAppshotPanel.testWindowTextSectionVisible
+                && !noAppshotPanel.testScreenshotBadgeText.contains("无窗口文字"),
+              "badge=\(noAppshotPanel.testScreenshotBadgeText)")
+        noAppshotPanel.applyLateSelectionText("迟到的选中文字")
+        check("10.6 迟到选中文字回填到空内容卡片",
+              noAppshotPanel.testContentTextView.string == "迟到的选中文字"
+                && noAppshotPanel.testContentSectionVisible)
+        noAppshotPanel.applyLateSelectionText("另一段迟到文字")
+        check("10.6 已有内容不会被迟到选中文字覆盖",
+              noAppshotPanel.testContentTextView.string == "迟到的选中文字")
+        noAppshotPanel.applyLateAppshot(axUpdate)
+        check("10.6 AX 文本回填窗口文字卡片，badge 更新为含窗口文字",
+              noAppshotPanel.testWindowTextSectionVisible
+                && noAppshotPanel.testWindowTextPreviewText.contains("营收 42%")
+                && noAppshotPanel.testScreenshotBadgeText.contains("含窗口文字"),
+              "caption=\(noAppshotPanel.testWindowTextCaptionText) badge=\(noAppshotPanel.testScreenshotBadgeText)")
+        noAppshotPanel.testRemoveWindowTextButton.performClick(nil)
+        noAppshotPanel.applyLateAppshot(ocrUpdate)
+        check("10.6 用户移除窗口文字后，迟到 OCR 回填不覆盖",
+              !noAppshotPanel.testWindowTextSectionVisible
+                && noAppshotPanel.testWindowTextPreviewText.isEmpty)
+        noAppshotPanel.close()
+
+        // 框选替换成 regionSelection 后，旧窗口的迟到回填不得污染
+        let regionPanel = ComposePanelController(context: ComposeContext(
+            sourceAppName: "Preview",
+            sourceAppIcon: nil,
+            text: "",
+            screenshot: shotURL,
+            screenshotKind: .window(title: "财报 PDF"),
+            windowTitle: "财报 PDF",
+            bots: bots,
+            initialBot: "主",
+            notice: nil,
+            restoreApp: nil,
+            appshot: nil
+        ))
+        regionPanel.prepareOffscreenForTesting()
+        regionPanel.applyRegionCaptureScreenshot(regionURL)
+        regionPanel.applyLateAppshot(axUpdate)
+        check("10.6 框选替换截图后，迟到整窗 AX/OCR 回填不污染 region 上下文",
+              regionPanel.testCurrentScreenshotURL == regionURL
+                && !regionPanel.testWindowTextSectionVisible)
+        regionPanel.close()
+
+        // 移除截图后，迟到回填不得把旧截图/窗口文字挂回来
+        let removedPanel = ComposePanelController(context: ComposeContext(
+            sourceAppName: "Preview",
+            sourceAppIcon: nil,
+            text: "",
+            screenshot: shotURL,
+            screenshotKind: .window(title: "财报 PDF"),
+            windowTitle: "财报 PDF",
+            bots: bots,
+            initialBot: "主",
+            notice: nil,
+            restoreApp: nil,
+            appshot: nil
+        ))
+        removedPanel.prepareOffscreenForTesting()
+        removedPanel.testRemoveScreenshotButton.performClick(nil)
+        removedPanel.applyLateAppshot(axUpdate)
+        check("10.6 移除截图后，迟到窗口文字/截图回填不复活旧上下文",
+              removedPanel.testCurrentScreenshotURL == nil
+                && !removedPanel.testWindowTextSectionVisible
+                && removedPanel.testScreenshotBadgeText == "未附截图")
+        removedPanel.close()
+
+        // 取消关闭后的面板不接受迟到回填
+        let closedPanel = ComposePanelController(context: ComposeContext(
+            sourceAppName: "Preview",
+            sourceAppIcon: nil,
+            text: "",
+            screenshot: shotURL,
+            screenshotKind: .window(title: "财报 PDF"),
+            windowTitle: "财报 PDF",
+            bots: bots,
+            initialBot: "主",
+            notice: nil,
+            restoreApp: nil,
+            appshot: nil
+        ))
+        closedPanel.prepareOffscreenForTesting()
+        closedPanel.cancel()
+        closedPanel.applyLateSelectionText("关闭后的迟到文字")
+        closedPanel.applyLateAppshot(axUpdate)
+        check("10.6 已取消关闭的面板拒绝迟到选字/窗口文字回填",
+              closedPanel.testContentTextView.string.isEmpty
+                && !closedPanel.testWindowTextSectionVisible)
+        closedPanel.close()
+
+        // 最小化期间后台补齐：保留指令草稿，恢复后能看到补齐内容
+        let minimizedPanel = ComposePanelController(context: ComposeContext(
+            sourceAppName: "Preview",
+            sourceAppIcon: nil,
+            text: "",
+            screenshot: shotURL,
+            screenshotKind: .window(title: "财报 PDF"),
+            windowTitle: "财报 PDF",
+            bots: bots,
+            initialBot: "主",
+            notice: nil,
+            restoreApp: nil,
+            appshot: nil
+        ))
+        minimizedPanel.prepareOffscreenForTesting()
+        minimizedPanel.testInstructionTextView.string = "最小化期间保留的草稿"
+        _ = minimizedPanel.minimize(activate: false)
+        minimizedPanel.applyLateSelectionText("最小化期间补齐的选字")
+        minimizedPanel.applyLateAppshot(axUpdate)
+        check("10.6 最小化期间迟到回填保留草稿并更新上下文（恢复后可见）",
+              minimizedPanel.testIsMinimized
+                && minimizedPanel.testInstructionTextView.string == "最小化期间保留的草稿"
+                && minimizedPanel.testContentTextView.string == "最小化期间补齐的选字"
+                && minimizedPanel.testWindowTextPreviewText.contains("营收 42%"))
+        _ = minimizedPanel.restoreFromMinimize(activate: false)
+        check("10.6 最小化恢复后补齐内容与草稿同时保留",
+              !minimizedPanel.testIsMinimized
+                && minimizedPanel.testInstructionTextView.string == "最小化期间保留的草稿"
+                && minimizedPanel.testContentTextView.string == "最小化期间补齐的选字"
+                && minimizedPanel.testWindowTextSectionVisible)
+        minimizedPanel.close()
+    }
+
+    // 10.7 发送等待：后台未完成时等待；等待中补齐的选字/AX 编入同一条发送，且只发一次
+    do {
+        let shotURL = writeTinyPNG("stream-shot-107.png")
+        let seed = AppShotResult(url: shotURL, kind: .window(title: "财报 PDF"), windowTitle: "财报 PDF", appName: "Preview", bundleId: "com.apple.Preview", axStatus: .unavailable, windowTextPending: true)
+        let axUpdate = AppShotResult(url: shotURL, kind: .window(title: "财报 PDF"), windowTitle: "财报 PDF", appName: "Preview", bundleId: "com.apple.Preview", axStatus: .ok, axText: "AX 正文\n营收 42%", windowTextSource: "ax", windowTextPending: false)
+        var onScreenshot: ((AppShotResult) -> Void)?
+        var onText: ((AppShotResult) -> Void)?
+        var onFinished: (() -> Void)?
+        var sendCount = 0
+        var capturedReq: SendRequest?
+        var capturedSidecar: [String: Any]?
+        let panel = ComposePanelController(context: ComposeContext(
+            sourceAppName: "Preview",
+            sourceAppIcon: nil,
+            text: "",
+            screenshot: shotURL,
+            screenshotKind: .window(title: "财报 PDF"),
+            windowTitle: "财报 PDF",
+            bots: bots,
+            initialBot: "主",
+            notice: nil,
+            restoreApp: nil,
+            appshot: nil
+        )) { req, completion in
+            sendCount += 1
+            capturedReq = req
+            if let data = FileManager.default.contents(atPath: req.appshotContextPath),
+               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                capturedSidecar = obj
+            }
+            completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
+        }
+        check("10.7 默认发送等待预算在 0.8–1.0s 之间",
+              ComposePanelController.defaultContextWaitTimeout >= 0.8
+                && ComposePanelController.defaultContextWaitTimeout <= 1.0
+                && TriggerContextSession.defaultSendWait <= 1.0)
+        let coordinator = TextTriggerCoordinator(
+            isBlocked: { false },
+            isAccessibilityTrusted: { true },
+            isScreenCaptureGranted: { true },
+            isAutoAppShotEnabled: { true },
+            promptAccessibility: {},
+            readSelection: { _, _, _ in "等待中补齐的选字" },
+            captureAppShotProgress: { _, _, screenshotCB, textCB, finishedCB in
+                onScreenshot = screenshotCB
+                onText = textCB
+                onFinished = finishedCB
+            },
+            openPanel: { text, shot, _, _ in
+                if !text.isEmpty { panel.applyLateSelectionText(text) }
+                if let shot { panel.applyLateAppshot(shot) }
+            },
+            onContextUpdate: { text, shot, _ in
+                if let text { panel.applyLateSelectionText(text) }
+                if let shot { panel.applyLateAppshot(shot) }
+            },
+            startScreenshot: { _ in },
+            notify: { _, _ in },
+            readQueue: DispatchQueue(label: "com.onorca.a2orca.test.streaming107", attributes: .concurrent),
+            mainQueue: .main
+        )
+        panel.prepareOffscreenForTesting()
+        panel.contextWaitTimeout = 0.08
+        panel.contextWaitHandler = { timeout, completion in
+            coordinator.waitForPendingContext(timeout: timeout, completion: { _ in completion(false) })
+        }
+        coordinator.trigger(source: .hotKey, isFrontmostSelf: false, sourcePID: 107)
+        let cbReady = waitUntil(timeout: 0.5) { onScreenshot != nil && onFinished != nil }
+        onScreenshot?(seed)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        onText?(axUpdate)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        check("10.7 发送前上下文条件：种子已开、选字已回填、OCR 尚未完成",
+              cbReady && panel.testContentTextView.string == "等待中补齐的选字"
+                && panel.testWindowTextPreviewText.contains("营收 42%"))
+        let t0 = Date()
+        panel.testSendButton.performClick(nil)
+        let sent = waitUntil(timeout: 0.8) { sendCount == 1 }
+        let waitedMs = Int(Date().timeIntervalSince(t0) * 1000)
+        check("10.7 后台 OCR 未完成时发送等待到预算上限再降级发送已就绪上下文（≤1.0s）",
+              sent && sendCount == 1 && waitedMs >= 60 && waitedMs <= 600
+                && capturedReq?.text == "等待中补齐的选字"
+                && capturedReq?.images == [shotURL.path]
+                && capturedSidecar?["windowTextSource"] as? String == "ax"
+                && (capturedSidecar?["axText"] as? String)?.contains("营收 42%") == true,
+              "sent=\(sent) waitedMs=\(waitedMs) count=\(sendCount) source=\(String(describing: capturedSidecar?["windowTextSource"]))")
+        let ocrUpdate = AppShotResult(url: shotURL, kind: .window(title: "财报 PDF"), windowTitle: "财报 PDF", appName: "Preview", bundleId: "com.apple.Preview", axStatus: .ok, axText: "AX 正文\n营收 42%\n[OCR 补充]\nOCR 补充行", windowTextSource: "ax+ocr", windowTextPending: false)
+        onText?(ocrUpdate)
+        onFinished?()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+        check("10.7 发送后迟到 OCR 不重复发送、不改变已捕获请求",
+              sendCount == 1 && capturedSidecar?["windowTextSource"] as? String == "ax")
+        coordinator.cancelActiveContext()
+        panel.close()
+    }
+
+    // 10.8 发送等待：后台在预算内完成时提前发送（不等满超时）
+    do {
+        let shotURL = writeTinyPNG("stream-shot-108.png")
+        let seed = AppShotResult(url: shotURL, kind: .window(title: "备忘录"), windowTitle: "备忘录", appName: "Notes", bundleId: "com.apple.Notes", axStatus: .unavailable, windowTextPending: true)
+        let finalUpdate = AppShotResult(url: shotURL, kind: .window(title: "备忘录"), windowTitle: "备忘录", appName: "Notes", bundleId: "com.apple.Notes", axStatus: .ok, axText: "最终窗口文字", windowTextSource: "ax+ocr", windowTextPending: false)
+        var onScreenshot: ((AppShotResult) -> Void)?
+        var onText: ((AppShotResult) -> Void)?
+        var onFinished: (() -> Void)?
+        var sendCount = 0
+        var capturedSidecar: [String: Any]?
+        let panel = ComposePanelController(context: ComposeContext(
+            sourceAppName: "Notes",
+            sourceAppIcon: nil,
+            text: "",
+            screenshot: shotURL,
+            screenshotKind: .window(title: "备忘录"),
+            windowTitle: "备忘录",
+            bots: bots,
+            initialBot: "主",
+            notice: nil,
+            restoreApp: nil,
+            appshot: nil
+        )) { req, completion in
+            sendCount += 1
+            if let data = FileManager.default.contents(atPath: req.appshotContextPath),
+               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                capturedSidecar = obj
+            }
+            completion(SendOutcome(code: 0, stderr: "", stdout: "", timedOut: false))
+        }
+        let coordinator = TextTriggerCoordinator(
+            isBlocked: { false },
+            isAccessibilityTrusted: { true },
+            isScreenCaptureGranted: { true },
+            isAutoAppShotEnabled: { true },
+            promptAccessibility: {},
+            readSelection: { _, _, _ in "就绪选字" },
+            captureAppShotProgress: { _, _, screenshotCB, textCB, finishedCB in
+                onScreenshot = screenshotCB
+                onText = textCB
+                onFinished = finishedCB
+            },
+            openPanel: { text, shot, _, _ in
+                if !text.isEmpty { panel.applyLateSelectionText(text) }
+                if let shot { panel.applyLateAppshot(shot) }
+            },
+            onContextUpdate: { text, shot, _ in
+                if let text { panel.applyLateSelectionText(text) }
+                if let shot { panel.applyLateAppshot(shot) }
+            },
+            startScreenshot: { _ in },
+            notify: { _, _ in },
+            readQueue: DispatchQueue(label: "com.onorca.a2orca.test.streaming108", attributes: .concurrent),
+            mainQueue: .main
+        )
+        panel.prepareOffscreenForTesting()
+        panel.contextWaitTimeout = 0.6
+        panel.contextWaitHandler = { timeout, completion in
+            coordinator.waitForPendingContext(timeout: timeout, completion: { _ in completion(false) })
+        }
+        coordinator.trigger(source: .hotKey, isFrontmostSelf: false, sourcePID: 108)
+        let cbReady = waitUntil(timeout: 0.5) { onScreenshot != nil && onText != nil && onFinished != nil && panel.testContentTextView.string == "就绪选字" }
+        onScreenshot?(seed)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        let t0 = Date()
+        panel.testSendButton.performClick(nil)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        check("10.8 后台未完成时进入等待，尚未发送", cbReady && sendCount == 0)
+        onText?(finalUpdate)
+        onFinished?()
+        let sent = waitUntil(timeout: 0.5) { sendCount == 1 }
+        let elapsedMs = Int(Date().timeIntervalSince(t0) * 1000)
+        check("10.8 后台在预算内完成后立即发送（不空等满超时），携带完整 AX+OCR 窗口文字",
+              sent && sendCount == 1 && elapsedMs < 400
+                && capturedSidecar?["windowTextSource"] as? String == "ax+ocr"
+                && (capturedSidecar?["axText"] as? String)?.contains("最终窗口文字") == true,
+              "elapsedMs=\(elapsedMs) source=\(String(describing: capturedSidecar?["windowTextSource"]))")
+        coordinator.cancelActiveContext()
+        panel.close()
     }
 }
 
