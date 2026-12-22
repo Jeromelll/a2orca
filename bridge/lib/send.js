@@ -991,6 +991,7 @@ function processEntry({ entry, env, notify, opts = {} }) {
       attempts: 0,
       error,
       errorCode: "no_bot",
+      ...logBotFields(preFallback, rawRequested),
     });
     return { ok: false, queued: true, error, outboxId: id, attempts: 0 };
   }
@@ -1578,7 +1579,14 @@ function processRetryEntry({ entry, env, opts = {} }) {
     messageId: run.messageId || null,
     chatId,
     attempts: Number(entry.attempts || 0) + run.attempts,
-    ...(fallbackInfo ? { bot, ...(updatedRouteMeta ? { routeMeta: updatedRouteMeta } : {}) } : {}),
+    ...(fallbackInfo
+      ? {
+          bot,
+          requestedBot: fallbackInfo.requested,
+          botFallback: { ...fallbackInfo },
+          ...(updatedRouteMeta ? { routeMeta: updatedRouteMeta } : {}),
+        }
+      : {}),
   });
   try {
     finalizeDelivery({

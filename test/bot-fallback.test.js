@@ -112,7 +112,7 @@ process.stdout.write(JSON.stringify({ choices: [{ message: { content } }] }));
       return [];
     }
   };
-  return { root, bin, env, home, outboxDir, botDirs, orca, run, calls, outbox, logLines };
+  return { root, bin, env, home, userHome, outboxDir, botDirs, orca, run, calls, outbox, logLines };
 }
 
 function argValue(argv, flag) {
@@ -392,6 +392,12 @@ test("retry：旧失败条目 bot=主 经新桥回退默认 Bot 并更新 routeM
   const latest = outboxMod.readEntry(t.outboxDir, seeded.id);
   assert.equal(latest.status, "sent");
   assert.equal(latest.bot, "A2ORCA");
+  assert.equal(latest.requestedBot, "主");
+  assert.deepEqual(latest.botFallback, {
+    requested: "主",
+    resolved: "A2ORCA",
+    reason: "unknown_bot_fallback",
+  });
   assert.equal(latest.routeMeta.bot, "A2ORCA");
   assert.deepEqual(latest.routeMeta.botFallback, {
     requested: "主",
@@ -403,6 +409,56 @@ test("retry：旧失败条目 bot=主 经新桥回退默认 Bot 并更新 routeM
   assert.equal(argValue(launch, "--worktree"), `path:${t.botDirs.A2ORCA}`);
   const retryLine = t.logLines().find((l) => l.event === "retry_delivery" && l.outboxId === seeded.id);
   assert.ok(retryLine);
+  assert.equal(retryLine.bot, "A2ORCA");
+  assert.equal(retryLine.requestedBot, "主");
+  assert.equal(retryLine.botFallback, true);
+});
+
+test("零 Bot 发送失败日志记 no_bot 且带 requestedBot/botFallback；补建 A2ORCA 后 retry 同步更新顶层 botFallback", () => {
+  const t = setup({
+    bots: [],
+    routing: "off",
+    config: { targetBot: "主", entryChats: {} },
+  });
+  const r = t.run(["send", "--bot", "主", "--text", "hi"]);
+  assert.equal(r.status, 2);
+  const [failed] = t.outbox();
+  assert.equal(failed.status, "failed");
+  assert.equal(failed.bot, "");
+  assert.equal(failed.requestedBot, "主");
+  assert.deepEqual(failed.botFallback, {
+    requested: "主",
+    resolved: "",
+    reason: "no_available_bot",
+  });
+  const deliveryLine = t.logLines().find(
+    (l) => l.event === "delivery" && l.outboxId === failed.id
+  );
+  assert.ok(deliveryLine);
+  assert.equal(deliveryLine.error, "no_bot");
+  assert.equal(deliveryLine.requestedBot, "主");
+  assert.equal(deliveryLine.botFallback, true);
+
+  const a2orcaDir = writeFakeBot(t.userHome, { name: "A2ORCA", dir: "bot-a2orca", agent: "pi" });
+  const retry = t.run(["retry", failed.id]);
+  assert.equal(retry.status, 0, retry.stderr);
+  const latest = outboxMod.readEntry(t.outboxDir, failed.id);
+  assert.equal(latest.status, "sent");
+  assert.equal(latest.bot, "A2ORCA");
+  assert.equal(latest.requestedBot, "主");
+  assert.deepEqual(latest.botFallback, {
+    requested: "主",
+    resolved: "A2ORCA",
+    reason: "unknown_bot_fallback",
+  });
+  const launch = launches(t.calls())[0];
+  assert.ok(launch);
+  assert.equal(argValue(launch, "--worktree"), `path:${a2orcaDir}`);
+  const retryLine = t.logLines().find(
+    (l) => l.event === "retry_delivery" && l.outboxId === failed.id
+  );
+  assert.ok(retryLine);
+  assert.equal(retryLine.ok, true);
   assert.equal(retryLine.bot, "A2ORCA");
   assert.equal(retryLine.requestedBot, "主");
   assert.equal(retryLine.botFallback, true);

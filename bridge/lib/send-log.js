@@ -64,6 +64,7 @@ const SAFE_ERROR_CODES = new Set([
   "runtime_error",
   "runtime_busy",
   "bot_not_found",
+  "no_bot",
   "orca_missing",
   "result_unknown",
   "budget_exhausted",
