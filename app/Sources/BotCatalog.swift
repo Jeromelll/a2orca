@@ -143,12 +143,15 @@ enum BotCatalog {
 
     /// 兼容老用户（含 Jerome 现有环境）的 Bot 名：仅当列表里确实存在这个 Bot 时才作为默认回退。
     static let legacyMainBotName = "主"
+    /// 无「主」时的兜底 Bot 名：仅当列表里确实存在这个 Bot 时才使用，避免落到码点第一个 A2ORCA。
+    static let compatOverseerBotName = "总管"
 
     /// 默认/兜底 Bot 的共享解析规则（与 bridge/lib/default-bot.js、扩展与 Orca 插件一致）：
     /// 1) 配置的 targetBot 非空且存在于当前 Bot 列表 → 用它；
     /// 2) 否则存在名为「主」的 Bot → 用它（兼容老用户）；
-    /// 3) 否则取当前 Bot 列表第一个（按现有排序）；
-    /// 4) 列表为空 → 返回空字符串，绝不凭空发明「主」。
+    /// 3) 否则存在名为「总管」的 Bot → 用它（总管兜底，避免落到码点第一个 A2ORCA）；
+    /// 4) 否则取当前 Bot 列表第一个（按现有排序）；
+    /// 5) 列表为空 → 返回空字符串，绝不凭空发明「主」。
     static func resolveDefaultBot(bots: [BotInfo], configured: String? = nil) -> String {
         let trimmed = trimBotName(configured)
         if !trimmed.isEmpty, let idx = indexOfBot(named: trimmed, in: bots) {
@@ -156,6 +159,9 @@ enum BotCatalog {
         }
         if let legacy = bots.first(where: { botNamesEqual($0.name, legacyMainBotName) }) {
             return legacy.name
+        }
+        if let overseer = bots.first(where: { botNamesEqual($0.name, compatOverseerBotName) }) {
+            return overseer.name
         }
         return bots.first?.name ?? ""
     }

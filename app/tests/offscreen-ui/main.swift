@@ -3980,15 +3980,33 @@ do {
         BotInfo(name: "助理", directory: v22TmpDir.appendingPathComponent("nm-b1")),
         BotInfo(name: "翻译", directory: v22TmpDir.appendingPathComponent("nm-b2")),
     ]
+    let mainAndOverseerBots = [
+        BotInfo(name: "助理", directory: URL(fileURLWithPath: "/tmp/nm-x")),
+        BotInfo(name: "主", directory: URL(fileURLWithPath: "/tmp/nm-y")),
+        BotInfo(name: "总管", directory: URL(fileURLWithPath: "/tmp/nm-z")),
+    ]
     check(
         "默认 Bot 解析（非主用户）：配置有效优先、失效/空配置取第一个、空列表返回空、有「主」时才兼容「主」",
         BotCatalog.resolveDefaultBot(bots: nonMainBots, configured: "翻译") == "翻译"
             && BotCatalog.resolveDefaultBot(bots: nonMainBots, configured: "已删除") == "助理"
             && BotCatalog.resolveDefaultBot(bots: nonMainBots, configured: nil) == "助理"
-            && BotCatalog.resolveDefaultBot(bots: [BotInfo(name: "助理", directory: URL(fileURLWithPath: "/tmp/nm-x")), BotInfo(name: "主", directory: URL(fileURLWithPath: "/tmp/nm-y"))], configured: nil) == "主"
+            && BotCatalog.resolveDefaultBot(bots: mainAndOverseerBots, configured: nil) == "主"
             && BotCatalog.resolveDefaultBot(bots: [], configured: "主") == ""
             && Settings.initialBot(bots: nonMainBots, configured: "翻译") == "翻译"
             && Settings.initialBot(bots: nonMainBots, configured: "已删除") == "助理"
+    )
+    let overseerFirstBots = [
+        BotInfo(name: "A2ORCA", directory: URL(fileURLWithPath: "/tmp/nm-a2orca")),
+        BotInfo(name: "总管", directory: URL(fileURLWithPath: "/tmp/nm-overseer")),
+    ]
+    check(
+        "默认 Bot 解析：无「主」时「总管」优先于码点第一个 A2ORCA，旧配置「主」/空配置/已删除都落到「总管」",
+        BotCatalog.resolveDefaultBot(bots: overseerFirstBots, configured: nil) == "总管"
+            && BotCatalog.resolveDefaultBot(bots: overseerFirstBots, configured: "主") == "总管"
+            && BotCatalog.resolveDefaultBot(bots: overseerFirstBots, configured: "已删除") == "总管"
+            && BotCatalog.resolveDefaultBot(bots: overseerFirstBots, configured: "A2ORCA") == "A2ORCA"
+            && Settings.initialBot(bots: overseerFirstBots, configured: "主") == "总管"
+            && ComposePanelController.autoRouteBot(bots: overseerFirstBots, configured: "主") == "总管"
     )
 
     var captured: SendRequest?

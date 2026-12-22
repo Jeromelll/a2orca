@@ -22,3 +22,12 @@ test("default-bot：Bot 列表为空时返回空字符串，绝不凭空发明�
   assert.equal(resolveDefaultBot({ configured: "主", bots: [] }), "");
   assert.equal(resolveDefaultBot({ configured: null, bots: null }), "");
 });
+
+test("default-bot：无「主」时优先「总管」，不落到码点第一个 A2ORCA", () => {
+  assert.equal(resolveDefaultBot({ configured: "主", bots: ["总管", "助理"] }), "总管");
+  assert.equal(resolveDefaultBot({ configured: "", bots: ["A2ORCA", "总管"] }), "总管");
+  assert.equal(resolveDefaultBot({ configured: "已删除", bots: ["A2ORCA", "总管"] }), "总管");
+  assert.equal(resolveDefaultBot({ configured: "", bots: ["主", "总管", "助理"] }), "主");
+  assert.equal(resolveDefaultBot({ configured: "翻译", bots: ["总管", "翻译"] }), "翻译");
+  assert.equal(resolveDefaultBot({ configured: "", bots: [] }), "");
+});

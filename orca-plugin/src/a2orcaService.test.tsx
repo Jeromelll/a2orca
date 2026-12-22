@@ -657,13 +657,18 @@ test('openHistoryChat validates chatId, strips non-whitelisted ORCA_* env, and i
 })
 
 
-test('resolveDefaultBotName：配置有效优先 → 存在「主」兼容 → 列表第一个 → 空列表返回空', () => {
+test('resolveDefaultBotName：配置有效优先 → 存在「主」兼容 → 存在「总管」兜底 → 列表第一个 → 空列表返回空', () => {
   assert.equal(resolveDefaultBotName(['助理', '翻译'], '翻译'), '翻译')
   assert.equal(resolveDefaultBotName(['助理', '翻译'], '已删除'), '助理')
   assert.equal(resolveDefaultBotName(['助理', '主', '翻译'], null), '主')
   assert.equal(resolveDefaultBotName(['助理', '翻译'], null), '助理')
   assert.equal(resolveDefaultBotName([], '主'), '')
   assert.equal(resolveDefaultBotName([], null), '')
+  assert.equal(resolveDefaultBotName(['总管', '助理'], '主'), '总管')
+  assert.equal(resolveDefaultBotName(['A2ORCA', '总管'], ''), '总管')
+  assert.equal(resolveDefaultBotName(['A2ORCA', '总管'], '已删除'), '总管')
+  assert.equal(resolveDefaultBotName(['主', '总管', '助理'], ''), '主')
+  assert.equal(resolveDefaultBotName(['总管', '翻译'], '翻译'), '翻译')
 })
 
 test('listHistory 缺 bot 字段时不硬编码「主」', async () => {

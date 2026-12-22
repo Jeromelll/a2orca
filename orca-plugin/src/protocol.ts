@@ -291,7 +291,8 @@ export function compareBotCodePoints(a: string, b: string): number {
 
 /**
  * 默认/兜底 Bot 共享解析规则（与 bridge/lib/default-bot.js、App 一致）：
- * 配置的 targetBot 有效时优先 → 存在名为「主」的 Bot 时兼容用它 → 列表第一个；
+ * 配置的 targetBot 有效时优先 → 存在名为「主」的 Bot 时兼容用它 →
+ * 存在名为「总管」的 Bot 时兜底用它 → 列表第一个；
  * 列表为空返回空字符串，绝不凭空发明「主」。
  */
 export function resolveDefaultBotName(
@@ -307,6 +308,7 @@ export function resolveDefaultBotName(
   const wanted = trimBotName(configured)
   if (wanted && names.includes(wanted)) return wanted
   if (names.includes('主')) return '主'
+  if (names.includes('总管')) return '总管'
   return names[0]
 }
 
