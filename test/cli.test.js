@@ -867,20 +867,33 @@ test("send：--bot 指定的 bot 用它自己的主目录 launch，并按它记�
   assert.equal(t.config().entryChats["Eggbot"], "chat-egg");
 });
 
-test("send：bot 主目录按 HOME 解析，bot 不存在时清晰报错且不调用 orca", () => {
+test("send：--bot 指向不存在的 bot 时回退解析出的默认 Bot 并留痕，不报错", () => {
   const t = setup();
   const dry = t.run(["send", "--dry-run", "--bot", "不存在的bot", "--text", "x"]);
-  assert.notEqual(dry.status, 0);
-  assert.match(dry.stderr, /找不到 bot：不存在的bot/);
+  assert.equal(dry.status, 0, dry.stderr);
+  const dryJson = JSON.parse(dry.stdout);
+  assert.equal(dryJson.bot, "主");
+  assert.deepEqual(dryJson.botFallback, {
+    requested: "不存在的bot",
+    resolved: "主",
+    reason: "unknown_bot_fallback",
+  });
+  assert.equal(argValue(dryJson.argv, "--worktree"), `path:${t.botDirs["主"]}`);
   assert.deepEqual(t.calls(), []);
 
   const real = t.run(["send", "--bot", "不存在的bot", "--text", "x"]);
-  assert.equal(real.status, 2);
-  assert.match(real.stderr, /找不到 bot：不存在的bot/);
-  assert.deepEqual(t.calls(), []);
+  assert.equal(real.status, 0, real.stderr);
+  const launch = launches(t.calls())[0];
+  assert.equal(argValue(launch, "--worktree"), `path:${t.botDirs["主"]}`);
   const [entry] = t.outbox();
-  assert.equal(entry.status, "failed");
-  assert.match(entry.error, /找不到 bot：不存在的bot/);
+  assert.equal(entry.status, "sent");
+  assert.equal(entry.bot, "主");
+  assert.equal(entry.requestedBot, "不存在的bot");
+  assert.deepEqual(entry.botFallback, {
+    requested: "不存在的bot",
+    resolved: "主",
+    reason: "unknown_bot_fallback",
+  });
 });
 
 test("send：--source-app 允许空值，正文不写来源 App 行", () => {

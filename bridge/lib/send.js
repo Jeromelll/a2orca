@@ -9,7 +9,7 @@ const { spawn } = require("node:child_process");
 const { loadConfig, updateConfig, acquireDirLock, paths } = require("./config");
 const { resolveChat, withEntry, entryName } = require("./entry");
 const { resolveBot } = require("./bots");
-const { resolveDefaultBotName } = require("./bot-profiles");
+const { resolveAvailableBot, loadBotProfiles } = require("./bot-profiles");
 const { truncate } = require("./compose");
 const outbox = require("./outbox");
 const { findOrca, runOrca, runOrcaJson } = require("./orca");
@@ -58,6 +58,25 @@ function safeRouteReason(raw, meta = null) {
   if (/^LLM_ERR:/i.test(text)) return "llm_error";
   if (meta && meta.llmOk) return "llm_prediction";
   return "other";
+}
+
+function fallbackRecord(check) {
+  if (!check || !check.fallback) return null;
+  return { requested: check.requested, resolved: check.bot, reason: check.reason };
+}
+
+function withBotFallback(meta, fallback) {
+  if (!meta || typeof meta !== "object") return meta;
+  if (fallback && !meta.botFallback) meta.botFallback = { ...fallback };
+  return meta;
+}
+
+function logBotFields(fallback, requestedBot = "") {
+  const fields = {};
+  const requested = fallback ? fallback.requested : requestedBot;
+  if (requested) fields.requestedBot = requested;
+  if (fallback) fields.botFallback = true;
+  return fields;
 }
 
 // worker 的 cwd 会切到 A2ORCA_HOME；相对路径的已知 env 必须在父进程 cwd 下先解析成绝对路径。
@@ -935,9 +954,18 @@ function processEntry({ entry, env, notify, opts = {} }) {
   const ctx = deliveryContext({ ...opts, env, from: entry.from });
   const config = loadConfig({ env: ctx.env });
   const id = entry.id;
-  const requestedBot =
-    String(entry.bot || "").trim() ||
-    resolveDefaultBotName({ env: ctx.env, configured: config.targetBot });
+  const profiles = loadBotProfiles({ env: ctx.env });
+  const rawRequested =
+    String(entry.requestedBot || entry.bot || "").trim() ||
+    String(config.targetBot || "").trim();
+  const preCheck = resolveAvailableBot({
+    requested: rawRequested,
+    env: ctx.env,
+    profiles,
+    configured: config.targetBot,
+  });
+  const requestedBot = preCheck.bot;
+  const preFallback = fallbackRecord(preCheck);
   const requestedMode = entry.chatMode === "new" ? "new" : "entry";
   const requestedSubject = String(entry.subject || "").trim() || "未命名";
   const requestedBody = entry.body == null ? "" : String(entry.body);
@@ -989,6 +1017,7 @@ function processEntry({ entry, env, notify, opts = {} }) {
       attempts: 0,
       error,
       errorCode: "orca_missing",
+      ...logBotFields(preFallback, rawRequested),
     });
     return { ok: false, queued: true, error, outboxId: id, attempts: 0 };
   }
@@ -1000,6 +1029,7 @@ function processEntry({ entry, env, notify, opts = {} }) {
   let routeMeta = null;
   let routeTitle = null;
   let routeChatId = null;
+  let fallbackInfo = preFallback;
 
   if (ctx.env.A2ORCA_ROUTING === "off") {
     appendSendLog(ctx.env, {
@@ -1010,12 +1040,13 @@ function processEntry({ entry, env, notify, opts = {} }) {
       reason: "routing_off",
       bot,
       mode,
+      ...logBotFields(preFallback, rawRequested),
     });
   } else {
     let routeOutcome = { action: "none", skipped: false, reason: "" };
     try {
       const route = router.resolveRoute({
-        bot: requestedBot,
+        bot: rawRequested,
         mode: requestedMode,
         subject: requestedSubject,
         body: requestedBody,
@@ -1026,6 +1057,7 @@ function processEntry({ entry, env, notify, opts = {} }) {
       });
       if (route) {
         const meta = route.routeMeta && typeof route.routeMeta === "object" ? route.routeMeta : null;
+        if (meta && meta.botFallback) fallbackInfo = meta.botFallback;
         routeOutcome = {
           action: (meta && meta.action) || route.action || null,
           skipped: Boolean(route.skipped),
@@ -1035,18 +1067,20 @@ function processEntry({ entry, env, notify, opts = {} }) {
           degraded: Boolean(meta && meta.degraded),
           totalMs: meta && meta.totalMs != null ? meta.totalMs : null,
           llmOk: meta && typeof meta.llmOk === "boolean" ? meta.llmOk : null,
+          ...logBotFields(fallbackInfo || preFallback, rawRequested),
         };
         // skipped 只表示「不切换路由/复用目标」；显式标记 applyOverrides 时
         // （entry + @<默认 Bot> 返回 skipped）仍应用去 token 后的 bot/subject/body/mode。
+        // 但 bot 始终取路由校验后的结果，绝不把不存在的 Bot 写回投递目标。
         const applyFields = !route.skipped || route.applyOverrides === true;
+        if (route.bot) bot = String(route.bot).trim() || bot;
         if (applyFields) {
-          if (route.bot) bot = String(route.bot).trim() || bot;
           if (route.mode === "new" || route.mode === "entry") mode = route.mode;
           if (route.subject != null && String(route.subject).trim()) subject = String(route.subject).trim();
           if (route.body != null) body = String(route.body);
         }
         if (!route.skipped) {
-          routeMeta = route.routeMeta || null;
+          routeMeta = meta;
           routeTitle = route.title || null;
           routeChatId = route.chatId || null;
         }
@@ -1058,10 +1092,49 @@ function processEntry({ entry, env, notify, opts = {} }) {
         reason: "route_exception",
         error: compactError((e && e.message) || e),
         errorCode: "route_exception",
+        ...logBotFields(preFallback, rawRequested),
       };
     }
     appendSendLog(ctx.env, { event: "route", outboxId: id, ...routeOutcome, bot, mode });
   }
+
+  // 最后再校验一次目标 Bot：防止任何路径把不存在的 Bot 交给投递层。
+  const finalCheck = resolveAvailableBot({
+    requested: bot,
+    env: ctx.env,
+    profiles,
+    configured: config.targetBot,
+  });
+  if (!finalCheck.bot) {
+    const error = "没有可用的 Bot：请先在 Orca 创建 Bot，或用 a2orca target <bot> 指定默认目标 Bot";
+    outbox.updateEntry(ctx.paths.outbox, id, { status: "failed", error, attempts: 0 });
+    if (shouldNotify) {
+      try {
+        notifyFailure(error, { env: ctx.env });
+      } catch {
+        /* ignore */
+      }
+    }
+    appendSendLog(ctx.env, {
+      event: "delivery",
+      outboxId: id,
+      ok: false,
+      status: "failed",
+      bot: "",
+      mode,
+      attempts: 0,
+      error,
+      errorCode: "no_bot",
+      ...logBotFields(fallbackInfo || preFallback, rawRequested),
+    });
+    return { ok: false, queued: true, error, outboxId: id, attempts: 0 };
+  }
+  if (finalCheck.fallback) {
+    const finalFallback = fallbackRecord(finalCheck);
+    if (finalFallback) fallbackInfo = fallbackInfo || finalFallback;
+    if (routeMeta) withBotFallback(routeMeta, finalFallback);
+  }
+  bot = finalCheck.bot;
 
   // 话题复用（routeChatId）直接走 agent send --id，忽略原 entry 会话；其它情况沿用 resolveChat。
   let resolved = routeChatId
@@ -1137,6 +1210,7 @@ function processEntry({ entry, env, notify, opts = {} }) {
       chatId: (result && result.chatId) || null,
       attempts: (result && result.attempts) || 0,
       error: result && !result.ok ? compactError(result.error) : null,
+      ...logBotFields(fallbackInfo, rawRequested),
     });
     return result;
   } finally {
@@ -1309,9 +1383,18 @@ function performSend(opts = {}) {
   const env = opts.env || process.env;
   const p = paths(env);
   const config = loadConfig({ env });
-  const requestedBot =
+  const profiles = loadBotProfiles({ env });
+  const requestedRaw =
     String(opts.bot || "").trim() ||
-    resolveDefaultBotName({ env, configured: config.targetBot });
+    String(config.targetBot || "").trim();
+  const botCheck = resolveAvailableBot({
+    requested: requestedRaw,
+    env,
+    profiles,
+    configured: config.targetBot,
+  });
+  const requestedBot = botCheck.bot;
+  const botFallback = fallbackRecord(botCheck);
   const requestedMode = opts.mode === "new" ? "new" : "entry";
   const requestedSubject = String(opts.subject || "").trim() || "未命名";
   const requestedBody = opts.body == null ? "" : String(opts.body);
@@ -1325,6 +1408,7 @@ function performSend(opts = {}) {
   // 不写进持久 outbox，后台投递失败必须弹通知。
   const entry = outbox.createEntry(p.outbox, {
     bot: requestedBot,
+    ...(botFallback ? { requestedBot: botFallback.requested, botFallback } : {}),
     subject: requestedSubject,
     body: requestedBody,
     from,
@@ -1369,10 +1453,19 @@ function performSend(opts = {}) {
 function processRetryEntry({ entry, env, opts = {} }) {
   const ctx = deliveryContext({ ...opts, env });
   const config = loadConfig({ env: ctx.env });
+  const profiles = loadBotProfiles({ env: ctx.env });
   const routeMeta = entry.routeMeta && typeof entry.routeMeta === "object" ? entry.routeMeta : null;
-  const bot =
-    String((entry.bot || (routeMeta && routeMeta.bot) || "").trim()) ||
-    resolveDefaultBotName({ env: ctx.env, configured: config.targetBot });
+  const rawRequested =
+    String(entry.requestedBot || entry.bot || (routeMeta && routeMeta.bot) || "").trim() ||
+    String(config.targetBot || "").trim();
+  const botCheck = resolveAvailableBot({
+    requested: rawRequested,
+    env: ctx.env,
+    profiles,
+    configured: config.targetBot,
+  });
+  const bot = botCheck.bot;
+  const fallbackInfo = fallbackRecord(botCheck);
   const routedAction = routeMeta && ["reuse", "new", "egg_bot", "suggest_bot"].includes(routeMeta.action);
   const intent =
     entry.chatMode === "new"
@@ -1384,6 +1477,20 @@ function processRetryEntry({ entry, env, opts = {} }) {
           : "entry";
   const routeTitle =
     entry.routeTitle || entry.title || (routeMeta && routeMeta.title) || null;
+  if (!bot) {
+    const error = "没有可用的 Bot：请先在 Orca 创建 Bot，或用 a2orca target <bot> 指定默认目标 Bot";
+    outbox.updateEntry(ctx.paths.outbox, entry.id, { status: "failed", error });
+    appendSendLog(ctx.env, {
+      event: "retry_delivery",
+      outboxId: entry.id,
+      ok: false,
+      status: "failed",
+      error,
+      errorCode: "no_bot",
+      ...logBotFields(fallbackInfo, rawRequested),
+    });
+    return { ok: false, error, outboxId: entry.id };
+  }
   if (!ctx.bin) {
     const error = "找不到 orca 命令";
     outbox.updateEntry(ctx.paths.outbox, entry.id, { status: "failed", error });
@@ -1393,6 +1500,7 @@ function processRetryEntry({ entry, env, opts = {} }) {
       ok: false,
       status: "failed",
       error,
+      ...logBotFields(fallbackInfo, rawRequested),
     });
     return { ok: false, error, outboxId: entry.id };
   }
@@ -1452,12 +1560,17 @@ function processRetryEntry({ entry, env, opts = {} }) {
       mode: intent,
       attempts: Number(entry.attempts || 0) + run.attempts,
       error,
+      ...logBotFields(fallbackInfo, rawRequested),
     });
     return { ok: false, error, outboxId: entry.id };
   }
 
   const deliveryCtx = { ...ctx, from };
   const chatId = run.chatUsed || run.sessionId || resolved.chat || entry.chatId || null;
+  const updatedRouteMeta =
+    routeMeta && fallbackInfo
+      ? { ...routeMeta, bot, botFallback: { ...fallbackInfo } }
+      : routeMeta;
   // 与 deliver 一致：agent 投递成功后先落 sent，再做改名/入口记录等 best-effort 收尾，
   // 避免 retry 期间改名超时/被杀后条目仍为 pending，之后又被清扫成 failed 重发一次。
   outbox.updateEntry(ctx.paths.outbox, entry.id, {
@@ -1465,6 +1578,7 @@ function processRetryEntry({ entry, env, opts = {} }) {
     messageId: run.messageId || null,
     chatId,
     attempts: Number(entry.attempts || 0) + run.attempts,
+    ...(fallbackInfo ? { bot, ...(updatedRouteMeta ? { routeMeta: updatedRouteMeta } : {}) } : {}),
   });
   try {
     finalizeDelivery({
@@ -1479,10 +1593,10 @@ function processRetryEntry({ entry, env, opts = {} }) {
   } catch {
     /* 改名/入口记录失败不能抹掉已确认的 sent */
   }
-  if (routeMeta) {
+  if (updatedRouteMeta) {
     try {
       router.commitRouteSuccess({
-        routeMeta,
+        routeMeta: updatedRouteMeta,
         bot,
         chatId,
         launched: Boolean(run.launched),
@@ -1505,6 +1619,7 @@ function processRetryEntry({ entry, env, opts = {} }) {
     chatId,
     attempts: Number(entry.attempts || 0) + run.attempts,
     error: null,
+    ...logBotFields(fallbackInfo, rawRequested),
   });
   return { ok: true, messageId: run.messageId || null, chatId, outboxId: entry.id };
 }

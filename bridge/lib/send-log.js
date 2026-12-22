@@ -159,6 +159,13 @@ function sanitizeFields(fields) {
     const bot = safeLabel(src.bot);
     if (bot != null) out.bot = bot;
   }
+  if (has("requestedBot")) {
+    const requestedBot = safeLabel(src.requestedBot);
+    if (requestedBot != null) out.requestedBot = requestedBot;
+  }
+  if (has("botFallback") && typeof src.botFallback === "boolean") {
+    out.botFallback = src.botFallback;
+  }
   if (has("chatId")) {
     if (src.chatId == null || src.chatId === "") out.chatId = null;
     else if (typeof src.chatId === "string" && CHAT_ID_RE.test(src.chatId)) out.chatId = src.chatId;

@@ -9,8 +9,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync, spawn } = require("node:child_process");
 
-const { loadBotProfiles, resolveDefaultBotName } = require("./bot-profiles");
-const { resolveDefaultBot } = require("./default-bot");
+const { loadBotProfiles, resolveDefaultBotName, resolveAvailableBot } = require("./bot-profiles");
+const { resolveDefaultBot, trimBotName } = require("./default-bot");
 const { readConfig } = require("./config");
 const { findOrca, runOrcaJson } = require("./orca");
 const topics = require("./topics");
@@ -1002,7 +1002,7 @@ function commitRouteSuccess({
 // ---------------------------------------------------------------------------
 // 路由主入口
 // ---------------------------------------------------------------------------
-function baseRouteMeta({ bot, mainBot = "", action = "off", reason = "" } = {}) {
+function baseRouteMeta({ bot, mainBot = "", action = "off", reason = "", botFallback = null } = {}) {
   const fallback = String(mainBot == null ? "" : mainBot).trim();
   return {
     mode: "auto",
@@ -1010,6 +1010,7 @@ function baseRouteMeta({ bot, mainBot = "", action = "off", reason = "" } = {}) 
     deliveryAction: action,
     bot: bot || fallback,
     mainBot: fallback,
+    botFallback: botFallback && typeof botFallback === "object" ? { ...botFallback } : null,
     predictedBot: null,
     confidence: 0,
     isTradeOrder: false,
@@ -1067,13 +1068,29 @@ function resolveRoute(opts = {}) {
   } catch {
     configuredTargetBot = "";
   }
-  const mainBot = resolveDefaultBotName({ profiles, configured: configuredTargetBot });
+  const requestedBotName = trimBotName(opts.bot);
+  const botCheck = resolveAvailableBot({
+    requested: requestedBotName,
+    env,
+    profiles,
+    configured: configuredTargetBot,
+  });
+  const mainBot = botCheck.defaultBot || resolveDefaultBotName({ profiles, configured: configuredTargetBot });
+  const botFallback = botCheck.fallback
+    ? { requested: botCheck.requested, resolved: botCheck.bot, reason: botCheck.reason }
+    : null;
   const roles = resolveBotRoles(profiles, mainBot);
-  const origBot = String(opts.bot == null || !String(opts.bot).trim() ? mainBot : opts.bot).trim();
+  const origBot = botCheck.bot || mainBot;
   const origMode = opts.mode === "new" ? "new" : "entry";
 
   if (env.A2ORCA_ROUTING === "off") {
-    const meta = baseRouteMeta({ bot: origBot, mainBot, action: "off", reason: "routing_off" });
+    const meta = baseRouteMeta({
+      bot: origBot,
+      mainBot,
+      action: "off",
+      reason: "routing_off",
+      botFallback,
+    });
     return {
       skipped: true,
       bot: origBot,
@@ -1111,7 +1128,13 @@ function resolveRoute(opts = {}) {
   const mainEntrySkip =
     origMode === "entry" && Boolean(mainBot) && overInfo.bot === mainBot && !overInfo.newChat;
   if (mainEntrySkip) {
-    const meta = baseRouteMeta({ bot: mainBot, mainBot, action: "off", reason: "entry_main_override_skip" });
+    const meta = baseRouteMeta({
+      bot: mainBot,
+      mainBot,
+      action: "off",
+      reason: "entry_main_override_skip",
+      botFallback,
+    });
     meta.override = overrideMeta;
     return {
       skipped: true,
@@ -1135,7 +1158,13 @@ function resolveRoute(opts = {}) {
     overInfo.tokens.length === 0 &&
     (!fromRaw || fromRaw === "app:a2orca" || fromRaw === "a2orca");
   if (appEntrySkip) {
-    const meta = baseRouteMeta({ bot: origBot, mainBot, action: "off", reason: "entry_mode_skip" });
+    const meta = baseRouteMeta({
+      bot: origBot,
+      mainBot,
+      action: "off",
+      reason: "entry_mode_skip",
+      botFallback,
+    });
     return {
       skipped: true,
       bot: origBot,
@@ -1549,6 +1578,7 @@ function resolveRoute(opts = {}) {
     mainBot,
     action,
     reason: llmOk ? prediction.reason : `LLM_ERR: ${llmError}`,
+    botFallback,
   });
   meta.deliveryAction = deliveryAction;
   meta.predictedBot = llmOk ? prediction.bot : null;

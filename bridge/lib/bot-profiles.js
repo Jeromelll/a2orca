@@ -25,13 +25,19 @@ function readMeta(file) {
   }
 }
 
+function availableBotNames(profiles = []) {
+  const names = [];
+  for (const item of Array.isArray(profiles) ? profiles : []) {
+    const name = trimBotName(typeof item === "string" ? item : item && item.name);
+    if (name && !names.includes(name)) names.push(name);
+  }
+  return names;
+}
+
 function resolveDefaultBotName({ env = process.env, profiles = null, configured } = {}) {
   const { resolveDefaultBot } = require("./default-bot");
   const list = Array.isArray(profiles) ? profiles : loadBotProfiles({ env });
-  const names = list
-    .map((p) => (typeof p === "string" ? p : p && p.name))
-    .map((name) => trimBotName(name))
-    .filter(Boolean);
+  const names = availableBotNames(list);
   let targetBot = configured;
   if (targetBot === undefined) {
     try {
@@ -42,6 +48,39 @@ function resolveDefaultBotName({ env = process.env, profiles = null, configured 
     }
   }
   return resolveDefaultBot({ configured: targetBot, bots: names });
+}
+
+// 手动选择 / 配置来的 Bot 名必须存在于当前可用名录；否则回退到解析出的默认 Bot。
+// 返回 fallback=true 时带 requested/resolved/reason 便于 routeMeta 与日志留痕。
+function resolveAvailableBot({ requested, env = process.env, profiles = null, configured } = {}) {
+  const { resolveDefaultBot } = require("./default-bot");
+  const list = Array.isArray(profiles) ? profiles : loadBotProfiles({ env });
+  const names = availableBotNames(list);
+  let targetBot = configured;
+  if (targetBot === undefined) {
+    try {
+      const { readConfig } = require("./config");
+      targetBot = readConfig({ env }).targetBot;
+    } catch {
+      targetBot = "";
+    }
+  }
+  const defaultBot = resolveDefaultBot({ configured: targetBot, bots: names });
+  const requestedName = trimBotName(requested);
+  if (!requestedName) {
+    return { requested: "", bot: defaultBot, defaultBot, available: names, fallback: false, reason: null };
+  }
+  if (names.includes(requestedName)) {
+    return { requested: requestedName, bot: requestedName, defaultBot, available: names, fallback: false, reason: null };
+  }
+  return {
+    requested: requestedName,
+    bot: defaultBot,
+    defaultBot,
+    available: names,
+    fallback: true,
+    reason: defaultBot ? "unknown_bot_fallback" : "no_available_bot",
+  };
 }
 
 function isPaused(meta) {
@@ -126,6 +165,8 @@ module.exports = {
   loadBotProfiles,
   findBotProfile,
   resolveDefaultBotName,
+  resolveAvailableBot,
+  availableBotNames,
   isPaused,
   botsRoot,
   readSoulSummary,

@@ -13,7 +13,7 @@ const { loadConfig, readConfig, setTarget, paths } = require("./lib/config");
 const { planScreenshots, storeScreenshots } = require("./lib/screenshots");
 const { resolveChat } = require("./lib/entry");
 const { resolveBot } = require("./lib/bots");
-const { resolveDefaultBotName } = require("./lib/bot-profiles");
+const { resolveDefaultBotName, resolveAvailableBot, loadBotProfiles } = require("./lib/bot-profiles");
 const { listEntries, retryableEntries, isRetryable, STALE_PENDING_MS } = require("./lib/outbox");
 const {
   performSend,
@@ -198,9 +198,18 @@ function cmdSend(argv, env) {
     return 3;
   }
 
-  const bot =
-    String(opts.bot || "").trim() ||
-    resolveDefaultBotName({ env, configured: config.targetBot });
+  const requestedBotRaw = String(opts.bot || "").trim();
+  const profiles = loadBotProfiles({ env });
+  const botCheck = resolveAvailableBot({
+    requested: requestedBotRaw || String(config.targetBot || "").trim(),
+    env,
+    profiles,
+    configured: config.targetBot,
+  });
+  const bot = botCheck.bot;
+  const botFallback = botCheck.fallback
+    ? { requested: botCheck.requested, resolved: botCheck.bot, reason: botCheck.reason }
+    : null;
   const mode = opts.newChat ? "new" : "entry";
   const from = opts.from || DEFAULT_FROM;
   const appshot = readAppshotContext(opts.appshotContext);
@@ -254,7 +263,16 @@ function cmdSend(argv, env) {
     }
     process.stdout.write(
       `${JSON.stringify(
-        { argv: argvOut, body, prompt, subject, bot, chatMode: resolved.mode, from: fromValue },
+        {
+          argv: argvOut,
+          body,
+          prompt,
+          subject,
+          bot,
+          botFallback,
+          chatMode: resolved.mode,
+          from: fromValue,
+        },
         null,
         2
       )}\n`
@@ -271,7 +289,7 @@ function cmdSend(argv, env) {
     },
   });
   const { body, subject } = buildMessage(storedImages);
-  const result = performSend({ bot, mode, subject, body, from, env });
+  const result = performSend({ bot: requestedBotRaw, mode, subject, body, from, env });
   if (!result.ok) {
     // 只有 outbox 里真有这一条才说「已入队」；否则用户会以为内容安全落地了。
     const tail = result.queued ? "（已入队，可 a2orca retry）" : "";
