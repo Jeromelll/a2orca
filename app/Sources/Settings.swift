@@ -244,7 +244,7 @@ enum Settings {
     }
 
     /// 控制台/插件「默认目标 Bot」下拉选中的 bot：配置 targetBot 有效时优先
-    /// → 存在名为「主」的 Bot 时兼容用它 → 列表第一个；列表为空返回空字符串。
+    /// → 存在名为「主」的 Bot 时兼容用它 → 否则存在名为「总管」的 Bot 时优先用它 → 否则列表第一个；列表为空返回空字符串。
     /// 它就是自动路由未命中专职 Bot 时的兜底 Bot，同时兼容 CLI / 旧入口。
     static func initialBot(bots: [BotInfo], configured: String?) -> String {
         BotCatalog.resolveDefaultBot(bots: bots, configured: configured)
