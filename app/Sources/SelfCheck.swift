@@ -137,6 +137,22 @@ enum SelfCheck {
                 && conflictStatus.message.contains("占用")
                 && TriggerShortcutStatus.fromHotKeyRegistration(spec: regSpec, result: .failed(-50)).state == .error
                 && TriggerShortcutStatus.forDoubleModifier(.option, accessibilityTrusted: false).state == .error)
+        let optionPDual = TriggerShortcutStatus.forHotKeyWithDoubleOption(
+            spec: HotKeySpec.parse("⌥P")!,
+            result: .registered,
+            accessibilityTrusted: true
+        )
+        let optionPDualNoAX = TriggerShortcutStatus.forHotKeyWithDoubleOption(
+            spec: HotKeySpec.parse("⌥P")!,
+            result: .registered,
+            accessibilityTrusted: false
+        )
+        check("组合键 ⌥P 状态同时说明双击 ⌥ 备用触发与辅助功能依赖",
+              optionPDual.state == .active
+                && optionPDual.message.contains("⌥P")
+                && optionPDual.message.contains("双击 ⌥")
+                && optionPDualNoAX.state == .active
+                && optionPDualNoAX.message.contains("未授权"))
         check("录制映射：⌥⌘J 与 F6 生成规范 HotKeySpec，裸字母与系统占用组合被拒绝",
               ShortcutRecorderMapping.hotKeySpec(keyCode: UInt16(kVK_ANSI_J), modifierFlags: [.option, .command])
                 == HotKeySpec.parse("⌥⌘J")
