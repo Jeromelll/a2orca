@@ -264,6 +264,21 @@ struct TriggerShortcutStatus: Equatable {
             message: "\(modifier.displayText) 需要辅助功能权限：请到「系统设置 → 隐私与安全性 → 辅助功能」授权 A2Orca，或改用不需要辅助功能权限的组合键。"
         )
     }
+
+    /// 组合键作为主快捷键时，同时保留双击 ⌥ 作为备用触发（组合键原行为不变）。
+    static func forHotKeyWithDoubleOption(
+        spec: HotKeySpec,
+        result: HotKeyRegistrationResult,
+        accessibilityTrusted: Bool
+    ) -> TriggerShortcutStatus {
+        let base = fromHotKeyRegistration(spec: spec, result: result)
+        guard base.state == .active else { return base }
+        let shortcut = TriggerShortcut.hotKey(spec)
+        let doubleOptionNote = accessibilityTrusted
+            ? "同时启用双击 ⌥ 备用触发（已授辅助功能权限）。"
+            : "双击 ⌥ 备用触发需辅助功能权限（当前未授权）。"
+        return .active(shortcut, message: "\(spec.display) 已生效（Carbon 全局热键）；\(doubleOptionNote)")
+    }
 }
 
 /// 快捷键切换结果：失败时若上一个快捷键仍可用，会回退并保留它。
@@ -465,12 +480,13 @@ final class ShortcutRecorderController: NSObject, NSWindowDelegate {
 }
 
 /// 统一的唤起快捷键监听器：双击修饰键走 NSEvent 监听，组合键走 Carbon HotKeyCenter；
+/// 组合键作为主快捷键时同时启用双击 ⌥ 作为备用触发（Option+P 与双击 Option 都可用）；
 /// 支持运行中即时切换，并在新快捷键冲突/失败时回退到上一个可用快捷键。
 final class ShortcutTriggerMonitor {
     static let hotKeyID: UInt32 = 1
 
     private let isBlocked: () -> Bool
-    private let onTrigger: () -> Void
+    private let onTrigger: (TextTriggerSource) -> Void
     private let isAccessibilityTrusted: () -> Bool
     private let onStatusChanged: ((TriggerShortcutStatus) -> Void)?
     private let registerHotKey: (UInt32, HotKeySpec, @escaping () -> Void) -> HotKeyRegistrationResult
@@ -502,7 +518,7 @@ final class ShortcutTriggerMonitor {
 
     init(
         isBlocked: @escaping () -> Bool,
-        onTrigger: @escaping () -> Void,
+        onTrigger: @escaping (TextTriggerSource) -> Void,
         isAccessibilityTrusted: @escaping () -> Bool = { Permissions.accessibilityTrusted },
         onStatusChanged: ((TriggerShortcutStatus) -> Void)? = nil,
         registerHotKey: @escaping (UInt32, HotKeySpec, @escaping () -> Void) -> HotKeyRegistrationResult = { id, spec, action in
@@ -649,7 +665,7 @@ final class ShortcutTriggerMonitor {
         detector.resetForBlocked(modifierStillDown: false)
     }
 
-    /// 辅助功能授权变化时刷新状态；双击修饰键在授权后自动重挂监听，无需重启 App。
+    /// 辅助功能授权变化时刷新状态；双击修饰键（或组合键模式下的备用双击 ⌥）在授权后自动重挂监听，无需重启 App。
     func refreshPermissionAndReinstallIfNeeded() {
         if let modifier = activeShortcut.doubleModifier {
             guard canInstallEventMonitors() else {
@@ -691,6 +707,41 @@ final class ShortcutTriggerMonitor {
                     notifyStatusChanged()
                 }
             }
+            return
+        }
+
+        guard case .hotKey(let spec) = activeShortcut else { return }
+        guard canInstallEventMonitors() else {
+            let trusted = isAccessibilityTrusted()
+            if trusted != lastKnownTrusted {
+                lastKnownTrusted = trusted
+                if status.state == .active {
+                    let next = TriggerShortcutStatus.forHotKeyWithDoubleOption(spec: spec, result: .registered, accessibilityTrusted: trusted)
+                    if next != status {
+                        status = next
+                        notifyStatusChanged()
+                    }
+                }
+            }
+            return
+        }
+        let trustedNow = isAccessibilityTrusted()
+        if trustedNow && !lastKnownTrusted {
+            lastKnownTrusted = true
+            NSLog("A2Orca Accessibility newly granted; reinstalling double-tap Option backup monitor")
+            detector = DoubleTapModifierDetector(modifier: .option)
+            installEventMonitors(for: .option)
+            permissionTimer?.invalidate()
+            permissionTimer = nil
+        } else if !trustedNow {
+            lastKnownTrusted = false
+            schedulePermissionWatcherIfNeeded()
+        }
+        guard status.state == .active else { return }
+        let next = TriggerShortcutStatus.forHotKeyWithDoubleOption(spec: spec, result: .registered, accessibilityTrusted: trustedNow)
+        if next != status {
+            status = next
+            notifyStatusChanged()
         }
     }
 
@@ -728,9 +779,29 @@ final class ShortcutTriggerMonitor {
             detector.resetForBlocked(modifierStillDown: false)
             let result = registerHotKey(Self.hotKeyID, spec) { [weak self] in
                 guard let self, !self.isBlocked() else { return }
-                self.onTrigger()
+                // 组合键命中（如 Option+P）时清空双击 ⌥ 状态机，避免这次按键序列被误记成一次 ⌥ 敲击。
+                self.detector.handleKeyDown()
+                self.onTrigger(.hotKey)
             }
-            return TriggerShortcutStatus.fromHotKeyRegistration(spec: spec, result: result)
+            guard result.isRegistered else {
+                detector.resetForBlocked(modifierStillDown: false)
+                return TriggerShortcutStatus.fromHotKeyRegistration(spec: spec, result: result)
+            }
+            // 组合键注册成功：保留原 Carbon 热键行为，同时挂上双击 ⌥ 备用监听。
+            lastKnownTrusted = isAccessibilityTrusted()
+            detector = DoubleTapModifierDetector(modifier: .option)
+            installEventMonitors(for: .option)
+            if !lastKnownTrusted {
+                schedulePermissionWatcherIfNeeded()
+            } else {
+                permissionTimer?.invalidate()
+                permissionTimer = nil
+            }
+            return TriggerShortcutStatus.forHotKeyWithDoubleOption(
+                spec: spec,
+                result: result,
+                accessibilityTrusted: lastKnownTrusted
+            )
         }
     }
 
@@ -773,31 +844,55 @@ final class ShortcutTriggerMonitor {
     }
 
     private func handleEvent(_ event: NSEvent) {
-        if isBlocked() {
-            let modifier = activeShortcut.doubleModifier ?? .option
-            detector.resetForBlocked(modifierStillDown: event.modifierFlags.contains(modifier.flag))
-            return
-        }
         switch event.type {
         case .flagsChanged:
-            let fired = detector.handleFlagsChanged(
+            _ = handleFlagsChanged(
                 keyCode: event.keyCode,
                 modifierFlags: event.modifierFlags,
                 timestamp: event.timestamp
             )
-            if fired {
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, !self.isBlocked() else { return }
-                    self.onTrigger()
-                }
-            }
         case .keyDown:
-            detector.handleKeyDown()
+            handleKeyDown()
         case .leftMouseDown, .rightMouseDown, .otherMouseDown:
-            detector.handleMouseDown()
+            handleMouseDown()
         default:
             break
         }
+    }
+
+    /// 处理修饰键变化（真实监听与离屏单测共用同一入口）；返回是否完成一次有效双击。
+    @discardableResult
+    func handleFlagsChanged(
+        keyCode: UInt16,
+        modifierFlags: NSEvent.ModifierFlags,
+        timestamp: TimeInterval
+    ) -> Bool {
+        if isBlocked() {
+            detector.resetForBlocked(modifierStillDown: modifierFlags.contains(detector.modifier.flag))
+            return false
+        }
+        let fired = detector.handleFlagsChanged(
+            keyCode: keyCode,
+            modifierFlags: modifierFlags,
+            timestamp: timestamp
+        )
+        if fired {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.isBlocked() else { return }
+                self.onTrigger(.doubleTapOption)
+            }
+        }
+        return fired
+    }
+
+    /// 任意普通按键按下：重置双击状态机，避免 Option+其他键误触发。
+    func handleKeyDown() {
+        detector.handleKeyDown()
+    }
+
+    /// 任意鼠标按下：重置双击状态机，避免 Option+拖拽误触发。
+    func handleMouseDown() {
+        detector.handleMouseDown()
     }
 
     private func notifyStatusChanged() {

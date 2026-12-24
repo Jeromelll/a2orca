@@ -158,13 +158,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
         }
     }
 
-    private var activeTriggerSource: TextTriggerSource {
-        if let shortcut = shortcutMonitor?.activeShortcut {
-            return shortcut.isDoubleModifier ? .doubleTapOption : .hotKey
-        }
-        return Settings.triggerShortcutResolved.isDoubleModifier ? .doubleTapOption : .hotKey
-    }
-
     private var currentShortcutDisplay: String {
         shortcutMonitor?.activeShortcut.displayText ?? Settings.triggerShortcutDisplay
     }
@@ -175,9 +168,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Compos
                 guard let self else { return true }
                 return self.isBlocked() || self.triggerCoordinator.isReading
             },
-            onTrigger: { [weak self] in
+            onTrigger: { [weak self] source in
                 guard let self else { return }
-                self.triggerUnified(source: self.activeTriggerSource)
+                self.triggerUnified(source: source)
             },
             isAccessibilityTrusted: { Permissions.accessibilityTrusted },
             onStatusChanged: { [weak self] _ in

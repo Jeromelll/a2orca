@@ -5090,6 +5090,20 @@ do {
     let doubleUntrusted = TriggerShortcutStatus.forDoubleModifier(.option, accessibilityTrusted: false)
     check("双击修饰键未授辅助功能映射 error 中文提示",
           doubleUntrusted.state == .error && doubleUntrusted.message.contains("辅助功能"))
+    let optionPSpec = HotKeySpec.parse("⌥P")!
+    let dualTrusted = TriggerShortcutStatus.forHotKeyWithDoubleOption(spec: optionPSpec, result: .registered, accessibilityTrusted: true)
+    let dualUntrusted = TriggerShortcutStatus.forHotKeyWithDoubleOption(spec: optionPSpec, result: .registered, accessibilityTrusted: false)
+    let dualConflict = TriggerShortcutStatus.forHotKeyWithDoubleOption(
+        spec: optionPSpec,
+        result: .conflict(OSStatus(eventHotKeyExistsErr)),
+        accessibilityTrusted: true
+    )
+    check("组合键状态同时标注双击 ⌥ 备用触发与辅助功能状态（未授权仍让组合键 active）",
+          dualTrusted.state == .active && dualTrusted.message.contains("⌥P") && dualTrusted.message.contains("已生效")
+            && dualTrusted.message.contains("双击 ⌥") && dualTrusted.message.contains("已授辅助功能")
+            && dualUntrusted.state == .active && dualUntrusted.message.contains("双击 ⌥")
+            && dualUntrusted.message.contains("未授权")
+            && dualConflict.state == .conflict && dualConflict.message.contains("占用"))
 
     let recordedJ = ShortcutRecorderMapping.hotKeySpec(keyCode: UInt16(kVK_ANSI_J), modifierFlags: [.option, .command])
     let recordedF6 = ShortcutRecorderMapping.hotKeySpec(keyCode: UInt16(kVK_F6), modifierFlags: [])
@@ -5174,7 +5188,7 @@ do {
     var trusted = true
     let monitor = ShortcutTriggerMonitor(
         isBlocked: { false },
-        onTrigger: {},
+        onTrigger: { _ in },
         isAccessibilityTrusted: { trusted },
         registerHotKey: { _, spec, _ in
             registeredSpecs.append(spec)
@@ -5233,7 +5247,7 @@ do {
     let startTrusted = true
     let fallbackMonitor = ShortcutTriggerMonitor(
         isBlocked: { false },
-        onTrigger: {},
+        onTrigger: { _ in },
         isAccessibilityTrusted: { startTrusted },
         registerHotKey: { _, candidate, _ in
             candidate.display == "⌥⌘J" ? .conflict(OSStatus(eventHotKeyExistsErr)) : .registered
@@ -5253,7 +5267,7 @@ do {
     // 启动回退也失败（默认双击 ⌥ 缺辅助功能）：activeShortcut/status 必须与已切到默认监听的内部状态一致
     let bothFailMonitor = ShortcutTriggerMonitor(
         isBlocked: { false },
-        onTrigger: {},
+        onTrigger: { _ in },
         isAccessibilityTrusted: { false },
         registerHotKey: { _, candidate, _ in
             candidate.display == "⌥⌘J" ? .conflict(OSStatus(eventHotKeyExistsErr)) : .registered
@@ -5272,6 +5286,80 @@ do {
             && bothFailOutcome.status.message.contains("也失败")
             && bothFailOutcome.status.message.contains("辅助功能"))
     bothFailMonitor.stop()
+
+    // 双触发（3.5.5）：组合键 ⌥P 保持原行为，同时启用双击 ⌥ 备用触发；⌥P 按键序列绝不误触发双击。
+    do {
+        var triggered: [TextTriggerSource] = []
+        var capturedHotKeyAction: (() -> Void)?
+        let optionP = TriggerShortcut.hotKey(optionPSpec)
+        let dualMonitor = ShortcutTriggerMonitor(
+            isBlocked: { false },
+            onTrigger: { source in triggered.append(source) },
+            isAccessibilityTrusted: { true },
+            registerHotKey: { _, spec, action in
+                if spec == optionPSpec { capturedHotKeyAction = action }
+                return .registered
+            },
+            unregisterHotKey: { _ in },
+            canInstallEventMonitors: { false },
+            permissionPollingEnabled: false
+        )
+        let dualOutcome = dualMonitor.start(shortcut: optionP)
+        let detectorArmedForOption = dualMonitor.activeDetectorModifier == .option
+
+        // 模拟按一次 ⌥P：⌥ down → Carbon 热键命中（重置状态机）→ P up → ⌥ up；
+        // 随后单按一次 ⌥（down/up）不得被残留的首击拼成双击。
+        _ = dualMonitor.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 10.00)
+        capturedHotKeyAction?()
+        _ = dualMonitor.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 10.08)
+        _ = dualMonitor.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 10.20)
+        _ = dualMonitor.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 10.28)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        let afterOptionPOnly = triggered
+        let comboOnlyNoFalseDouble = afterOptionPOnly == [.hotKey]
+
+        // 正常双击 ⌥（间隔 80ms）触发备用通道；触发源应标记为 doubleTapOption。
+        _ = dualMonitor.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 11.00)
+        _ = dualMonitor.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 11.08)
+        _ = dualMonitor.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 11.16)
+        let secondUpFired = dualMonitor.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 11.24)
+        let doubleDelivered = waitUntil(timeout: 1.0) { triggered == [.hotKey, .doubleTapOption] }
+        check("双触发：Option+P 与双击 Option 同时可用，Option+P 不误触发双击，双击 Option 正常唤起",
+              dualOutcome.succeeded && dualOutcome.active == optionP
+                && dualOutcome.status.state == .active
+                && dualOutcome.status.message.contains("⌥P")
+                && dualOutcome.status.message.contains("双击 ⌥")
+                && detectorArmedForOption
+                && comboOnlyNoFalseDouble && secondUpFired && doubleDelivered,
+              "triggered=\(triggered) fired=\(secondUpFired)")
+        dualMonitor.stop()
+    }
+
+    // 组合键模式下双击 Option 仍沿用旧阈值：按住过久或两次间隔过久都不触发。
+    do {
+        var triggered: [TextTriggerSource] = []
+        let hotKeyMonitor = ShortcutTriggerMonitor(
+            isBlocked: { false },
+            onTrigger: { source in triggered.append(source) },
+            isAccessibilityTrusted: { true },
+            registerHotKey: { _, _, _ in .registered },
+            unregisterHotKey: { _ in },
+            canInstallEventMonitors: { false },
+            permissionPollingEnabled: false
+        )
+        _ = hotKeyMonitor.start(shortcut: .hotKey(HotKeySpec.parse("F6")!))
+        _ = hotKeyMonitor.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 20.00)
+        _ = hotKeyMonitor.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 20.10)
+        _ = hotKeyMonitor.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 20.20)
+        let heldTooLong = hotKeyMonitor.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 20.60)
+        let gapTooLongMonitor = hotKeyMonitor.handleFlagsChanged(keyCode: 58, modifierFlags: [.option], timestamp: 21.20)
+        let gapTooLongEvenAfter = hotKeyMonitor.handleFlagsChanged(keyCode: 58, modifierFlags: [], timestamp: 21.28)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        check("双击 Option 沿用旧阈值：按住/间隔超过 0.35s 不触发，组合键模式同样生效",
+              !heldTooLong && !gapTooLongMonitor && !gapTooLongEvenAfter && triggered.isEmpty,
+              "triggered=\(triggered)")
+        hotKeyMonitor.stop()
+    }
 }
 
 // 9.4 触发策略热键路径：组合键不需要辅助功能权限即可触发，但无字无图时绝不弹空面板
