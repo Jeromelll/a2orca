@@ -992,7 +992,9 @@ check("SelectionReader.isValidSelection 拒绝空串", !SelectionReader.isValidS
 check("SelectionReader.isValidSelection 拒绝全空白/换行", !SelectionReader.isValidSelection("  \t\n\r "))
 check("SelectionReader.isValidSelection 接受有效文本", SelectionReader.isValidSelection("  hello  "))
 
-// AX 三态策略：confirmedEmpty 跳过 ⌘C 回退（防 VS Code/Cursor 复制整行 + 秒切截图）；unavailable 才走 ⌘C
+// AX 选区策略（3.5.4 Shift Left 契约）：
+// 只有 AX 明确确认有真实文本选区（range.length > 0）且上下文安全时才允许 ⌘C 回退；
+// .confirmedEmpty / .unavailable 绝不调用 copyFallback（零键盘合成、零剪贴板读写）。
 do {
     var fallbackCalls = 0
     let hit = SelectionReader.readSelection(
@@ -1007,11 +1009,106 @@ do {
     )
     check("AX 返回 .confirmedEmpty（range.length==0）：明确判空并跳过 ⌘C 回退", empty == nil && fallbackCalls == 0)
 
-    let fallback = SelectionReader.readSelection(
+    let unavailable = SelectionReader.readSelection(
         probeAX: { .unavailable },
+        copyFallback: { fallbackCalls += 1; return "不应复制" }
+    )
+    check("AX 返回 .unavailable：无真实选区/不安全上下文，绝不回退 ⌘C", unavailable == nil && fallbackCalls == 0)
+
+    let fallback = SelectionReader.readSelection(
+        probeAX: { .copyFallbackAllowed },
         copyFallback: { fallbackCalls += 1; return "⌘C 读到的选区" }
     )
-    check("AX 返回 .unavailable：回退执行 ⌘C 读选区", fallback == "⌘C 读到的选区" && fallbackCalls == 1)
+    check("AX 明确有真实选区但取不到文本：仅此分支回退执行 ⌘C", fallback == "⌘C 读到的选区" && fallbackCalls == 1)
+
+    var secureFallbackCalls = 0
+    let secure = SelectionReader.readSelection(
+        probeAX: { .copyFallbackAllowed },
+        secureInputActive: true,
+        copyFallback: { secureFallbackCalls += 1; return "不应复制" }
+    )
+    check("Secure Event Input（密码框）激活：即使 AX 有选区也绝不合成 ⌘C", secure == nil && secureFallbackCalls == 0)
+
+    // 复现两类真实事故的 AX 观测：
+    // 1) Preview 锁定 PDF：焦点 AXGroup（AXSharedDocumentContainer），SelectedText=.noValue，SelectedTextRange=.attributeUnsupported
+    // 2) 微信图片查看器：焦点 AXImage/AXGroup，无文本选区属性
+    let lockedPDFObs = AXSelectionObservation(
+        role: "AXGroup",
+        selectedTextStatus: .noValue,
+        selectedText: nil,
+        selectedRangeStatus: .attributeUnsupported,
+        selectedRangeLength: nil
+    )
+    let wechatImageObs = AXSelectionObservation(
+        role: "AXImage",
+        selectedTextStatus: .attributeUnsupported,
+        selectedText: nil,
+        selectedRangeStatus: .attributeUnsupported,
+        selectedRangeLength: nil
+    )
+    let secureFieldObs = AXSelectionObservation(
+        role: "AXSecureTextField",
+        selectedTextStatus: .success,
+        selectedText: "secret",
+        selectedRangeStatus: .success,
+        selectedRangeLength: 6
+    )
+    let modalAncestorObs = AXSelectionObservation(role: "AXSheet")
+    let rangeOnlyObs = AXSelectionObservation(
+        role: "AXWebArea",
+        selectedTextStatus: .attributeUnsupported,
+        selectedText: nil,
+        selectedRangeStatus: .success,
+        selectedRangeLength: 5,
+        rangedTextStatus: .attributeUnsupported,
+        rangedText: nil
+    )
+    let rangeWithTextObs = AXSelectionObservation(
+        role: "AXWebArea",
+        selectedTextStatus: .attributeUnsupported,
+        selectedText: nil,
+        selectedRangeStatus: .success,
+        selectedRangeLength: 5,
+        rangedTextStatus: .success,
+        rangedText: "抓到的文本"
+    )
+    let unlockedPreviewObs = AXSelectionObservation(
+        role: "AXGroup",
+        selectedTextStatus: .success,
+        selectedText: "解锁 PDF 选区",
+        selectedRangeStatus: .attributeUnsupported,
+        selectedRangeLength: nil
+    )
+
+    let lockedResult = SelectionReader.readSelection(
+        probeAX: { SelectionReader.classifyAXSelectionChain([lockedPDFObs, AXSelectionObservation(role: "AXWindow")]) },
+        copyFallback: { fallbackCalls += 1; return "不应复制" }
+    )
+    check("Preview 锁定 PDF（AXGroup 无选区）：判定 .unavailable 且绝不调用 ⌘C 回退", lockedResult == nil && fallbackCalls == 1)
+
+    let wechatResult = SelectionReader.readSelection(
+        probeAX: { SelectionReader.classifyAXSelectionChain([wechatImageObs]) },
+        copyFallback: { fallbackCalls += 1; return "不应复制" }
+    )
+    check("微信图片查看器（AXImage 无文字选区）：判定 .unavailable 且绝不调用 ⌘C 回退", wechatResult == nil && fallbackCalls == 1)
+
+    check(
+        "安全禁区判定：密码框即使带选区也只返回 .unavailable（不读密码不复制）",
+        SelectionReader.classifyAXSelectionChain([secureFieldObs]) == .unavailable
+    )
+    check(
+        "安全禁区判定：选区位于 AXSheet/AXDialog 模态弹窗内禁止复制回退",
+        SelectionReader.classifyAXSelectionChain([rangeOnlyObs, modalAncestorObs]) == .unavailable
+    )
+    check(
+        "正常应用保留：Preview 解锁 PDF 的 AXSelectedText 直接返回 .text",
+        SelectionReader.classifyAXSelectionChain([unlockedPreviewObs]) == .text("解锁 PDF 选区")
+    )
+    check(
+        "正常应用保留：WebArea 仅有 SelectedTextRange 时用 StringForRange 取文本，取不到才允许复制回退",
+        SelectionReader.classifyAXSelectionChain([rangeWithTextObs]) == .text("抓到的文本")
+            && SelectionReader.classifyAXSelectionChain([rangeOnlyObs]) == .copyFallbackAllowed
+    )
 
     // 收紧 .confirmedEmpty 判定：仅原生单一文本控件（AXTextField / AXTextArea / AXComboBox）
     // 且 kAXSelectedTextAttribute=.success 返回空串 + kAXSelectedTextRangeAttribute=.success 且 length==0
@@ -1046,7 +1143,7 @@ do {
         ) == .confirmedEmpty
     )
     check(
-        "confirmedEmpty 判定：AXWebArea 即使 range==0 也必须返回 .unavailable（走 ⌘C 回退）",
+        "confirmedEmpty 判定：AXWebArea 即使 range==0 也必须返回 .unavailable（不走 ⌘C 回退）",
         SelectionReader.classifyEmptyAXSelection(
             role: "AXWebArea",
             selectedTextStatus: .success,
@@ -1056,7 +1153,7 @@ do {
         ) == .unavailable
     )
     check(
-        "confirmedEmpty 判定：AXGroup 即使 range==0 也必须返回 .unavailable（走 ⌘C 回退）",
+        "confirmedEmpty 判定：AXGroup 即使 range==0 也必须返回 .unavailable（不走 ⌘C 回退）",
         SelectionReader.classifyEmptyAXSelection(
             role: "AXGroup",
             selectedTextStatus: .success,

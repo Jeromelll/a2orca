@@ -38,19 +38,52 @@ final class ReadCancellationToken {
     }
 }
 
-/// 无障碍 API 读取选区的三态结果：
-/// 区分「明确空选区」与「AX 不可用」，避免在 VS Code / Cursor 等支持 AX 的编辑器里
-/// 没选字时回退 ⌘C 把整行误复制，同时让无选字秒进框选截图且零触碰剪贴板。
+/// 无障碍 API 读取选区的结果：
+/// 只有 AX 明确观察到「真实文本选区」（SelectedTextRange.length > 0）但无法通过 AX 取回文本时，
+/// 才允许合成 ⌘C 回退；没有有效选区 / 锁定文档 / 图片查看器 / 密码框 / 模态弹窗一律不碰键盘与剪贴板。
 enum AXSelectionResult: Equatable {
     /// AX 读到非空选中文字（保留原始缩进与换行）。
     case text(String)
     /// AX 明确确认焦点元素支持 SelectedTextRange 且 range.length == 0（真没选字），直接跳过 ⌘C 回退。
     case confirmedEmpty
-    /// AX 未授权 / 焦点元素不支持选区属性 / 报错，需回退模拟 ⌘C 探测剪贴板。
+    /// AX 明确观察到真实文本选区（range.length > 0）但取不到文本；仅此情况允许在安全上下文里回退 ⌘C。
+    case copyFallbackAllowed
+    /// 无有效选区 / AX 不支持 / 锁定文档 / 图片查看器 / 安全输入框 / 模态弹窗：绝不合成 ⌘C 或读写剪贴板。
     case unavailable
 }
 
-/// 取「当前前台 App 里选中的文字」。两条路：无障碍 API（三态判别），仅在 AX 不可用时退到模拟 ⌘C。
+/// 单个 AX 元素的选区观测（纯数据，供离屏测试覆盖锁定 PDF / 图片查看器 / 密码框 / 弹窗等上下文）。
+struct AXSelectionObservation: Equatable {
+    var role: String?
+    var selectedTextStatus: AXError
+    var selectedText: String?
+    var selectedRangeStatus: AXError
+    var selectedRangeLength: Int?
+    var rangedTextStatus: AXError
+    var rangedText: String?
+
+    init(
+        role: String?,
+        selectedTextStatus: AXError = .attributeUnsupported,
+        selectedText: String? = nil,
+        selectedRangeStatus: AXError = .attributeUnsupported,
+        selectedRangeLength: Int? = nil,
+        rangedTextStatus: AXError = .attributeUnsupported,
+        rangedText: String? = nil
+    ) {
+        self.role = role
+        self.selectedTextStatus = selectedTextStatus
+        self.selectedText = selectedText
+        self.selectedRangeStatus = selectedRangeStatus
+        self.selectedRangeLength = selectedRangeLength
+        self.rangedTextStatus = rangedTextStatus
+        self.rangedText = rangedText
+    }
+}
+
+/// 取「当前前台 App 里选中的文字」。以 AX 只读探测为主；仅在 AX 确认有真实文本选区且上下文安全时
+/// 才允许 ⌘C 回退。无选区时不得发送可被前台 App 当作拷贝的快捷键（否则 Preview 锁定 PDF 会弹
+/// 所有者密码框、微信图片查看器会弹「已复制」toast）。
 enum SelectionReader {
     /// 串行化剪贴板「快照 → 清空 → ⌘C → 轮询 → 还原」临界区，
     /// 确保超时旧任务与新一次热键绝不同时读写剪贴板。
@@ -62,22 +95,27 @@ enum SelectionReader {
         return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    /// 按三态策略组合 AX 与剪贴板回退（纯函数组合器，供单测直接覆盖三分支）。
+    /// 纯策略组合器：只有 `.text` 与 `.copyFallbackAllowed` 可能产生结果；
+    /// `.confirmedEmpty` / `.unavailable` 绝不调用 `copyFallback`（零键盘合成、零剪贴板读写）。
+    /// 系统处于 Secure Event Input（密码框聚焦）时即使有真实选区也禁止合成 ⌘C，避免按键被当作字符落入密码框。
     static func readSelection(
         probeAX: () -> AXSelectionResult,
+        secureInputActive: Bool = false,
         copyFallback: () -> String?
     ) -> String? {
         switch probeAX() {
         case .text(let text):
             return text
-        case .confirmedEmpty:
+        case .confirmedEmpty, .unavailable:
             return nil
-        case .unavailable:
+        case .copyFallbackAllowed:
+            guard !secureInputActive else { return nil }
             return copyFallback()
         }
     }
 
-    /// 生产入口：优先三态 AX 探测；仅在 `.unavailable` 时才退到紧凑剪贴板 ⌘C。
+    /// 生产入口：优先 AX 只读探测；只有 AX 确认存在真实文本选区且系统未处于安全输入态时，
+    /// 才退到 ⌘C 读取并原样还原剪贴板。
     static func readCurrentSelection(
         frontmostPID: pid_t? = nil,
         cancellation: ReadCancellationToken = ReadCancellationToken()
@@ -86,27 +124,28 @@ enum SelectionReader {
             probeAX: {
                 probeSelectionViaAccessibility(frontmostPID: frontmostPID, cancellation: cancellation)
             },
+            secureInputActive: IsSecureEventInputEnabled(),
             copyFallback: {
                 selectedTextViaCopy(targetPID: frontmostPID, cancellation: cancellation)
             }
         )
     }
 
-    /// 唯一允许触发 `.confirmedEmpty` 的原生单一文本控件角色集合。
+    /// 唯一允许判定 `.confirmedEmpty` 的原生单一文本控件角色集合。
     /// 绝不包括 `AXWebArea` / `AXGroup` / `AXScrollArea` 等容器角色，避免 Chrome/Electron/WebView
-    /// 焦点落在外层容器时把 iframe/子节点里的选字误判为空并跳过 ⌘C。
+    /// 焦点落在外层容器时把 iframe/子节点里的选字误判为空。
     static let singleTextControlRoles: Set<String> = [
         "AXTextField",
         "AXTextArea",
         "AXComboBox",
     ]
 
-    /// 纯判定：当 AX 未读到有效选中文字时，是否可以确信当前确实为空选区（跳过 ⌘C）。
+    /// 纯判定：当 AX 未读到有效选中文字时，是否可以确信当前确实为空选区。
     /// 必须同时满足：
     /// 1) 焦点元素角色属于原生单一文本控件（`AXTextField` / `AXTextArea` / `AXComboBox`）；
     /// 2) `kAXSelectedTextAttribute` 查询明确成功（`.success`）且返回空字符串 `""`；
     /// 3) `kAXSelectedTextRangeAttribute` 查询明确成功（`.success`）且 `length == 0`。
-    /// 其余任意情况一律返回 `.unavailable`，老实走 `⌘C` 回退。
+    /// 其余任意情况一律返回 `.unavailable`（与 `.confirmedEmpty` 一样绝不回退 ⌘C）。
     static func classifyEmptyAXSelection(
         role: String?,
         selectedTextStatus: AXError,
@@ -120,10 +159,94 @@ enum SelectionReader {
         return .confirmedEmpty
     }
 
-    /// 1) 三态无障碍选区探测：
+    /// 禁止合成 ⌘C 的模态容器角色（密码/权限/安全提示等弹窗）。
+    static let modalRoles: Set<String> = ["AXSheet", "AXDialog"]
+    /// 禁止合成 ⌘C 的安全输入角色。
+    static let secureFieldRole: String = AXSecureFieldPolicy.secureRole
+    /// 焦点元素向上探查的最大祖先层数（覆盖 AXGroup → AXScrollArea → AXWindow/AXSheet）。
+    static let maxSelectionAncestorDepth = 6
+
+    /// 纯判定：单个 AX 元素的选区观测能给出什么结论。
+    /// 任何安全输入框直接 `.unavailable`；无真实 range 证据不会产生 `.copyFallbackAllowed`。
+    static func classifyElementSelection(
+        _ obs: AXSelectionObservation,
+        modalContext: Bool = false
+    ) -> AXSelectionResult {
+        if obs.role == secureFieldRole { return .unavailable }
+        if obs.selectedTextStatus == .success,
+           let text = obs.selectedText,
+           isValidSelection(text) {
+            return .text(text)
+        }
+        if obs.selectedRangeStatus == .success,
+           let length = obs.selectedRangeLength,
+           length > 0 {
+            if obs.rangedTextStatus == .success,
+               let text = obs.rangedText,
+               isValidSelection(text) {
+                return .text(text)
+            }
+            if obs.selectedTextStatus == .success,
+               let text = obs.selectedText,
+               !text.isEmpty,
+               !isValidSelection(text) {
+                return .confirmedEmpty
+            }
+            if obs.rangedTextStatus == .success,
+               let text = obs.rangedText,
+               !text.isEmpty,
+               !isValidSelection(text) {
+                return .confirmedEmpty
+            }
+            return modalContext ? .unavailable : .copyFallbackAllowed
+        }
+        return classifyEmptyAXSelection(
+            role: obs.role,
+            selectedTextStatus: obs.selectedTextStatus,
+            selectedText: obs.selectedText,
+            selectedRangeStatus: obs.selectedRangeStatus,
+            selectedRangeLength: obs.selectedRangeLength
+        )
+    }
+
+    /// 纯判定：焦点元素 + 祖先链（焦点 → 父级 → …）整体结论。
+    /// - 任一元素带非空选中文字 → `.text`
+    /// - 命中 AXSecureTextField 或祖先处于 AXSheet/AXDialog → 禁止复制回退（`.unavailable`）
+    /// - 任一安全元素有 `range.length > 0` 但取不到文本 → `.copyFallbackAllowed`
+    /// - 其余（Preview 锁定 PDF 的 AXSharedDocumentContainer、微信图片查看器、无选区容器）→ `.unavailable`
+    static func classifyAXSelectionChain(_ chain: [AXSelectionObservation]) -> AXSelectionResult {
+        guard !chain.isEmpty else { return .unavailable }
+        var modalContext = false
+        var copyFallbackCandidate = false
+        var sawConfirmedEmpty = false
+
+        for obs in chain {
+            if obs.role == secureFieldRole { return .unavailable }
+            if let role = obs.role, modalRoles.contains(role) { modalContext = true }
+            let result = classifyElementSelection(obs, modalContext: modalContext)
+            switch result {
+            case .text:
+                return result
+            case .copyFallbackAllowed:
+                copyFallbackCandidate = true
+            case .confirmedEmpty:
+                sawConfirmedEmpty = true
+            case .unavailable:
+                break
+            }
+        }
+
+        if copyFallbackCandidate {
+            return modalContext ? .unavailable : .copyFallbackAllowed
+        }
+        return sawConfirmedEmpty ? .confirmedEmpty : .unavailable
+    }
+
+    /// 1) AX 只读选区探测（焦点元素 + 祖先链，支持 SelectedText / SelectedTextRange + StringForRange）：
     /// - 读到非空选中文字 → `.text`
-    /// - 满足 `classifyEmptyAXSelection` 全部三条严格条件 → `.confirmedEmpty`（跳过 ⌘C）
-    /// - 其他任意情况（容器角色 / 不支持 / 报错 / 无法判定）→ `.unavailable`（回退 ⌘C）
+    /// - 明确空选区 → `.confirmedEmpty`
+    /// - 有真实 range 选区但取不到文本且不在密码框/模态弹窗 → `.copyFallbackAllowed`
+    /// - 其余（锁定 PDF / 图片查看器 / 无选区 / 不支持）→ `.unavailable`，绝不发 ⌘C
     static func probeSelectionViaAccessibility(
         frontmostPID: pid_t? = nil,
         cancellation: ReadCancellationToken = ReadCancellationToken(),
@@ -131,68 +254,117 @@ enum SelectionReader {
     ) -> AXSelectionResult {
         guard !cancellation.isCancelled else { return .unavailable }
         guard Permissions.accessibilityTrusted else { return .unavailable }
+
+        // Chromium/Electron（Chrome、飞书等）先尝试打开内容 AX 子树，让选字优先走只读 AX 而不是复制回退。
+        if let pid = frontmostPID {
+            let appElement = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(appElement, axTimeout)
+            _ = AXAccessibilityEnabler.enable(element: appElement) { element, attribute in
+                AXUIElementSetAttributeValue(element, attribute as CFString, kCFBooleanTrue as CFTypeRef) == .success
+            }
+        }
+
         guard let element = focusedElement(frontmostPID: frontmostPID, cancellation: cancellation, axTimeout: axTimeout) else {
             return .unavailable
         }
         guard !cancellation.isCancelled else { return .unavailable }
-        AXUIElementSetMessagingTimeout(element, axTimeout)
 
-        var value: CFTypeRef?
-        let textStatus = AXUIElementCopyAttributeValue(
-            element,
-            kAXSelectedTextAttribute as CFString,
-            &value
-        )
-        guard !cancellation.isCancelled else { return .unavailable }
-        let selectedText = value as? String
-        if textStatus == .success, let text = selectedText, isValidSelection(text) {
-            return .text(text)
-        }
+        var chain: [AXSelectionObservation] = []
+        var current: AXUIElement? = element
+        for depth in 0..<maxSelectionAncestorDepth {
+            guard let node = current else { break }
+            if cancellation.isCancelled { return .unavailable }
+            AXUIElementSetMessagingTimeout(node, axTimeout)
 
-        var rangeRef: CFTypeRef?
-        let rangeStatus = AXUIElementCopyAttributeValue(
-            element,
-            kAXSelectedTextRangeAttribute as CFString,
-            &rangeRef
-        )
-        guard !cancellation.isCancelled else { return .unavailable }
+            var roleRef: CFTypeRef?
+            let roleStatus = AXUIElementCopyAttributeValue(node, kAXRoleAttribute as CFString, &roleRef)
+            guard !cancellation.isCancelled else { return .unavailable }
+            let role = (roleStatus == .success) ? (roleRef as? String) : nil
 
-        var parsedRangeLength: Int?
-        if rangeStatus == .success,
-           let rangeVal = rangeRef,
-           CFGetTypeID(rangeVal) == AXValueGetTypeID() {
-            var range = CFRange(location: 0, length: 0)
-            if AXValueGetValue(rangeVal as! AXValue, .cfRange, &range) {
-                parsedRangeLength = range.length
-                if range.length > 0 {
-                    var rangedText: CFTypeRef?
-                    if AXUIElementCopyParameterizedAttributeValue(
-                        element,
-                        kAXStringForRangeParameterizedAttribute as CFString,
-                        rangeVal,
-                        &rangedText
-                    ) == .success,
-                       !cancellation.isCancelled,
-                       let text = rangedText as? String,
-                       isValidSelection(text) {
-                        return .text(text)
+            if role == secureFieldRole {
+                // 安全输入框：绝不读取其内容，也绝不回退复制。
+                chain.append(AXSelectionObservation(role: role))
+                break
+            }
+
+            var textRef: CFTypeRef?
+            let textStatus = AXUIElementCopyAttributeValue(
+                node,
+                kAXSelectedTextAttribute as CFString,
+                &textRef
+            )
+            guard !cancellation.isCancelled else { return .unavailable }
+            let selectedText = (textStatus == .success) ? (textRef as? String) : nil
+
+            var rangeRef: CFTypeRef?
+            let rangeStatus = AXUIElementCopyAttributeValue(
+                node,
+                kAXSelectedTextRangeAttribute as CFString,
+                &rangeRef
+            )
+            guard !cancellation.isCancelled else { return .unavailable }
+
+            var parsedRangeLength: Int?
+            var rangedTextStatus: AXError = .attributeUnsupported
+            var rangedText: String?
+            if rangeStatus == .success,
+               let rangeVal = rangeRef,
+               CFGetTypeID(rangeVal) == AXValueGetTypeID() {
+                var range = CFRange(location: 0, length: 0)
+                if AXValueGetValue(rangeVal as! AXValue, .cfRange, &range) {
+                    parsedRangeLength = range.length
+                    if range.length > 0 {
+                        var rangedTextRef: CFTypeRef?
+                        rangedTextStatus = AXUIElementCopyParameterizedAttributeValue(
+                            node,
+                            kAXStringForRangeParameterizedAttribute as CFString,
+                            rangeVal,
+                            &rangedTextRef
+                        )
+                        guard !cancellation.isCancelled else { return .unavailable }
+                        if rangedTextStatus == .success {
+                            rangedText = rangedTextRef as? String
+                        }
                     }
                 }
             }
+
+            chain.append(AXSelectionObservation(
+                role: role,
+                selectedTextStatus: textStatus,
+                selectedText: selectedText,
+                selectedRangeStatus: rangeStatus,
+                selectedRangeLength: parsedRangeLength,
+                rangedTextStatus: rangedTextStatus,
+                rangedText: rangedText
+            ))
+
+            // AX 已直接给出文本/明确空选区时不必再向上查；仍有复制候选时继续检查祖先里是否有模态弹窗。
+            let chainResult = classifyAXSelectionChain(chain)
+            if case .text = chainResult { return chainResult }
+            if chainResult == .confirmedEmpty { return chainResult }
+            if role == "AXWindow" || role == "AXApplication" { break }
+            if depth == maxSelectionAncestorDepth - 1 { break }
+
+            var parentRef: CFTypeRef?
+            let parentStatus = AXUIElementCopyAttributeValue(node, kAXParentAttribute as CFString, &parentRef)
+            guard !cancellation.isCancelled else { return .unavailable }
+            guard parentStatus == .success,
+                  let parentRef,
+                  CFGetTypeID(parentRef) == AXUIElementGetTypeID() else {
+                break
+            }
+            current = (parentRef as! AXUIElement)
         }
 
         guard !cancellation.isCancelled else { return .unavailable }
-        var roleRef: CFTypeRef?
-        let roleStatus = AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &roleRef)
-        let role = (roleStatus == .success) ? (roleRef as? String) : nil
-
-        return classifyEmptyAXSelection(
-            role: role,
-            selectedTextStatus: textStatus,
-            selectedText: selectedText,
-            selectedRangeStatus: rangeStatus,
-            selectedRangeLength: parsedRangeLength
-        )
+        let result = classifyAXSelectionChain(chain)
+        if result == .unavailable {
+            // 可观测诊断：锁定 PDF / 图片查看器等无选区上下文不发 ⌘C，直接交回截图与 AX 窗口文字路径。
+            let roleSummary = chain.compactMap { $0.role }.joined(separator: ">")
+            NSLog("A2Orca selection AX unavailable: roles=%@ (no copy fallback)", roleSummary)
+        }
+        return result
     }
 
     /// 便捷包装：只取 AX 读到的有效选中文字。
@@ -269,6 +441,10 @@ enum SelectionReader {
     ) -> String? {
         guard !cancellation.isCancelled else { return nil }
         guard Permissions.accessibilityTrusted else { return nil }
+        guard !IsSecureEventInputEnabled() else {
+            NSLog("A2Orca selectedTextViaCopy aborted: secure event input active")
+            return nil
+        }
         return copySelectionUsingPasteboard(
             NSPasteboard.general,
             cancellation: cancellation,

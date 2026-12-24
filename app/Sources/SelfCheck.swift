@@ -560,6 +560,25 @@ enum SelfCheck {
         var skippedCopy = true
         let emptyAX = SelectionReader.readSelection(probeAX: { .confirmedEmpty }, copyFallback: { skippedCopy = false; return "bad" })
         check("AX 明确空选区（range.length==0）跳过 ⌘C 回退", emptyAX == nil && skippedCopy)
+        var unavailableCopy = true
+        let unavailableSelection = SelectionReader.readSelection(probeAX: { .unavailable }, copyFallback: { unavailableCopy = false; return "bad" })
+        check("AX 无真实选区/不安全上下文绝不回退 ⌘C（防锁定 PDF/图片查看器复制）", unavailableSelection == nil && unavailableCopy)
+        let lockedObs = AXSelectionObservation(
+            role: "AXGroup", selectedTextStatus: .noValue, selectedText: nil,
+            selectedRangeStatus: .attributeUnsupported, selectedRangeLength: nil
+        )
+        var secureCopy = true
+        let secureAX = SelectionReader.readSelection(
+            probeAX: { .copyFallbackAllowed },
+            secureInputActive: true,
+            copyFallback: { secureCopy = false; return "bad" }
+        )
+        check(
+            "AX 选区链条：锁定 PDF 无选区 → .unavailable；密码框/安全输入绝不复制；仅 AX 确认真实选区才允许复制回退",
+            SelectionReader.classifyAXSelectionChain([lockedObs]) == .unavailable
+                && SelectionReader.classifyAXSelectionChain([AXSelectionObservation(role: "AXSecureTextField", selectedTextStatus: .success, selectedText: "x", selectedRangeStatus: .success, selectedRangeLength: 1)]) == .unavailable
+                && secureAX == nil && secureCopy
+        )
         check(
             "AX confirmedEmpty 仅限原生单一文本控件双确认空，容器角色 AXWebArea 退回 .unavailable",
             SelectionReader.classifyEmptyAXSelection(
