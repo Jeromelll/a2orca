@@ -665,11 +665,11 @@ enum SelfCheck {
             selectedRangesLengths: []
         )
         check(
-            "AX 选区支持：Safari MarkerRange / SelectedTextRanges 读文本，空选区判 confirmedEmpty",
+            "AX 选区支持：Safari MarkerRange / SelectedTextRanges 读文本；容器角色空 marker/ranges 不判 confirmedEmpty（仍允许回退）",
             SelectionReader.classifyAXSelectionChain([safariMarkerObs], appBundleIdentifier: "com.apple.Safari") == .text("Safari 选中")
-                && SelectionReader.classifyAXSelectionChain([safariEmptyMarkerObs], appBundleIdentifier: "com.apple.Safari") == .confirmedEmpty
+                && SelectionReader.classifyAXSelectionChain([safariEmptyMarkerObs], appBundleIdentifier: "com.apple.Safari") == .copyFallbackAllowed
                 && SelectionReader.classifyAXSelectionChain([selectedRangesObs], appBundleIdentifier: "com.google.Chrome") == .text("多选文本")
-                && SelectionReader.classifyAXSelectionChain([emptyRangesObs], appBundleIdentifier: "com.google.Chrome") == .confirmedEmpty
+                && SelectionReader.classifyAXSelectionChain([emptyRangesObs], appBundleIdentifier: "com.google.Chrome") == .copyFallbackAllowed
         )
         let previewTextObs = AXSelectionObservation(
             role: "AXGroup",
@@ -772,6 +772,171 @@ enum SelfCheck {
         check(
             "AX 遍历总时间预算生效：慢 App 下按 deadline 提前终止，不无限挂起",
             budgetResult == .unavailable && visitedBeforeBudget < budgetChainNodes.count
+        )
+
+        // Eggbot 最终复审：容器空标记/malformed 数组不误判空、parent 状态 fail-closed、找到文本后祖先零选区 IPC、
+        // 无焦点元素（Chromium/GPU 终端/WeChat 聊天窗）安全回退、模态/安全输入仍拦截、enabler 每 Set 重算超时。
+        let containerEmptyMarker = AXSelectionObservation(
+            role: "AXGroup", markerRangeStatus: .success, markerTextStatus: .success, markerText: ""
+        )
+        let containerEmptyRanges = AXSelectionObservation(
+            role: "AXGroup", selectedRangesStatus: .success, selectedRangesLengths: []
+        )
+        check(
+            "容器角色空 marker/ranges 不判 confirmedEmpty：Canvas/iframe/Feishu/Notion/Safari 白名单 Web 仍允许回退",
+            SelectionReader.classifyAXSelectionChain([containerEmptyMarker], appBundleIdentifier: "com.google.Chrome") == .copyFallbackAllowed
+                && SelectionReader.classifyAXSelectionChain([containerEmptyRanges], appBundleIdentifier: "notion.id") == .copyFallbackAllowed
+                && SelectionReader.classifyAXSelectionChain([containerEmptyMarker], appBundleIdentifier: "com.bytedance.feishu") == .copyFallbackAllowed
+                && SelectionReader.classifyAXSelectionChain([AXSelectionObservation(role: "AXWebArea", markerRangeStatus: .success, markerTextStatus: .success, markerText: "")], appBundleIdentifier: "com.apple.Safari") == .copyFallbackAllowed
+                && SelectionReader.classifyAXSelectionChain([AXSelectionObservation(role: "AXWebArea", selectedRangesStatus: .success, selectedRangesLengths: [])], appBundleIdentifier: "com.google.Chrome") == .copyFallbackAllowed
+                && SelectionReader.classifyAXSelectionChain([AXSelectionObservation(role: "AXTextArea", markerRangeStatus: .success, markerTextStatus: .success, markerText: "")]) == .confirmedEmpty
+                && SelectionReader.classifyAXSelectionChain([AXSelectionObservation(role: "AXTextArea", selectedRangesStatus: .success, selectedRangesLengths: [])]) == .confirmedEmpty
+        )
+        let rangesPositiveTextEmpty = AXSelectionObservation(
+            role: "AXTextArea", selectedRangesStatus: .success, selectedRangesLengths: [5],
+            selectedRangesTextStatus: .success, selectedRangesText: ""
+        )
+        let markerEmptyPositiveRange = AXSelectionObservation(
+            role: "AXTextArea", selectedRangeStatus: .success, selectedRangeLength: 5,
+            markerRangeStatus: .success, markerTextStatus: .success, markerText: ""
+        )
+        check(
+            "空选区反例：lengths=[5]+text=\"\" 与 markerText=\"\"+正 rangeLength 不判 confirmedEmpty",
+            SelectionReader.classifyAXSelectionChain([rangesPositiveTextEmpty]) == .copyFallbackAllowed
+                && SelectionReader.classifyAXSelectionChain([markerEmptyPositiveRange]) == .copyFallbackAllowed
+        )
+        let malformedNode = SelfCheckSelectionNode(role: "AXTextArea")
+        let malformedArray = NSMutableArray()
+        malformedArray.add("not-a-range")
+        malformedArray.add(NSNumber(value: 9))
+        malformedNode.attributes[kAXSelectedTextRangesAttribute as String] = SelfCheckAXResponse(status: .success, value: malformedArray)
+        let malformedProbe = SelectionReader.probeSelectionChain(from: malformedNode, appBundleIdentifier: "com.apple.TextEdit")
+        var zeroRanges: [CFTypeRef] = []
+        for _ in 0..<17 {
+            var range = CFRange(location: 0, length: 0)
+            zeroRanges.append(AXValueCreate(.cfRange, &range) as CFTypeRef)
+        }
+        let tooManyRangesNode = SelfCheckSelectionNode(role: "AXTextArea")
+        tooManyRangesNode.attributes[kAXSelectedTextRangesAttribute as String] = SelfCheckAXResponse(status: .success, value: (zeroRanges as CFArray))
+        check(
+            "malformed / >16 条 SelectedTextRanges 不写 lengths，不误判 confirmedEmpty",
+            malformedProbe == .copyFallbackAllowed
+                && SelectionReader.probeSelectionChain(from: tooManyRangesNode, appBundleIdentifier: "com.apple.TextEdit") == .copyFallbackAllowed
+        )
+        var parentAbortOk = true
+        for status in [AXError.cannotComplete, .invalidUIElement, .apiDisabled] {
+            let node = SelfCheckSelectionNode(role: "AXGroup")
+            node.attributes[kAXSelectedTextAttribute as String] = SelfCheckAXResponse(status: .success, value: "文字" as CFTypeRef)
+            node.parentStatus = status
+            if SelectionReader.probeSelectionChain(from: node, appBundleIdentifier: "com.google.Chrome") != .unavailable {
+                parentAbortOk = false
+            }
+        }
+        check("AXParent 返回 .cannotComplete/.invalidUIElement/.apiDisabled → .unavailable（fail-closed）", parentAbortOk)
+        let modalFocus = SelfCheckSelectionNode(role: "AXGroup")
+        modalFocus.attributes[kAXSelectedTextAttribute as String] = SelfCheckAXResponse(status: .success, value: "弹窗文字" as CFTypeRef)
+        modalFocus.window = SelfCheckSelectionNode(role: "AXWindow", subrole: "AXDialog")
+        let sheetFocus = SelfCheckSelectionNode(role: "AXGroup")
+        sheetFocus.window = SelfCheckSelectionNode(role: "AXSheet")
+        let windowAbortFocus = SelfCheckSelectionNode(role: "AXGroup")
+        windowAbortFocus.windowStatus = .cannotComplete
+        check(
+            "焦点元素 kAXWindowAttribute 直接检查：AXDialog/AXSheet/窗口查询中止 → .unavailable",
+            SelectionReader.probeSelectionChain(from: modalFocus, appBundleIdentifier: "com.apple.TextEdit") == .unavailable
+                && SelectionReader.probeSelectionChain(from: sheetFocus, appBundleIdentifier: "com.apple.TextEdit") == .unavailable
+                && SelectionReader.probeSelectionChain(from: windowAbortFocus, appBundleIdentifier: "com.apple.TextEdit") == .unavailable
+        )
+        let textRootWindow = SelfCheckSelectionNode(role: "AXWindow")
+        var textDeepest = textRootWindow
+        var textAncestors: [SelfCheckSelectionNode] = []
+        for _ in 0..<5 {
+            let group = SelfCheckSelectionNode(role: "AXGroup")
+            group.parent = textDeepest
+            textDeepest = group
+            textAncestors.append(group)
+        }
+        let textFocus = SelfCheckSelectionNode(role: "AXTextArea")
+        textFocus.parent = textDeepest
+        textFocus.attributes[kAXSelectedTextAttribute as String] = SelfCheckAXResponse(status: .success, value: "有效选区" as CFTypeRef)
+        let foundTextProbe = SelectionReader.probeSelectionChain(from: textFocus, appBundleIdentifier: "com.google.Chrome")
+        let selectionAttrs: Set<String> = [
+            kAXSelectedTextAttribute as String, kAXSelectedTextRangeAttribute as String,
+            kAXStringForRangeParameterizedAttribute as String, kAXSelectedTextMarkerRangeAttribute as String,
+            kAXStringForTextMarkerRangeParameterizedAttribute as String, kAXSelectedTextRangesAttribute as String,
+        ]
+        let ancestorQueries = ([textRootWindow] + textAncestors).flatMap { $0.requested }
+        check(
+            "找到文本后当前节点跳过剩余选区属性，祖先只读 role+subrole（零选区 IPC）",
+            foundTextProbe == .text("有效选区")
+                && textFocus.requested.filter { selectionAttrs.contains($0) } == [kAXSelectedTextAttribute as String]
+                && ancestorQueries.filter { selectionAttrs.contains($0) }.isEmpty
+                && ancestorQueries.allSatisfy { $0 == kAXRoleAttribute as String || $0 == kAXSubroleAttribute as String }
+        )
+        var enablerTimeouts: [Float?] = [0.45, 0.12]
+        var enablerAssigned: [Float] = []
+        var enablerSet: [String] = []
+        let enablerRecomputed = AXAccessibilityEnabler.enable(
+            element: 0,
+            remainingTimeout: { enablerTimeouts.isEmpty ? nil : enablerTimeouts.removeFirst() },
+            setTimeout: { _, timeout in enablerAssigned.append(timeout) },
+            setValue: { _, attribute in enablerSet.append(attribute); return true }
+        )
+        var expiredTimeouts: [Float?] = [0.2, nil]
+        var expiredSet: [String] = []
+        let enablerExpired = AXAccessibilityEnabler.enable(
+            element: 0,
+            remainingTimeout: { expiredTimeouts.isEmpty ? nil : expiredTimeouts.removeFirst() },
+            setTimeout: { _, _ in },
+            setValue: { _, attribute in expiredSet.append(attribute); return true }
+        )
+        check(
+            "AXAccessibilityEnabler 每次 Set 前重算剩余超时，耗尽后不再发 Set",
+            enablerAssigned == [0.45, 0.12]
+                && enablerSet == AXAccessibilityEnabler.attributeNames
+                && enablerRecomputed.values.allSatisfy { $0 }
+                && expiredSet == ["AXManualAccessibility"]
+                && enablerExpired["AXEnhancedUserInterface"] == false
+        )
+        let wechatChatWindow = AXWindowCharacteristics(role: "AXWindow", title: "微信")
+        let wechatImageViewerWindow = AXWindowCharacteristics(role: "AXWindow", title: "图片查看")
+        let wechatBubbleObs = AXSelectionObservation(role: "AXGroup", selectedTextStatus: .noValue, selectedRangeStatus: .attributeUnsupported)
+        check(
+            "WeChat：聊天窗气泡（非 AXTextArea）允许回退；图片查看器 / AXImage / 无窗口特征禁止回退；不整包加白名单",
+            SelectionReader.classifyAXSelectionChain([wechatBubbleObs], appBundleIdentifier: "com.tencent.xinWeChat", windowContext: wechatChatWindow) == .copyFallbackAllowed
+                && SelectionReader.classifyAXSelectionChain([wechatBubbleObs], appBundleIdentifier: "com.tencent.xinWeChat", windowContext: wechatImageViewerWindow) == .unavailable
+                && SelectionReader.classifyAXSelectionChain([AXSelectionObservation(role: "AXImage")], appBundleIdentifier: "com.tencent.xinWeChat", windowContext: wechatChatWindow) == .unavailable
+                && SelectionReader.classifyAXSelectionChain([wechatBubbleObs], appBundleIdentifier: "com.tencent.xinWeChat", windowContext: nil) == .unavailable
+                && !SelectionReader.isCopyFallbackSafeBundle("com.tencent.xinWeChat")
+        )
+        let safeWindowNode = SelfCheckSelectionNode(role: "AXWindow")
+        let safeWindowInspection = SelectionReader.inspectFocusedWindow(fetchWindow: { _ in (.success, safeWindowNode) })
+        let modalWindowInspection = SelectionReader.inspectFocusedWindow(
+            fetchWindow: { _ in (.success, SelfCheckSelectionNode(role: "AXWindow", subrole: "AXDialog")) }
+        )
+        let abortedWindowInspection = SelectionReader.inspectFocusedWindow(fetchWindow: { _ in (.cannotComplete, nil) })
+        let wechatTitleNode = SelfCheckSelectionNode(role: "AXWindow")
+        wechatTitleNode.attributes[kAXTitleAttribute as String] = SelfCheckAXResponse(status: .success, value: "微信" as CFTypeRef)
+        let wechatImageTitleNode = SelfCheckSelectionNode(role: "AXWindow")
+        wechatImageTitleNode.attributes[kAXTitleAttribute as String] = SelfCheckAXResponse(status: .success, value: "图片查看" as CFTypeRef)
+        check(
+            "无焦点元素回退：首次触发 Chromium/GPU 终端（benign 状态）经窗口安全门放行；模态/安全输入/中止/Preview 仍拒绝",
+            SelectionReader.resolveNoFocusedElementFallback(focusedElementStatus: .noValue, bundleIdentifier: "com.google.Chrome", windowInspection: safeWindowInspection, secureInputActive: false) == .copyFallbackAllowed
+                && ["org.alacritty", "net.kovidgoyal.kitty", "com.github.wez.wezterm"].allSatisfy {
+                    SelectionReader.resolveNoFocusedElementFallback(focusedElementStatus: .attributeUnsupported, bundleIdentifier: $0, windowInspection: safeWindowInspection, secureInputActive: false) == .copyFallbackAllowed
+                }
+                && SelectionReader.resolveNoFocusedElementFallback(focusedElementStatus: .noValue, bundleIdentifier: "com.google.Chrome", windowInspection: modalWindowInspection, secureInputActive: false) == .unavailable
+                && SelectionReader.resolveNoFocusedElementFallback(focusedElementStatus: .noValue, bundleIdentifier: "com.google.Chrome", windowInspection: abortedWindowInspection, secureInputActive: false) == .unavailable
+                && SelectionReader.resolveNoFocusedElementFallback(focusedElementStatus: .noValue, bundleIdentifier: "com.google.Chrome", windowInspection: safeWindowInspection, secureInputActive: true) == .unavailable
+                && SelectionReader.resolveNoFocusedElementFallback(focusedElementStatus: .cannotComplete, bundleIdentifier: "com.google.Chrome", windowInspection: safeWindowInspection, secureInputActive: false) == .unavailable
+                && SelectionReader.resolveNoFocusedElementFallback(focusedElementStatus: .apiDisabled, bundleIdentifier: "com.google.Chrome", windowInspection: safeWindowInspection, secureInputActive: false) == .unavailable
+                && SelectionReader.resolveNoFocusedElementFallback(focusedElementStatus: .noValue, bundleIdentifier: "com.apple.Preview", windowInspection: safeWindowInspection, secureInputActive: false) == .unavailable
+        )
+        let wechatChatInspection = SelectionReader.inspectFocusedWindow(fetchWindow: { _ in (.success, wechatTitleNode) }, includeTitle: true)
+        let wechatImageInspection = SelectionReader.inspectFocusedWindow(fetchWindow: { _ in (.success, wechatImageTitleNode) }, includeTitle: true)
+        check(
+            "无焦点元素 WeChat 配对：聊天窗标题=微信允许回退，图片查看器标题=图片查看禁止回退",
+            SelectionReader.resolveNoFocusedElementFallback(focusedElementStatus: .noValue, bundleIdentifier: "com.tencent.xinWeChat", windowInspection: wechatChatInspection, secureInputActive: false) == .copyFallbackAllowed
+                && SelectionReader.resolveNoFocusedElementFallback(focusedElementStatus: .noValue, bundleIdentifier: "com.tencent.xinWeChat", windowInspection: wechatImageInspection, secureInputActive: false) == .unavailable
         )
 
         // Chromium/Electron 访问开关按 bundle id 限制且每个 PID 只尝试一次。
@@ -1138,6 +1303,9 @@ private final class SelfCheckSelectionNode: AXSelectionNode {
     var attributes: [String: SelfCheckAXResponse] = [:]
     var parameterized: [String: SelfCheckAXResponse] = [:]
     var parent: SelfCheckSelectionNode?
+    var parentStatus: AXError?
+    var window: SelfCheckSelectionNode?
+    var windowStatus: AXError?
     var requested: [String] = []
     var parentRequests = 0
     var onAccess: ((String) -> Void)?
@@ -1177,9 +1345,17 @@ private final class SelfCheckSelectionNode: AXSelectionNode {
         return (.attributeUnsupported, nil)
     }
 
-    func parentNode(timeout: Float) -> AXSelectionNode? {
+    func parentNode(timeout: Float) -> (status: AXError, node: AXSelectionNode?) {
         parentRequests += 1
-        return parent
+        if let parentStatus { return (parentStatus, nil) }
+        if let parent { return (.success, parent) }
+        return (.noValue, nil)
+    }
+
+    func windowNode(timeout: Float) -> (status: AXError, node: AXSelectionNode?) {
+        if let windowStatus { return (windowStatus, nil) }
+        if let window { return (.success, window) }
+        return (.noValue, nil)
     }
 
     func isSameElement(as other: AXSelectionNode) -> Bool {

@@ -112,6 +112,25 @@ enum AXAccessibilityEnabler {
         }
         return results
     }
+
+    /// 每次 Set 前重新计算剩余超时并刷新元素 messaging timeout；剩余预算耗尽后不再发 Set。
+    static func enable<Element>(
+        element: Element,
+        remainingTimeout: () -> Float?,
+        setTimeout: (Element, Float) -> Void,
+        setValue: (Element, String) -> Bool
+    ) -> [String: Bool] {
+        var results: [String: Bool] = [:]
+        for name in attributeNames {
+            guard let timeout = remainingTimeout() else {
+                results[name] = false
+                continue
+            }
+            setTimeout(element, timeout)
+            results[name] = setValue(element, name)
+        }
+        return results
+    }
 }
 
 /// AX 文本树格式化器：输出给人和模型读的扁平可读文本流。

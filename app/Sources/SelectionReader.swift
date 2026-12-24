@@ -69,6 +69,8 @@ struct AXSelectionObservation: Equatable {
     var selectedRangesLengths: [Int]?
     var selectedRangesTextStatus: AXError
     var selectedRangesText: String?
+    /// 仅用于 WeChat 图片查看器 / 图片窗容器判定（可选；探针按需读取 window 标题）。
+    var title: String?
 
     init(
         role: String?,
@@ -85,7 +87,8 @@ struct AXSelectionObservation: Equatable {
         selectedRangesStatus: AXError = .attributeUnsupported,
         selectedRangesLengths: [Int]? = nil,
         selectedRangesTextStatus: AXError = .attributeUnsupported,
-        selectedRangesText: String? = nil
+        selectedRangesText: String? = nil,
+        title: String? = nil
     ) {
         self.role = role
         self.subrole = subrole
@@ -102,7 +105,28 @@ struct AXSelectionObservation: Equatable {
         self.selectedRangesLengths = selectedRangesLengths
         self.selectedRangesTextStatus = selectedRangesTextStatus
         self.selectedRangesText = selectedRangesText
+        self.title = title
     }
+}
+
+/// 焦点窗口特征（用于模态/安全输入/WeChat 聊天窗与图片查看器区分；纯数据便于离屏测试）。
+struct AXWindowCharacteristics: Equatable {
+    var role: String?
+    var subrole: String?
+    var title: String?
+
+    init(role: String? = nil, subrole: String? = nil, title: String? = nil) {
+        self.role = role
+        self.subrole = subrole
+        self.title = title
+    }
+}
+
+enum AXFocusedWindowInspection: Equatable {
+    case safe(AXWindowCharacteristics)
+    case blocked
+    case abort
+    case unavailable
 }
 
 /// AX 节点读取抽象：生产走真实 AXUIElement，测试用可记录属性访问的假节点验证
@@ -110,7 +134,8 @@ struct AXSelectionObservation: Equatable {
 protocol AXSelectionNode: AnyObject {
     func copyAttribute(_ attribute: String, timeout: Float) -> (status: AXError, value: CFTypeRef?)
     func copyParameterizedAttribute(_ attribute: String, parameter: CFTypeRef, timeout: Float) -> (status: AXError, value: CFTypeRef?)
-    func parentNode(timeout: Float) -> AXSelectionNode?
+    func parentNode(timeout: Float) -> (status: AXError, node: AXSelectionNode?)
+    func windowNode(timeout: Float) -> (status: AXError, node: AXSelectionNode?)
     func isSameElement(as other: AXSelectionNode) -> Bool
 }
 
@@ -139,14 +164,20 @@ final class LiveAXSelectionNode: AXSelectionNode {
         return (status, ref)
     }
 
-    func parentNode(timeout: Float) -> AXSelectionNode? {
-        let result = copyAttribute(kAXParentAttribute as String, timeout: timeout)
-        guard result.status == .success,
-              let ref = result.value,
-              CFGetTypeID(ref) == AXUIElementGetTypeID() else {
-            return nil
+    private func elementNode(from result: (status: AXError, value: CFTypeRef?)) -> (status: AXError, node: AXSelectionNode?) {
+        guard result.status == .success else { return (result.status, nil) }
+        guard let ref = result.value, CFGetTypeID(ref) == AXUIElementGetTypeID() else {
+            return (.noValue, nil)
         }
-        return LiveAXSelectionNode(element: ref as! AXUIElement)
+        return (.success, LiveAXSelectionNode(element: ref as! AXUIElement))
+    }
+
+    func parentNode(timeout: Float) -> (status: AXError, node: AXSelectionNode?) {
+        elementNode(from: copyAttribute(kAXParentAttribute as String, timeout: timeout))
+    }
+
+    func windowNode(timeout: Float) -> (status: AXError, node: AXSelectionNode?) {
+        elementNode(from: copyAttribute(kAXWindowAttribute as String, timeout: timeout))
     }
 
     func isSameElement(as other: AXSelectionNode) -> Bool {
@@ -271,6 +302,13 @@ enum SelectionReader {
     ]
     /// Preview 一律禁用 ⌘C 回退（只走只读 AX 读取），避免锁定 PDF 弹密码框。
     static let previewBundleIdentifier = "com.apple.Preview"
+    /// 微信单独按「聊天窗 vs 图片查看器」精确判定，绝不整包加入无条件白名单。
+    static let weChatBundleIdentifier = "com.tencent.xinWeChat"
+    /// WeChat 图片查看器 / 图片窗容器特征（窗口标题或元素角色含这些标记时禁止复制回退）。
+    static let imageViewerTitleMarkers: [String] = [
+        "图片", "圖片", "照片", "图像", "圖像", "预览", "預覽",
+        "image", "photo", "picture", "media viewer", "preview",
+    ]
     /// 已知文本/终端/编辑器 App 的 bundle id 白名单（聚焦在容器角色上时仍允许复制回退）。
     static let copyFallbackSafeBundleIdentifiers: Set<String> = [
         "com.apple.Safari",
@@ -358,12 +396,62 @@ enum SelectionReader {
             || bundleIdentifier.hasPrefix("com.jetbrains.")
     }
 
+    static func isWeChatBundle(_ bundleIdentifier: String?) -> Bool {
+        bundleIdentifier == weChatBundleIdentifier
+    }
+
+    static func isImageViewerTitle(_ title: String?) -> Bool {
+        guard let title else { return false }
+        let normalized = title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty else { return false }
+        return imageViewerTitleMarkers.contains(where: { normalized.contains($0) })
+    }
+
+    /// WeChat 图片查看器（AXImage / 图片窗容器）：角色/子角色/标题任一命中图片查看器特征即判定。
+    static func isWeChatImageViewerCharacteristic(role: String?, subrole: String?, title: String? = nil) -> Bool {
+        if let role {
+            if dangerousFallbackRoles.contains(role) { return true }
+            let lower = role.lowercased()
+            if lower == "aximage" || lower.contains("image") { return true }
+        }
+        if let subrole {
+            if dangerousFallbackRoles.contains(subrole) { return true }
+            if subrole.lowercased().contains("image") { return true }
+        }
+        if isImageViewerTitle(title) { return true }
+        return false
+    }
+
+    /// WeChat 聊天窗：必须是标准 AXWindow、标题非空且不含图片查看器标记；图片查看器 / 模态 / 安全框一律拒绝。
+    static func isWeChatChatWindow(_ window: AXWindowCharacteristics) -> Bool {
+        if isSecureField(role: window.role, subrole: window.subrole) { return false }
+        if isModalElement(role: window.role, subrole: window.subrole) { return false }
+        guard window.role == "AXWindow" else { return false }
+        if isWeChatImageViewerCharacteristic(role: nil, subrole: window.subrole, title: window.title) { return false }
+        guard let title = window.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else {
+            return false
+        }
+        return !isImageViewerTitle(title)
+    }
+
     /// 精确复制回退安全策略：禁止密码框/弹窗/图片查看器/Preview/锁定容器；文本/Web/终端/编辑器角色或白名单 App 允许。
-    static func allowsCopyFallback(role: String?, subrole: String?, bundleIdentifier: String?) -> Bool {
+    /// WeChat 不整包加入白名单，只在确认是聊天窗且无 AXImage/图片窗容器特征时允许。
+    static func allowsCopyFallback(
+        role: String?,
+        subrole: String?,
+        bundleIdentifier: String?,
+        windowContext: AXWindowCharacteristics? = nil,
+        title: String? = nil
+    ) -> Bool {
         if isPreviewBundle(bundleIdentifier) { return false }
         if isSecureField(role: role, subrole: subrole) { return false }
         if isModalElement(role: role, subrole: subrole) { return false }
         if let role, dangerousFallbackRoles.contains(role) { return false }
+        if isWeChatBundle(bundleIdentifier) {
+            if isWeChatImageViewerCharacteristic(role: role, subrole: subrole, title: title) { return false }
+            guard let windowContext, isWeChatChatWindow(windowContext) else { return false }
+            return true
+        }
         if let role, safeFallbackRoles.contains(role) { return true }
         return isCopyFallbackSafeBundle(bundleIdentifier)
     }
@@ -421,6 +509,8 @@ enum SelectionReader {
     }
 
     /// AX 明确确认空选区（绝不回退 ⌘C）。
+    /// 只有原生单一文本控件（AXTextField/AXTextArea/AXComboBox）才允许确认空；
+    /// AXWebArea/AXGroup 等容器角色即使 marker/ranges 为空也不能判空，必须保留复制回退机会。
     static func confirmsEmptySelection(_ obs: AXSelectionObservation) -> Bool {
         if classifyEmptyAXSelection(
             role: obs.role,
@@ -432,20 +522,28 @@ enum SelectionReader {
         ) == .confirmedEmpty {
             return true
         }
+        guard let role = obs.role,
+              singleTextControlRoles.contains(role),
+              !isSecureField(role: role, subrole: obs.subrole) else {
+            return false
+        }
+        let positiveRangeLength = (obs.selectedRangeLength ?? 0) > 0
         if obs.markerRangeStatus == .success,
            obs.markerTextStatus == .success,
-           let text = obs.markerText,
-           !isValidSelection(text) {
-            return true
+           let text = obs.markerText {
+            if text.isEmpty {
+                // markerText 为空但 SelectedTextRange 明确为正长度：取不到文字不能当成空选区。
+                if !positiveRangeLength { return true }
+            } else if !isValidSelection(text) {
+                return true
+            }
         }
         if obs.selectedRangesStatus == .success,
            let lengths = obs.selectedRangesLengths,
            lengths.allSatisfy({ $0 == 0 }) {
             return true
         }
-        if obs.selectedRangeStatus == .success,
-           let length = obs.selectedRangeLength,
-           length > 0 {
+        if positiveRangeLength {
             if obs.selectedTextStatus == .success,
                let text = obs.selectedText,
                !text.isEmpty,
@@ -462,6 +560,7 @@ enum SelectionReader {
         if obs.selectedRangesStatus == .success,
            obs.selectedRangesTextStatus == .success,
            let text = obs.selectedRangesText,
+           !text.isEmpty,
            !isValidSelection(text) {
             return true
         }
@@ -473,15 +572,20 @@ enum SelectionReader {
     static func classifyElementSelection(
         _ obs: AXSelectionObservation,
         modalContext: Bool = false,
-        appBundleIdentifier: String? = nil
+        appBundleIdentifier: String? = nil,
+        windowContext: AXWindowCharacteristics? = nil
     ) -> AXSelectionResult {
         if isSecureField(role: obs.role, subrole: obs.subrole) { return .unavailable }
         if modalContext || isModalElement(role: obs.role, subrole: obs.subrole) { return .unavailable }
         if let text = validSelectionText(from: obs) { return .text(text) }
         if confirmsEmptySelection(obs) { return .confirmedEmpty }
-        return allowsCopyFallback(role: obs.role, subrole: obs.subrole, bundleIdentifier: appBundleIdentifier)
-            ? .copyFallbackAllowed
-            : .unavailable
+        return allowsCopyFallback(
+            role: obs.role,
+            subrole: obs.subrole,
+            bundleIdentifier: appBundleIdentifier,
+            windowContext: windowContext,
+            title: obs.title
+        ) ? .copyFallbackAllowed : .unavailable
     }
 
     /// 纯判定：焦点元素 + 祖先链（焦点 → 父级 → …）整体结论。
@@ -491,17 +595,27 @@ enum SelectionReader {
     /// - 安全上下文（文本/Web/终端/编辑器角色或白名单 App、非 Preview、非图片查看器）才允许 `.copyFallbackAllowed`
     static func classifyAXSelectionChain(
         _ chain: [AXSelectionObservation],
-        appBundleIdentifier: String? = nil
+        appBundleIdentifier: String? = nil,
+        windowContext: AXWindowCharacteristics? = nil
     ) -> AXSelectionResult {
         guard !chain.isEmpty else { return .unavailable }
+        if let windowContext {
+            if isSecureField(role: windowContext.role, subrole: windowContext.subrole) { return .unavailable }
+            if isModalElement(role: windowContext.role, subrole: windowContext.subrole) { return .unavailable }
+        }
         var hasDangerousRole = false
         var hasSafeRole = false
+        var hasWeChatImageViewerCharacteristic = false
         for obs in chain {
             if isSecureField(role: obs.role, subrole: obs.subrole) { return .unavailable }
             if isModalElement(role: obs.role, subrole: obs.subrole) { return .unavailable }
             if let role = obs.role {
                 if dangerousFallbackRoles.contains(role) { hasDangerousRole = true }
                 if safeFallbackRoles.contains(role) { hasSafeRole = true }
+            }
+            if isWeChatBundle(appBundleIdentifier),
+               isWeChatImageViewerCharacteristic(role: obs.role, subrole: obs.subrole, title: obs.title) {
+                hasWeChatImageViewerCharacteristic = true
             }
         }
         for obs in chain {
@@ -510,9 +624,17 @@ enum SelectionReader {
         if chain.contains(where: { confirmsEmptySelection($0) }) {
             return .confirmedEmpty
         }
-        let copyAllowed = !hasDangerousRole
-            && !isPreviewBundle(appBundleIdentifier)
-            && (hasSafeRole || isCopyFallbackSafeBundle(appBundleIdentifier))
+        let copyAllowed: Bool
+        if isWeChatBundle(appBundleIdentifier) {
+            let chatWindow = windowContext.map { isWeChatChatWindow($0) } ?? false
+            copyAllowed = !hasDangerousRole
+                && !hasWeChatImageViewerCharacteristic
+                && chatWindow
+        } else {
+            copyAllowed = !hasDangerousRole
+                && !isPreviewBundle(appBundleIdentifier)
+                && (hasSafeRole || isCopyFallbackSafeBundle(appBundleIdentifier))
+        }
         return copyAllowed ? .copyFallbackAllowed : .unavailable
     }
 
@@ -532,8 +654,87 @@ enum SelectionReader {
         }
     }
 
+    /// 读取焦点元素/App 的窗口属性并判定模态/安全输入；任何 AX 中止状态 fail-closed。
+    static func inspectFocusedWindow(
+        fetchWindow: (Float) -> (status: AXError, node: AXSelectionNode?),
+        cancellation: ReadCancellationToken = ReadCancellationToken(),
+        requestTimeout: Float = defaultSelectionAXTimeout,
+        deadline: Date? = nil,
+        now: @escaping () -> Date = Date.init,
+        includeTitle: Bool = false
+    ) -> AXFocusedWindowInspection {
+        func remainingTimeout() -> Float? {
+            if cancellation.isCancelled { return nil }
+            guard let deadline else { return max(0.001, requestTimeout) }
+            let remaining = deadline.timeIntervalSince(now())
+            if remaining <= 0 { return nil }
+            return max(0.001, min(requestTimeout, Float(remaining)))
+        }
+
+        func copyString(_ node: AXSelectionNode, _ attribute: String) -> (status: AXError, value: String?) {
+            guard let timeout = remainingTimeout() else { return (.cannotComplete, nil) }
+            let result = node.copyAttribute(attribute, timeout: timeout)
+            if isAXAbortStatus(result.status) { return (result.status, nil) }
+            if cancellation.isCancelled { return (.cannotComplete, nil) }
+            if let deadline, now() >= deadline { return (.cannotComplete, nil) }
+            guard result.status == .success else { return (result.status, nil) }
+            return (.success, result.value as? String)
+        }
+
+        guard let timeout = remainingTimeout() else { return .abort }
+        let windowResult = fetchWindow(timeout)
+        if isAXAbortStatus(windowResult.status) { return .abort }
+        guard windowResult.status == .success, let windowNode = windowResult.node else {
+            return .unavailable
+        }
+        let roleResult = copyString(windowNode, kAXRoleAttribute as String)
+        if isAXAbortStatus(roleResult.status) { return .abort }
+        let subroleResult = copyString(windowNode, kAXSubroleAttribute as String)
+        if isAXAbortStatus(subroleResult.status) { return .abort }
+        var title: String?
+        if includeTitle {
+            let titleResult = copyString(windowNode, kAXTitleAttribute as String)
+            if isAXAbortStatus(titleResult.status) { return .abort }
+            if titleResult.status == .success { title = titleResult.value }
+        }
+        let characteristics = AXWindowCharacteristics(
+            role: roleResult.status == .success ? roleResult.value : nil,
+            subrole: subroleResult.status == .success ? subroleResult.value : nil,
+            title: title
+        )
+        if isSecureField(role: characteristics.role, subrole: characteristics.subrole) { return .blocked }
+        if isModalElement(role: characteristics.role, subrole: characteristics.subrole) { return .blocked }
+        return .safe(characteristics)
+    }
+
+    /// 无焦点元素时的复制回退判定：仅对白名单 Web/Electron/终端（含 GPU 终端）或 WeChat 聊天窗生效；
+    /// 必须先经 kAXFocusedWindowAttribute 验证窗口非模态、非安全输入框，且系统未处于 Secure Event Input。
+    static func resolveNoFocusedElementFallback(
+        focusedElementStatus: AXError,
+        bundleIdentifier: String?,
+        windowInspection: AXFocusedWindowInspection,
+        secureInputActive: Bool
+    ) -> AXSelectionResult {
+        if secureInputActive { return .unavailable }
+        if isAXAbortStatus(focusedElementStatus) { return .unavailable }
+        guard focusedElementStatus == .noValue || focusedElementStatus == .attributeUnsupported else {
+            return .unavailable
+        }
+        guard let bundleIdentifier else { return .unavailable }
+        if isPreviewBundle(bundleIdentifier) { return .unavailable }
+        guard case .safe(let window) = windowInspection else { return .unavailable }
+        if isSecureField(role: window.role, subrole: window.subrole) { return .unavailable }
+        if isModalElement(role: window.role, subrole: window.subrole) { return .unavailable }
+        if isWeChatBundle(bundleIdentifier) {
+            return isWeChatChatWindow(window) ? .copyFallbackAllowed : .unavailable
+        }
+        return isCopyFallbackSafeBundle(bundleIdentifier) ? .copyFallbackAllowed : .unavailable
+    }
+
     /// 通用 AX 选区遍历（可注入假节点/时钟）：动态收缩每次请求超时、总截止时间、错误早退、循环守卫。
+    /// 先直接检查焦点元素 kAXWindowAttribute 的窗口 role/subrole，防止祖先链失败时模态弹窗 fail-open；
     /// 安全输入框/模态弹窗读到 role+subrole 后立即停止该节点（密码框绝不读取选区属性）。
+    /// 一旦读到有效选区文字，当前节点立即停止剩余选区属性查询，后续祖先只读 role+subrole+parent（<=3 IPC/层）。
     static func probeSelectionChain(
         from startNode: AXSelectionNode,
         cancellation: ReadCancellationToken = ReadCancellationToken(),
@@ -544,6 +745,8 @@ enum SelectionReader {
     ) -> AXSelectionResult {
         var chain: [AXSelectionObservation] = []
         var visited: [AXSelectionNode] = []
+        var foundSelectionText: String?
+        var windowContext: AXWindowCharacteristics?
 
         func currentTimeout() throws -> Float {
             if cancellation.isCancelled { throw AXSelectionTraversalAbort.stop }
@@ -578,6 +781,24 @@ enum SelectionReader {
             return result
         }
 
+        // 直接检查焦点元素的 kAXWindowAttribute 窗口 role/subrole：AXSheet/AXDialog/AXSystemDialog fail-closed。
+        let windowInspection = inspectFocusedWindow(
+            fetchWindow: { timeout in startNode.windowNode(timeout: timeout) },
+            cancellation: cancellation,
+            requestTimeout: requestTimeout,
+            deadline: deadline,
+            now: now,
+            includeTitle: isWeChatBundle(appBundleIdentifier)
+        )
+        switch windowInspection {
+        case .blocked, .abort:
+            return .unavailable
+        case .safe(let window):
+            windowContext = window
+        case .unavailable:
+            windowContext = nil
+        }
+
         do {
             var current: AXSelectionNode? = startNode
             for depth in 0..<maxSelectionAncestorDepth {
@@ -606,29 +827,12 @@ enum SelectionReader {
                     break
                 }
 
-                let textResult = try copyAttribute(node, kAXSelectedTextAttribute as String)
-                let selectedText = textResult.status == .success ? (textResult.value as? String) : nil
-
-                let rangeResult = try copyAttribute(node, kAXSelectedTextRangeAttribute as String)
-                var parsedRangeLength: Int?
+                var selectedTextStatus: AXError = .attributeUnsupported
+                var selectedText: String?
+                var selectedRangeStatus: AXError = .attributeUnsupported
+                var selectedRangeLength: Int?
                 var rangedTextStatus: AXError = .attributeUnsupported
                 var rangedText: String?
-                if rangeResult.status == .success,
-                   let parsed = parseRange(rangeResult.value) {
-                    parsedRangeLength = parsed.range.length
-                    if parsed.range.length > 0 {
-                        let ranged = try copyParameterized(
-                            node,
-                            kAXStringForRangeParameterizedAttribute as String,
-                            parsed.value
-                        )
-                        rangedTextStatus = ranged.status
-                        if ranged.status == .success {
-                            rangedText = ranged.value as? String
-                        }
-                    }
-                }
-
                 var markerRangeStatus: AXError = .attributeUnsupported
                 var markerTextStatus: AXError = .attributeUnsupported
                 var markerText: String?
@@ -636,58 +840,109 @@ enum SelectionReader {
                 var selectedRangesLengths: [Int]?
                 var selectedRangesTextStatus: AXError = .attributeUnsupported
                 var selectedRangesText: String?
-
-                let alreadyHasText = (textResult.status == .success && isValidSelection(selectedText))
-                    || (rangedTextStatus == .success && isValidSelection(rangedText))
-                if !alreadyHasText {
-                    let markerResult = try copyAttribute(node, kAXSelectedTextMarkerRangeAttribute as String)
-                    markerRangeStatus = markerResult.status
-                    if markerResult.status == .success, let markerRange = markerResult.value {
-                        let markerString = try copyParameterized(
-                            node,
-                            kAXStringForTextMarkerRangeParameterizedAttribute as String,
-                            markerRange
-                        )
-                        markerTextStatus = markerString.status
-                        if markerString.status == .success {
-                            markerText = markerString.value as? String
-                        }
+                var elementTitle: String?
+                if depth == 0, isWeChatBundle(appBundleIdentifier) {
+                    // 仅 WeChat 焦点元素读取标题，用于区分聊天窗与「图片窗容器」；祖先不读，不破坏 <=3 IPC/层。
+                    let titleResult = try copyAttribute(node, kAXTitleAttribute as String)
+                    if titleResult.status == .success {
+                        elementTitle = titleResult.value as? String
                     }
+                }
 
-                    let rangesResult = try copyAttribute(node, kAXSelectedTextRangesAttribute as String)
-                    selectedRangesStatus = rangesResult.status
-                    if rangesResult.status == .success,
-                       let arrayRef = rangesResult.value,
-                       CFGetTypeID(arrayRef) == CFArrayGetTypeID() {
-                        let array = arrayRef as! CFArray
-                        let count = min(CFArrayGetCount(array), 16)
-                        var lengths: [Int] = []
-                        var texts: [String] = []
-                        var anyRangeTextAttempted = false
-                        var anyRangeTextFailed = false
-                        for index in 0..<count {
-                            guard let raw = CFArrayGetValueAtIndex(array, index) else { continue }
-                            let elementValue = Unmanaged<AnyObject>.fromOpaque(raw).takeUnretainedValue() as CFTypeRef
-                            guard let parsed = parseRange(elementValue) else { continue }
-                            lengths.append(parsed.range.length)
+                if foundSelectionText == nil {
+                    let textResult = try copyAttribute(node, kAXSelectedTextAttribute as String)
+                    selectedTextStatus = textResult.status
+                    if textResult.status == .success {
+                        selectedText = textResult.value as? String
+                    }
+                    if textResult.status == .success, isValidSelection(selectedText) {
+                        foundSelectionText = selectedText
+                    } else {
+                        let rangeResult = try copyAttribute(node, kAXSelectedTextRangeAttribute as String)
+                        selectedRangeStatus = rangeResult.status
+                        if rangeResult.status == .success,
+                           let parsed = parseRange(rangeResult.value) {
+                            selectedRangeLength = parsed.range.length
                             if parsed.range.length > 0 {
-                                anyRangeTextAttempted = true
-                                let textForRange = try copyParameterized(
+                                let ranged = try copyParameterized(
                                     node,
                                     kAXStringForRangeParameterizedAttribute as String,
                                     parsed.value
                                 )
-                                if textForRange.status == .success, let s = textForRange.value as? String {
-                                    texts.append(s)
-                                } else {
-                                    anyRangeTextFailed = true
+                                rangedTextStatus = ranged.status
+                                if ranged.status == .success {
+                                    rangedText = ranged.value as? String
+                                }
+                                if ranged.status == .success, isValidSelection(rangedText) {
+                                    foundSelectionText = rangedText
                                 }
                             }
                         }
-                        selectedRangesLengths = lengths
-                        if anyRangeTextAttempted && !anyRangeTextFailed {
-                            selectedRangesTextStatus = .success
-                            selectedRangesText = texts.joined(separator: "\n")
+                    }
+                    if foundSelectionText == nil {
+                        let markerResult = try copyAttribute(node, kAXSelectedTextMarkerRangeAttribute as String)
+                        markerRangeStatus = markerResult.status
+                        if markerResult.status == .success, let markerRange = markerResult.value {
+                            let markerString = try copyParameterized(
+                                node,
+                                kAXStringForTextMarkerRangeParameterizedAttribute as String,
+                                markerRange
+                            )
+                            markerTextStatus = markerString.status
+                            if markerString.status == .success {
+                                markerText = markerString.value as? String
+                            }
+                            if markerString.status == .success, isValidSelection(markerText) {
+                                foundSelectionText = markerText
+                            }
+                        }
+                    }
+                    if foundSelectionText == nil {
+                        let rangesResult = try copyAttribute(node, kAXSelectedTextRangesAttribute as String)
+                        selectedRangesStatus = rangesResult.status
+                        if rangesResult.status == .success,
+                           let arrayRef = rangesResult.value,
+                           CFGetTypeID(arrayRef) == CFArrayGetTypeID() {
+                            let array = arrayRef as! CFArray
+                            let totalCount = CFArrayGetCount(array)
+                            let count = min(totalCount, 16)
+                            var lengths: [Int] = []
+                            var parsedCount = 0
+                            var texts: [String] = []
+                            var anyRangeTextAttempted = false
+                            var anyRangeTextFailed = false
+                            for index in 0..<count {
+                                guard let raw = CFArrayGetValueAtIndex(array, index) else { continue }
+                                let elementValue = Unmanaged<AnyObject>.fromOpaque(raw).takeUnretainedValue() as CFTypeRef
+                                guard let parsed = parseRange(elementValue) else { continue }
+                                parsedCount += 1
+                                lengths.append(parsed.range.length)
+                                if parsed.range.length > 0 {
+                                    anyRangeTextAttempted = true
+                                    let textForRange = try copyParameterized(
+                                        node,
+                                        kAXStringForRangeParameterizedAttribute as String,
+                                        parsed.value
+                                    )
+                                    if textForRange.status == .success, let s = textForRange.value as? String {
+                                        texts.append(s)
+                                    } else {
+                                        anyRangeTextFailed = true
+                                    }
+                                }
+                            }
+                            if totalCount == 0 || (totalCount <= 16 && parsedCount == totalCount) {
+                                selectedRangesLengths = lengths
+                            } else {
+                                selectedRangesLengths = nil
+                            }
+                            if anyRangeTextAttempted && !anyRangeTextFailed {
+                                selectedRangesTextStatus = .success
+                                selectedRangesText = texts.joined(separator: "\n")
+                                if isValidSelection(selectedRangesText) {
+                                    foundSelectionText = selectedRangesText
+                                }
+                            }
                         }
                     }
                 }
@@ -695,10 +950,10 @@ enum SelectionReader {
                 chain.append(AXSelectionObservation(
                     role: role,
                     subrole: subrole,
-                    selectedTextStatus: textResult.status,
+                    selectedTextStatus: selectedTextStatus,
                     selectedText: selectedText,
-                    selectedRangeStatus: rangeResult.status,
-                    selectedRangeLength: parsedRangeLength,
+                    selectedRangeStatus: selectedRangeStatus,
+                    selectedRangeLength: selectedRangeLength,
                     rangedTextStatus: rangedTextStatus,
                     rangedText: rangedText,
                     markerRangeStatus: markerRangeStatus,
@@ -707,21 +962,28 @@ enum SelectionReader {
                     selectedRangesStatus: selectedRangesStatus,
                     selectedRangesLengths: selectedRangesLengths,
                     selectedRangesTextStatus: selectedRangesTextStatus,
-                    selectedRangesText: selectedRangesText
+                    selectedRangesText: selectedRangesText,
+                    title: elementTitle
                 ))
 
                 if depth == maxSelectionAncestorDepth - 1 { break }
 
                 let parentTimeout = try currentTimeout()
-                current = node.parentNode(timeout: parentTimeout)
+                let parentResult = node.parentNode(timeout: parentTimeout)
+                if isAXAbortStatus(parentResult.status) { throw AXSelectionTraversalAbort.stop }
                 if cancellation.isCancelled { throw AXSelectionTraversalAbort.stop }
                 if let deadline, now() >= deadline { throw AXSelectionTraversalAbort.stop }
+                current = parentResult.status == .success ? parentResult.node : nil
             }
         } catch {
             return .unavailable
         }
 
-        return classifyAXSelectionChain(chain, appBundleIdentifier: appBundleIdentifier)
+        return classifyAXSelectionChain(
+            chain,
+            appBundleIdentifier: appBundleIdentifier,
+            windowContext: windowContext
+        )
     }
 
     /// 1) AX 只读选区探测（焦点元素 + 祖先链，支持 SelectedText / SelectedTextRange + StringForRange /
@@ -730,12 +992,15 @@ enum SelectionReader {
     /// - 明确空选区 → `.confirmedEmpty`
     /// - 密码框/模态弹窗/Preview/图片查看器/锁定文档 → `.unavailable`（绝不发 ⌘C）
     /// - 安全文本上下文且 AX 未暴露选区或取不到文本 → `.copyFallbackAllowed`
+    /// - 无焦点元素（.noValue/.attributeUnsupported）且白名单 Web/Electron/终端/WeChat 聊天窗，
+    ///   经 kAXFocusedWindowAttribute 验证窗口非模态/非安全输入后 → `.copyFallbackAllowed`
     static func probeSelectionViaAccessibility(
         frontmostPID: pid_t? = nil,
         cancellation: ReadCancellationToken = ReadCancellationToken(),
         axTimeout: Float = SelectionReader.defaultSelectionAXTimeout,
         totalBudget: TimeInterval = SelectionReader.defaultSelectionTotalBudget,
-        now: @escaping () -> Date = Date.init
+        now: @escaping () -> Date = Date.init,
+        secureInputActive: @escaping () -> Bool = { IsSecureEventInputEnabled() }
     ) -> AXSelectionResult {
         guard !cancellation.isCancelled else { return .unavailable }
         guard Permissions.accessibilityTrusted else { return .unavailable }
@@ -754,40 +1019,81 @@ enum SelectionReader {
             : NSWorkspace.shared.frontmostApplication?.bundleIdentifier
 
         // Chromium/Electron（Chrome、飞书等）才尝试打开内容 AX 子树，且每个 PID 只尝试一次。
+        // 每次 AXAccessibilityEnabler Set 前重新计算剩余超时，避免两个 Set 共用旧超时放大总预算。
         if let pid = frontmostPID,
            let bundleId = appBundleIdentifier(for: pid),
            shouldAttemptAXAccessibilityEnabler(bundleIdentifier: bundleId),
            claimAXAccessibilityEnablerAttempt(pid: pid) {
-            guard let timeout = remainingTimeout() else { return .unavailable }
             let appElement = AXUIElementCreateApplication(pid)
-            AXUIElementSetMessagingTimeout(appElement, timeout)
-            _ = AXAccessibilityEnabler.enable(element: appElement) { element, attribute in
-                AXUIElementSetAttributeValue(element, attribute as CFString, kCFBooleanTrue as CFTypeRef) == .success
-            }
+            _ = AXAccessibilityEnabler.enable(
+                element: appElement,
+                remainingTimeout: { remainingTimeout() },
+                setTimeout: { element, timeout in
+                    AXUIElementSetMessagingTimeout(element, timeout)
+                },
+                setValue: { element, attribute in
+                    AXUIElementSetAttributeValue(element, attribute as CFString, kCFBooleanTrue as CFTypeRef) == .success
+                }
+            )
             guard remainingTimeout() != nil else { return .unavailable }
         }
 
-        guard let element = focusedElement(
+        let lookup = lookupFocusedElement(
             frontmostPID: frontmostPID,
             cancellation: cancellation,
             nextTimeout: { remainingTimeout() }
-        ) else {
-            return .unavailable
-        }
-        guard remainingTimeout() != nil else { return .unavailable }
-
-        let result = probeSelectionChain(
-            from: LiveAXSelectionNode(element: element),
-            cancellation: cancellation,
-            requestTimeout: axTimeout,
-            deadline: deadline,
-            now: now,
-            appBundleIdentifier: appBundleId
         )
-        if result == .unavailable {
-            NSLog("A2Orca selection AX unavailable (no copy fallback)")
+
+        switch lookup {
+        case .missing(let status):
+            guard remainingTimeout() != nil else { return .unavailable }
+            if isAXAbortStatus(status) { return .unavailable }
+            guard let bundleId = appBundleId,
+                  isCopyFallbackSafeBundle(bundleId) || isWeChatBundle(bundleId),
+                  let sourcePID = frontmostPID ?? NSWorkspace.shared.frontmostApplication?.processIdentifier else {
+                return .unavailable
+            }
+            let appNode = LiveAXSelectionNode(element: AXUIElementCreateApplication(sourcePID))
+            let inspection = inspectFocusedWindow(
+                fetchWindow: { timeout in
+                    let result = appNode.copyAttribute(kAXFocusedWindowAttribute as String, timeout: timeout)
+                    guard result.status == .success else { return (result.status, nil) }
+                    guard let ref = result.value, CFGetTypeID(ref) == AXUIElementGetTypeID() else {
+                        return (.noValue, nil)
+                    }
+                    return (.success, LiveAXSelectionNode(element: ref as! AXUIElement))
+                },
+                cancellation: cancellation,
+                requestTimeout: axTimeout,
+                deadline: deadline,
+                now: now,
+                includeTitle: isWeChatBundle(bundleId)
+            )
+            let fallback = resolveNoFocusedElementFallback(
+                focusedElementStatus: status,
+                bundleIdentifier: bundleId,
+                windowInspection: inspection,
+                secureInputActive: secureInputActive()
+            )
+            if fallback == .unavailable {
+                NSLog("A2Orca selection AX unavailable (no copy fallback)")
+            }
+            return fallback
+        case .found(let element):
+            guard remainingTimeout() != nil else { return .unavailable }
+            let result = probeSelectionChain(
+                from: LiveAXSelectionNode(element: element),
+                cancellation: cancellation,
+                requestTimeout: axTimeout,
+                deadline: deadline,
+                now: now,
+                appBundleIdentifier: appBundleId
+            )
+            if result == .unavailable {
+                NSLog("A2Orca selection AX unavailable (no copy fallback)")
+            }
+            return result
         }
-        return result
     }
 
     /// 便捷包装：只取 AX 读到的有效选中文字。
@@ -812,45 +1118,65 @@ enum SelectionReader {
         return AXUIElementGetPid(element, &elementPID) == .success && elementPID == pid
     }
 
-    private static func focusedElement(
+    private enum AXFocusedElementLookup {
+        case found(AXUIElement)
+        case missing(AXError)
+    }
+
+    /// 焦点元素查询：appElement 的 .cannotComplete/.apiDisabled 立即中止，绝不回退 SystemWide；
+    /// .noValue/.attributeUnsupported 才允许 SystemWide 补充（并校验源 PID 归属）。
+    private static func lookupFocusedElement(
         frontmostPID: pid_t?,
         cancellation: ReadCancellationToken,
         nextTimeout: () -> Float?
-    ) -> AXUIElement? {
-        guard !cancellation.isCancelled else { return nil }
+    ) -> AXFocusedElementLookup {
+        guard !cancellation.isCancelled else { return .missing(.cannotComplete) }
+        var missingStatus: AXError = .noValue
         // 提供源 PID 时优先走目标 App 句柄，并校验 AXUIElementGetPid 归属；
         // 面板可能已经在截图到达后激活抢走 key，绝不能读成 A2Orca 面板的焦点元素。
         if let pid = frontmostPID {
-            guard let timeout = nextTimeout() else { return nil }
+            guard let timeout = nextTimeout() else { return .missing(.cannotComplete) }
             let appElement = AXUIElementCreateApplication(pid)
             AXUIElementSetMessagingTimeout(appElement, timeout)
             var appFocused: CFTypeRef?
-            if AXUIElementCopyAttributeValue(appElement, kAXFocusedUIElementAttribute as CFString, &appFocused) == .success,
-               let element = appFocused,
-               CFGetTypeID(element) == AXUIElementGetTypeID() {
+            let status = AXUIElementCopyAttributeValue(appElement, kAXFocusedUIElementAttribute as CFString, &appFocused)
+            if isAXAbortStatus(status) { return .missing(status) }
+            if status == .success, let element = appFocused, CFGetTypeID(element) == AXUIElementGetTypeID() {
                 let axElement = element as! AXUIElement
                 if elementBelongsToPID(axElement, pid: pid) {
-                    return axElement
+                    return .found(axElement)
                 }
+                missingStatus = .noValue
+            } else if status != .success {
+                missingStatus = status
+            } else {
+                missingStatus = .noValue
             }
         }
 
-        guard !cancellation.isCancelled else { return nil }
-        guard let timeout = nextTimeout() else { return nil }
+        guard !cancellation.isCancelled else { return .missing(.cannotComplete) }
+        guard let timeout = nextTimeout() else { return .missing(.cannotComplete) }
         // SystemWide 只作补充：提供了源 PID 时必须校验归属，不属于源进程的焦点元素直接丢弃。
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, timeout)
         var focused: CFTypeRef?
-        if AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
-           let element = focused,
-           CFGetTypeID(element) == AXUIElementGetTypeID() {
+        let status = AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute as CFString, &focused)
+        if isAXAbortStatus(status) { return .missing(status) }
+        if status == .success, let element = focused, CFGetTypeID(element) == AXUIElementGetTypeID() {
             let axElement = element as! AXUIElement
             if let pid = frontmostPID {
-                return elementBelongsToPID(axElement, pid: pid) ? axElement : nil
+                if elementBelongsToPID(axElement, pid: pid) { return .found(axElement) }
+                return .missing(missingStatus == .noValue ? .noValue : missingStatus)
             }
-            return axElement
+            return .found(axElement)
         }
-        return nil
+        let finalStatus: AXError
+        if status != .success {
+            finalStatus = missingStatus != .noValue ? missingStatus : status
+        } else {
+            finalStatus = missingStatus
+        }
+        return .missing(finalStatus)
     }
 
     /// 2) 模拟 ⌘C → 读剪贴板 → 把原剪贴板内容还原。

@@ -16,7 +16,7 @@ v1 的四个入口共用同一套发送桥（`bridge/a2orca`）：Chrome 划词�
 | `extension/` | Chrome 扩展 0.2（`core.js` 纯逻辑，`content.js` 只做 DOM） |
 | `workflows/gen.mjs` | 生成两个 Automator 动作到 `dist/` |
 | `workflows/install.sh` | 装到 `~/Library/Services` 并注册；`--enable` 才写 pbs 状态 |
-| `app/` | v2 菜单栏 App（`com.onorca.entry`）：源码、`build.sh`、`make-icon.sh`、`install.sh`。唤起快捷键默认双击 ⌥，可在 Orca 右侧栏 A2Orca 面板改为双击其他修饰键或组合键（如 ⌥⌘J、F6），保存后即时生效。3.5.2 起唤起后截图或选中文字任一先到即先弹面板，AX / OCR / 选字回退在后台流式补齐，发送时若仍未完成最多等待 0.9s 后按已就绪部分降级发送；选字读取按源 App PID 定向校验，整屏回退截图不会截到已上屏的 A2Orca 面板。3.5.4 起选区读取以只读 AX 为主，按 `AXRole` + `AXSubrole` 识别真实密码框（`AXTextField` + `AXSecureTextField`）与模态弹窗（`AXWindow` + `AXDialog`/`AXSystemDialog`）并拦截，只在上下文安全且 AX 未确认空选区时才允许 ⌘C 回退；Preview 全程只走只读 AX，锁定 PDF、图片查看器、密码框与模态弹窗不再触发复制/密码弹窗或「已复制」toast。3.5.1 起派活面板顶部提供关闭 / 最小化 / 最大化（还原）窗口按钮，纯鼠标可操作；最小化采用可恢复收起态，再次唤起恢复原面板与草稿。见 [docs/v2-app.md](docs/v2-app.md) |
+| `app/` | v2 菜单栏 App（`com.onorca.entry`）：源码、`build.sh`、`make-icon.sh`、`install.sh`。唤起快捷键默认双击 ⌥，可在 Orca 右侧栏 A2Orca 面板改为双击其他修饰键或组合键（如 ⌥⌘J、F6），保存后即时生效。3.5.2 起唤起后截图或选中文字任一先到即先弹面板，AX / OCR / 选字回退在后台流式补齐，发送时若仍未完成最多等待 0.9s 后按已就绪部分降级发送；选字读取按源 App PID 定向校验，整屏回退截图不会截到已上屏的 A2Orca 面板。3.5.4 起选区读取以只读 AX 为主，按 `AXRole` + `AXSubrole` 识别真实密码框（`AXTextField` + `AXSecureTextField`）与模态弹窗（`AXWindow` + `AXDialog`/`AXSystemDialog`）并拦截，只在上下文安全且 AX 未确认空选区时才允许 ⌘C 回退（确认空仅限原生单一文本控件；容器角色空 marker/ranges 不再误判空）；读到选中文字后祖先只做 role/subrole 安全门、不再重复查选区属性；首次触发 Chromium/Electron 与 GPU 终端在无焦点元素时经 `kAXFocusedWindowAttribute` 验证窗口非模态后允许回退；微信按聊天窗与图片查看器精确区分；Preview 全程只走只读 AX，锁定 PDF、图片查看器、密码框与模态弹窗不再触发复制/密码弹窗或「已复制」toast。3.5.1 起派活面板顶部提供关闭 / 最小化 / 最大化（还原）窗口按钮，纯鼠标可操作；最小化采用可恢复收起态，再次唤起恢复原面板与草稿。见 [docs/v2-app.md](docs/v2-app.md) |
 | `verify.sh` | 一条命令验收：测试套件、工作流 plist、发送桥、扩展无硬编码默认新建会话、App 编译与自检 |
 | `test/` | `node --test` 用例，全部用假 orca stub，不碰真实 Orca |
 
