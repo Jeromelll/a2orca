@@ -85,6 +85,66 @@ private final class OffscreenAXBackend: AXWindowBackend {
     }
 }
 
+private struct OffscreenAXResponse {
+    let status: AXError
+    let value: CFTypeRef?
+}
+
+private final class OffscreenSelectionNode: AXSelectionNode {
+    var role: String?
+    var subrole: String?
+    var attributes: [String: OffscreenAXResponse] = [:]
+    var parameterized: [String: OffscreenAXResponse] = [:]
+    var parent: OffscreenSelectionNode?
+    var requested: [String] = []
+    var parentRequests = 0
+    var onAccess: ((String) -> Void)?
+
+    init(role: String? = nil, subrole: String? = nil) {
+        self.role = role
+        self.subrole = subrole
+    }
+
+    func copyAttribute(_ attribute: String, timeout: Float) -> (status: AXError, value: CFTypeRef?) {
+        requested.append(attribute)
+        onAccess?(attribute)
+        if let explicit = attributes[attribute] {
+            return (explicit.status, explicit.value)
+        }
+        if attribute == kAXRoleAttribute as String {
+            guard let role else { return (.noValue, nil) }
+            return (.success, role as CFTypeRef)
+        }
+        if attribute == kAXSubroleAttribute as String {
+            guard let subrole else { return (.noValue, nil) }
+            return (.success, subrole as CFTypeRef)
+        }
+        return (.attributeUnsupported, nil)
+    }
+
+    func copyParameterizedAttribute(
+        _ attribute: String,
+        parameter: CFTypeRef,
+        timeout: Float
+    ) -> (status: AXError, value: CFTypeRef?) {
+        requested.append(attribute)
+        onAccess?(attribute)
+        if let explicit = parameterized[attribute] {
+            return (explicit.status, explicit.value)
+        }
+        return (.attributeUnsupported, nil)
+    }
+
+    func parentNode(timeout: Float) -> AXSelectionNode? {
+        parentRequests += 1
+        return parent
+    }
+
+    func isSameElement(as other: AXSelectionNode) -> Bool {
+        (other as? OffscreenSelectionNode) === self
+    }
+}
+
 func makeKeyEvent(
     windowNumber: Int,
     characters: String,
@@ -1181,6 +1241,217 @@ do {
             selectedRangeStatus: .success,
             selectedRangeLength: 5
         ) == .unavailable
+    )
+}
+
+// 独立复审补充：AXSubrole 安全门、真实弹窗、marker/ranges 支持与精确回退安全策略。
+do {
+    let realisticSecure = AXSelectionObservation(
+        role: "AXTextField",
+        subrole: "AXSecureTextField",
+        selectedTextStatus: .success,
+        selectedText: "hunter2",
+        selectedRangeStatus: .success,
+        selectedRangeLength: 7,
+        rangedTextStatus: .success,
+        rangedText: "hunter2",
+        markerRangeStatus: .success,
+        markerTextStatus: .success,
+        markerText: "hunter2",
+        selectedRangesStatus: .success,
+        selectedRangesLengths: [7],
+        selectedRangesTextStatus: .success,
+        selectedRangesText: "hunter2"
+    )
+    check(
+        "AXSubrole：真实密码框（AXTextField + AXSecureTextField）所有选区文字均不采信，判 .unavailable",
+        SelectionReader.classifyAXSelectionChain([realisticSecure]) == .unavailable
+            && SelectionReader.classifyElementSelection(realisticSecure) == .unavailable
+            && SelectionReader.classifyAXSelectionChain([AXSelectionObservation(role: "AXSecureTextField", selectedTextStatus: .success, selectedText: "x", selectedRangeStatus: .success, selectedRangeLength: 1)]) == .unavailable
+    )
+
+    let rangeOnlyObs2 = AXSelectionObservation(
+        role: "AXWebArea",
+        selectedTextStatus: .attributeUnsupported,
+        selectedText: nil,
+        selectedRangeStatus: .success,
+        selectedRangeLength: 5,
+        rangedTextStatus: .attributeUnsupported,
+        rangedText: nil
+    )
+    let modalDialogObs = AXSelectionObservation(role: "AXWindow", subrole: "AXDialog")
+    let modalSystemObs = AXSelectionObservation(role: "AXWindow", subrole: "AXSystemDialog")
+    let modalTextObs = AXSelectionObservation(
+        role: "AXTextArea",
+        selectedTextStatus: .success,
+        selectedText: "对话框里的文字"
+    )
+    check(
+        "AXSubrole：真实弹窗 AXWindow + AXDialog/AXSystemDialog 禁用复制回退，文字节点在弹窗内也不放行",
+        SelectionReader.classifyAXSelectionChain([rangeOnlyObs2, modalDialogObs], appBundleIdentifier: "com.google.Chrome") == .unavailable
+            && SelectionReader.classifyAXSelectionChain([rangeOnlyObs2, modalSystemObs], appBundleIdentifier: "com.google.Chrome") == .unavailable
+            && SelectionReader.classifyAXSelectionChain([modalTextObs, modalDialogObs], appBundleIdentifier: "com.apple.TextEdit") == .unavailable
+    )
+
+    let safariMarker = AXSelectionObservation(
+        role: "AXWebArea",
+        markerRangeStatus: .success,
+        markerTextStatus: .success,
+        markerText: "Safari marker 选区"
+    )
+    let safariEmptyMarker = AXSelectionObservation(
+        role: "AXWebArea",
+        markerRangeStatus: .success,
+        markerTextStatus: .success,
+        markerText: ""
+    )
+    let selectedRanges = AXSelectionObservation(
+        role: "AXWebArea",
+        selectedRangesStatus: .success,
+        selectedRangesLengths: [3, 4],
+        selectedRangesTextStatus: .success,
+        selectedRangesText: "多选一\n多选二"
+    )
+    check(
+        "AX 选区支持：Safari MarkerRange 与 SelectedTextRanges 返回文字，空选区判 confirmedEmpty",
+        SelectionReader.classifyAXSelectionChain([safariMarker], appBundleIdentifier: "com.apple.Safari") == .text("Safari marker 选区")
+            && SelectionReader.classifyAXSelectionChain([safariEmptyMarker], appBundleIdentifier: "com.apple.Safari") == .confirmedEmpty
+            && SelectionReader.classifyAXSelectionChain([selectedRanges], appBundleIdentifier: "com.google.Chrome") == .text("多选一\n多选二")
+            && SelectionReader.classifyAXSelectionChain([AXSelectionObservation(role: "AXWebArea", selectedRangesStatus: .success, selectedRangesLengths: [])], appBundleIdentifier: "com.google.Chrome") == .confirmedEmpty
+    )
+
+    let previewUnlocked = AXSelectionObservation(
+        role: "AXGroup",
+        selectedTextStatus: .success,
+        selectedText: "解锁 PDF 选区"
+    )
+    let previewLocked = AXSelectionObservation(
+        role: "AXGroup",
+        selectedTextStatus: .noValue,
+        selectedRangeStatus: .attributeUnsupported
+    )
+    let wechatImage = AXSelectionObservation(role: "AXImage")
+    let unknownContainer = AXSelectionObservation(role: "AXGroup")
+    check(
+        "精确回退策略：Chrome/Electron AXWebArea 与终端允许 ⌘C；Preview 完全禁回退；图片查看器/未知容器禁回退",
+        SelectionReader.classifyAXSelectionChain([rangeOnlyObs2], appBundleIdentifier: "com.google.Chrome") == .copyFallbackAllowed
+            && SelectionReader.classifyAXSelectionChain([AXSelectionObservation(role: "AXWebArea")], appBundleIdentifier: "com.bytedance.feishu") == .copyFallbackAllowed
+            && SelectionReader.classifyAXSelectionChain([AXSelectionObservation(role: "AXTextArea")], appBundleIdentifier: "com.apple.Terminal") == .copyFallbackAllowed
+            && SelectionReader.classifyAXSelectionChain([AXSelectionObservation(role: "AXGroup")], appBundleIdentifier: "com.googlecode.iterm2") == .copyFallbackAllowed
+            && SelectionReader.classifyAXSelectionChain([AXSelectionObservation(role: "AXGroup")], appBundleIdentifier: "com.mitchellh.ghostty") == .copyFallbackAllowed
+            && SelectionReader.classifyAXSelectionChain([previewUnlocked], appBundleIdentifier: "com.apple.Preview") == .text("解锁 PDF 选区")
+            && SelectionReader.classifyAXSelectionChain([previewLocked, AXSelectionObservation(role: "AXWindow")], appBundleIdentifier: "com.apple.Preview") == .unavailable
+            && SelectionReader.classifyAXSelectionChain([rangeOnlyObs2], appBundleIdentifier: "com.apple.Preview") == .unavailable
+            && SelectionReader.classifyAXSelectionChain([wechatImage], appBundleIdentifier: "com.tencent.xinWeChat") == .unavailable
+            && SelectionReader.classifyAXSelectionChain([unknownContainer], appBundleIdentifier: "com.example.unknown") == .unavailable
+    )
+
+    // 仪器化探针：真实密码框 subrole 只读 role+subrole，不尝试任何选区属性读取。
+    let secureNode = OffscreenSelectionNode(role: "AXTextField", subrole: "AXSecureTextField")
+    secureNode.parent = OffscreenSelectionNode(role: "AXWindow", subrole: "AXDialog")
+    let secureProbe = SelectionReader.probeSelectionChain(from: secureNode, appBundleIdentifier: "com.google.Chrome")
+    check(
+        "AX 遍历安全门：密码框 subrole 只请求 AXRole+AXSubrole，绝不读取 SelectedText/SelectedTextRange/StringForRange/MarkerRanges",
+        secureProbe == .unavailable
+            && secureNode.requested == [kAXRoleAttribute as String, kAXSubroleAttribute as String]
+            && secureNode.parentRequests == 0
+    )
+
+    // 真实 marker range / selected ranges 属性经由仪器化节点读取。
+    let markerNode = OffscreenSelectionNode(role: "AXWebArea")
+    markerNode.attributes[kAXSelectedTextMarkerRangeAttribute as String] = OffscreenAXResponse(status: .success, value: "marker-range" as CFTypeRef)
+    markerNode.parameterized[kAXStringForTextMarkerRangeParameterizedAttribute as String] = OffscreenAXResponse(status: .success, value: "Safari 文本" as CFTypeRef)
+    let markerProbe = SelectionReader.probeSelectionChain(from: markerNode, appBundleIdentifier: "com.apple.Safari")
+    check(
+        "AX 遍历读取 SelectedTextMarkerRange 并用 StringForTextMarkerRange 取回文字",
+        markerProbe == .text("Safari 文本")
+            && markerNode.requested.contains(kAXSelectedTextMarkerRangeAttribute as String)
+            && markerNode.requested.contains(kAXStringForTextMarkerRangeParameterizedAttribute as String)
+    )
+
+    let rangeNode = OffscreenSelectionNode(role: "AXTextArea")
+    var cfRange = CFRange(location: 0, length: 4)
+    let axRange = AXValueCreate(.cfRange, &cfRange) as CFTypeRef
+    rangeNode.attributes[kAXSelectedTextRangeAttribute as String] = OffscreenAXResponse(status: .success, value: axRange)
+    rangeNode.parameterized[kAXStringForRangeParameterizedAttribute as String] = OffscreenAXResponse(status: .success, value: "范围文本" as CFTypeRef)
+    let rangeProbe = SelectionReader.probeSelectionChain(from: rangeNode, appBundleIdentifier: "com.apple.TextEdit")
+    check(
+        "AX 遍历读取 SelectedTextRange 并用 StringForRange 取回文字",
+        rangeProbe == .text("范围文本")
+            && rangeNode.requested.contains(kAXStringForRangeParameterizedAttribute as String)
+    )
+
+    let rangesNode = OffscreenSelectionNode(role: "AXWebArea")
+    let rangesArray = [axRange] as CFArray
+    rangesNode.attributes[kAXSelectedTextRangesAttribute as String] = OffscreenAXResponse(status: .success, value: rangesArray)
+    rangesNode.parameterized[kAXStringForRangeParameterizedAttribute as String] = OffscreenAXResponse(status: .success, value: "多范围文本" as CFTypeRef)
+    let rangesProbe = SelectionReader.probeSelectionChain(from: rangesNode, appBundleIdentifier: "com.google.Chrome")
+    check(
+        "AX 遍历读取 SelectedTextRanges 并用 StringForRange 取回文字",
+        rangesProbe == .text("多范围文本")
+            && rangesNode.requested.contains(kAXSelectedTextRangesAttribute as String)
+    )
+
+    // 深层祖先模态（>6 层）+ 错误早退 + 循环守卫。
+    let deepDialog = OffscreenSelectionNode(role: "AXWindow", subrole: "AXDialog")
+    var deep = deepDialog
+    var deepNodes: [OffscreenSelectionNode] = [deepDialog]
+    for _ in 0..<12 {
+        let group = OffscreenSelectionNode(role: "AXGroup")
+        group.parent = deep
+        deep = group
+        deepNodes.append(group)
+    }
+    let deepFocus = OffscreenSelectionNode(role: "AXGroup")
+    deepFocus.parent = deep
+    deepNodes.append(deepFocus)
+    let deepProbe = SelectionReader.probeSelectionChain(from: deepFocus, appBundleIdentifier: "com.google.Chrome")
+    let deepParentRequests = deepNodes.reduce(0) { $0 + $1.parentRequests }
+    check(
+        "AX 遍历祖先深度 >6：深层 AXWindow + AXDialog 仍判 .unavailable",
+        deepProbe == .unavailable && deepParentRequests > 6
+    )
+
+    let cycleNode = OffscreenSelectionNode(role: "AXGroup")
+    cycleNode.parent = cycleNode
+    check(
+        "AX 遍历循环守卫：自循环父节点不死循环",
+        SelectionReader.probeSelectionChain(from: cycleNode) == .unavailable
+            && cycleNode.requested.filter { $0 == kAXRoleAttribute as String }.count == 1
+    )
+
+    let abortNode = OffscreenSelectionNode(role: "AXGroup")
+    abortNode.attributes[kAXRoleAttribute as String] = OffscreenAXResponse(status: .invalidUIElement, value: nil)
+    check(
+        "AX 遍历错误早退：.invalidUIElement 立即中断且不继续读属性",
+        SelectionReader.probeSelectionChain(from: abortNode) == .unavailable
+            && abortNode.requested == [kAXRoleAttribute as String]
+    )
+
+    var fakeClock = Date(timeIntervalSince1970: 5000)
+    var budgetNodes: [OffscreenSelectionNode] = []
+    for index in 0..<24 {
+        let node = OffscreenSelectionNode(role: "AXGroup")
+        node.onAccess = { _ in fakeClock = fakeClock.addingTimeInterval(0.15) }
+        budgetNodes.append(node)
+        if index > 0 { budgetNodes[index - 1].parent = node }
+    }
+    let budgetProbe = SelectionReader.probeSelectionChain(
+        from: budgetNodes[0],
+        deadline: Date(timeIntervalSince1970: 5000.5),
+        now: { fakeClock }
+    )
+    check(
+        "AX 遍历总时间预算：deadline 前提前停止，不遍历完整链条",
+        budgetProbe == .unavailable && budgetNodes.filter { !$0.requested.isEmpty }.count < budgetNodes.count
+    )
+
+    check(
+        "Chromium/Electron AX 打开开关按 bundle 限制且按 PID 缓存",
+        SelectionReader.shouldAttemptAXAccessibilityEnabler(bundleIdentifier: "com.google.Chrome")
+            && !SelectionReader.shouldAttemptAXAccessibilityEnabler(bundleIdentifier: "com.apple.Safari")
+            && SelectionReader.claimAXAccessibilityEnablerAttempt(pid: -515151)
+            && !SelectionReader.claimAXAccessibilityEnablerAttempt(pid: -515151)
     )
 }
 
@@ -3194,24 +3465,28 @@ do {
         "status=\(shellRes.status.rawValue) content=\(shellFormat.contentNodeCount)"
     )
 
-    // AXSecureTextField：值不读/不输出
+    // AXSecureTextField：值不读/不输出（含真实 AppKit 密码框 role=AXTextField + subrole=AXSecureTextField）
     let secureRoot = AXNode(
         role: "AXWindow",
         title: "登录",
         children: [
             AXNode(role: "AXTextField", value: "visible-user"),
             AXNode(role: "AXSecureTextField", value: "hunter2"),
+            AXNode(role: "AXTextField", subrole: "AXSecureTextField", value: "real-secret"),
         ]
     )
     let secureFormatted = AXWindowTextFormatter.format(root: secureRoot)
     check(
         "3.1.0 AXSecureTextField：安全字段值被清空，不进入文本树，普通输入框仍保留",
         !secureFormatted.text.contains("hunter2")
+            && !secureFormatted.text.contains("real-secret")
             && secureFormatted.text.contains("visible-user")
             && secureFormatted.text.contains("（密码输入框，已脱敏）")
             && AXSecureFieldPolicy.shouldSkipValueRead(role: "AXSecureTextField")
+            && AXSecureFieldPolicy.shouldSkipValueRead(role: "AXTextField", subrole: "AXSecureTextField")
             && !AXSecureFieldPolicy.shouldSkipValueRead(role: "AXTextField")
             && AXSecureFieldPolicy.sanitizedValue(role: "AXSecureTextField", value: "secret") == ""
+            && AXSecureFieldPolicy.sanitizedValue(role: "AXTextField", subrole: "AXSecureTextField", value: "secret") == ""
             && AXSecureFieldPolicy.sanitizedValue(role: "AXTextField", value: "ok") == "ok"
     )
 

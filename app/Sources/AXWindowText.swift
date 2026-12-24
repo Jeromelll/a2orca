@@ -34,6 +34,8 @@ enum AppShotAXStatus: String, Equatable {
 /// 纯数据 AX 节点：格式化与截断都在纯函数里完成，便于离屏单测。
 struct AXNode: Equatable {
     let role: String
+    /// AppKit 安全输入框的真实身份：role=AXTextField + subrole=AXSecureTextField。
+    let subrole: String
     let title: String
     let value: String
     let description: String
@@ -43,6 +45,7 @@ struct AXNode: Equatable {
 
     init(
         role: String,
+        subrole: String = "",
         title: String = "",
         value: String = "",
         description: String = "",
@@ -50,6 +53,7 @@ struct AXNode: Equatable {
         children: [AXNode] = []
     ) {
         self.role = role
+        self.subrole = subrole
         self.title = title
         self.value = value
         self.description = description
@@ -70,13 +74,28 @@ struct AXWindowTextFormatResult: Equatable {
 /// AXSecureTextField 的密码值脱敏策略（采集时跳过读取，格式化时再做一层防御）。
 enum AXSecureFieldPolicy {
     static let secureRole = "AXSecureTextField"
+    static let secureSubrole = kAXSecureTextFieldSubrole as String
+    /// 需要读取 AXSubrole 判断是否为真实密码框的角色（AppKit 密码框是 AXTextField + AXSecureTextField）。
+    static let subroleSensitiveRoles: Set<String> = [
+        "AXTextField",
+        "AXTextArea",
+        "AXComboBox",
+        "AXSearchField",
+        "AXSecureTextField",
+    ]
 
-    static func shouldSkipValueRead(role: String) -> Bool {
-        AXWindowTextFormatter.normalizeField(role, maxChars: 64) == secureRole
+    static func requiresSubroleCheck(role: String) -> Bool {
+        subroleSensitiveRoles.contains(AXWindowTextFormatter.normalizeField(role, maxChars: 64))
     }
 
-    static func sanitizedValue(role: String, value: String) -> String {
-        shouldSkipValueRead(role: role) ? "" : value
+    static func shouldSkipValueRead(role: String, subrole: String = "") -> Bool {
+        if AXWindowTextFormatter.normalizeField(role, maxChars: 64) == secureRole { return true }
+        if AXWindowTextFormatter.normalizeField(subrole, maxChars: 64) == secureSubrole { return true }
+        return false
+    }
+
+    static func sanitizedValue(role: String, subrole: String = "", value: String) -> String {
+        shouldSkipValueRead(role: role, subrole: subrole) ? "" : value
     }
 }
 
@@ -207,6 +226,7 @@ enum AXWindowTextFormatter {
 
     static func isContentNode(
         role: String,
+        subrole: String = "",
         title: String,
         value: String,
         description: String,
@@ -218,12 +238,12 @@ enum AXWindowTextFormatter {
             return false
         }
         if !normalizeField(title, maxChars: maxFieldChars).isEmpty { return true }
-        let safeValue = AXSecureFieldPolicy.sanitizedValue(role: cleanRole, value: value)
+        let safeValue = AXSecureFieldPolicy.sanitizedValue(role: cleanRole, subrole: subrole, value: value)
         if !normalizeField(safeValue, maxChars: maxFieldChars).isEmpty { return true }
         if !normalizeField(description, maxChars: maxFieldChars).isEmpty { return true }
         if cleanRole == "AXLink" && !normalizeURL(url).isEmpty { return true }
         // 密码框只有脱敏后的值：仍视作内容节点（占一行「密码输入框」提示），但绝不读取/输出密码。
-        if AXSecureFieldPolicy.shouldSkipValueRead(role: cleanRole) && !value.isEmpty { return true }
+        if AXSecureFieldPolicy.shouldSkipValueRead(role: cleanRole, subrole: subrole) && !value.isEmpty { return true }
         return false
     }
 
@@ -247,14 +267,18 @@ enum AXWindowTextFormatter {
     static func formatLine(for node: AXNode, maxFieldChars: Int = defaultMaxFieldChars) -> String {
         let roleRaw = normalizeField(node.role, maxChars: 64)
         let role = roleRaw.isEmpty ? "AXUnknown" : roleRaw
+        let subrole = normalizeField(node.subrole, maxChars: 64)
         if ignoredRoles.contains(role) || containerRoles.contains(role) { return "" }
         let title = normalizeField(node.title, maxChars: maxFieldChars)
         let rawValue = normalizeField(node.value, maxChars: maxFieldChars)
-        let value = normalizeField(AXSecureFieldPolicy.sanitizedValue(role: role, value: rawValue), maxChars: maxFieldChars)
+        let value = normalizeField(
+            AXSecureFieldPolicy.sanitizedValue(role: role, subrole: subrole, value: rawValue),
+            maxChars: maxFieldChars
+        )
         let description = normalizeField(node.description, maxChars: maxFieldChars)
         let url = role == "AXLink" ? normalizeURL(node.url) : ""
 
-        if AXSecureFieldPolicy.shouldSkipValueRead(role: role) {
+        if AXSecureFieldPolicy.shouldSkipValueRead(role: role, subrole: subrole) {
             let label = mergeParts([title, description])
             if !label.isEmpty {
                 return rawValue.isEmpty ? label : "\(label)（已脱敏）"
@@ -724,6 +748,7 @@ struct LiveAXWindowBackend: AXWindowBackend {
     private struct NodeFrame {
         let element: AXUIElement
         let role: String
+        let subrole: String
         let title: String
         let value: String
         let description: String
@@ -765,14 +790,17 @@ struct LiveAXWindowBackend: AXWindowBackend {
             "…（AX 遍历达到时间预算，还有 \(pendingBranches(extra: extra)) 个分支未读取）"
         }
 
-        func readNodeMeta(_ el: AXUIElement) throws -> (role: String, title: String, value: String, description: String, url: String, isContent: Bool) {
+        func readNodeMeta(_ el: AXUIElement) throws -> (role: String, subrole: String, title: String, value: String, description: String, url: String, isContent: Bool) {
             let role = try copyString(el, kAXRoleAttribute as CFString, deadline: deadline, cancellation: cancellation, axTimeout: axTimeout)
             if AXWindowTextFormatter.shouldSkipAttributes(role: role) {
-                return (role, "", "", "", "", false)
+                return (role, "", "", "", "", "", false)
             }
+            let subrole = AXSecureFieldPolicy.requiresSubroleCheck(role: role)
+                ? try copyString(el, kAXSubroleAttribute as CFString, deadline: deadline, cancellation: cancellation, axTimeout: axTimeout)
+                : ""
             let title = try copyString(el, kAXTitleAttribute as CFString, deadline: deadline, cancellation: cancellation, axTimeout: axTimeout)
             let value: String
-            if AXSecureFieldPolicy.shouldSkipValueRead(role: role) {
+            if AXSecureFieldPolicy.shouldSkipValueRead(role: role, subrole: subrole) {
                 value = ""
             } else {
                 value = try copyString(el, kAXValueAttribute as CFString, deadline: deadline, cancellation: cancellation, axTimeout: axTimeout)
@@ -783,12 +811,13 @@ struct LiveAXWindowBackend: AXWindowBackend {
                 : ""
             let isContent = AXWindowTextFormatter.isContentNode(
                 role: role,
+                subrole: subrole,
                 title: title,
                 value: value,
                 description: description,
                 url: url
             )
-            return (role, title, value, description, url, isContent)
+            return (role, subrole, title, value, description, url, isContent)
         }
 
         visited += 1
@@ -797,6 +826,7 @@ struct LiveAXWindowBackend: AXWindowBackend {
         stack.append(NodeFrame(
             element: element,
             role: rootMeta.role,
+            subrole: rootMeta.subrole,
             title: rootMeta.title,
             value: rootMeta.value,
             description: rootMeta.description,
@@ -840,7 +870,7 @@ struct LiveAXWindowBackend: AXWindowBackend {
                     break
                 }
                 visited += 1
-                let meta: (role: String, title: String, value: String, description: String, url: String, isContent: Bool)
+                let meta: (role: String, subrole: String, title: String, value: String, description: String, url: String, isContent: Bool)
                 do {
                     meta = try readNodeMeta(childEl)
                 } catch ReadStop.timeout {
@@ -861,6 +891,7 @@ struct LiveAXWindowBackend: AXWindowBackend {
                 stack.append(NodeFrame(
                     element: childEl,
                     role: meta.role,
+                    subrole: meta.subrole,
                     title: meta.title,
                     value: meta.value,
                     description: meta.description,
@@ -870,6 +901,7 @@ struct LiveAXWindowBackend: AXWindowBackend {
                 let frame = stack.removeLast()
                 let node = AXNode(
                     role: frame.role,
+                    subrole: frame.subrole,
                     title: frame.title,
                     value: frame.value,
                     description: frame.description,
@@ -891,6 +923,7 @@ struct LiveAXWindowBackend: AXWindowBackend {
                 if let collapsed { children.append(collapsed) }
                 collapsed = AXNode(
                     role: frame.role,
+                    subrole: frame.subrole,
                     title: frame.title,
                     value: frame.value,
                     description: frame.description,
