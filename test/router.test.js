@@ -1352,7 +1352,7 @@ test("router.callRouterLLM：模型降级链、强制参数、markdown 围栏容
   assert.equal(seenPayloads.length, 2);
   assert.deepEqual(
     seenPayloads.map((p) => p.payload.model),
-    ["deepseek/deepseek-flash", "volcengine/deepseek-v4.1-flash-1214"]
+    ["opendesign/deepseek-v4.1-flash-1214", "opendesign/deepseek-v4.1-flash-eco-1214"]
   );
   for (const { args, payload, input } of seenPayloads) {
     assert.equal(payload.thinking.type, "disabled");

@@ -61,9 +61,9 @@ const TRADE_CONFIDENCE_MIN = 0.88;
 
 const MAGPIE_DEFAULT_URL = "http://127.0.0.1:3425/v1/chat/completions";
 const MODEL_CHAIN = [
-  "deepseek/deepseek-flash",
-  "volcengine/deepseek-v4.1-flash-1214",
-  "opencode-go/deepseek-v4.1-flash-fast",
+  "opendesign/deepseek-v4.1-flash-1214",
+  "opendesign/deepseek-v4.1-flash-eco-1214",
+  "opendesign/glm-5.3-flash",
 ];
 
 const TRADE_ACTION_WORDS =
