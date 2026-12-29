@@ -38,6 +38,7 @@ test("loadConfig：文件不存在时自动建，写默认值，0644", () => {
   assert.equal(cfg.targetBot, "");
   assert.deepEqual(cfg.entryChats, {});
   assert.equal(cfg.defaultInstruction, DEFAULT_INSTRUCTION);
+  assert.deepEqual(cfg.routerModels, []);
   assert.ok(fs.existsSync(p.config));
   assert.equal(fs.statSync(p.config).mode & 0o777, 0o644);
   assert.deepEqual(JSON.parse(fs.readFileSync(p.config, "utf8")), cfg);
@@ -56,6 +57,24 @@ test("loadConfig：缺键补默认值，未知键原样保留", () => {
   assert.deepEqual(cfg.entryChats, { 主: "c1" });
   assert.equal(cfg.defaultInstruction, DEFAULT_INSTRUCTION);
   assert.equal(cfg.custom, 42);
+});
+
+test("loadConfig：routerModels 可选配置保留数组或逗号分隔字符串，非法类型回退空数组", () => {
+  const env = tmpEnv();
+  const p = paths(env);
+  fs.mkdirSync(env.A2ORCA_HOME, { recursive: true });
+  fs.writeFileSync(
+    p.config,
+    JSON.stringify({ targetBot: "主", entryChats: {}, routerModels: ["vendor/model-a", "vendor/model-b"] })
+  );
+  assert.deepEqual(loadConfig({ env }).routerModels, ["vendor/model-a", "vendor/model-b"]);
+  fs.writeFileSync(
+    p.config,
+    JSON.stringify({ targetBot: "主", entryChats: {}, routerModels: "vendor/model-a, vendor/model-b" })
+  );
+  assert.equal(loadConfig({ env }).routerModels, "vendor/model-a, vendor/model-b");
+  fs.writeFileSync(p.config, JSON.stringify({ targetBot: "主", entryChats: {}, routerModels: { bad: true } }));
+  assert.deepEqual(loadConfig({ env }).routerModels, []);
 });
 
 test("saveConfig：原子写入并保留未知键", () => {

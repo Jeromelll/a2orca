@@ -34,6 +34,7 @@ function defaults() {
     targetBot: DEFAULT_TARGET_BOT,
     entryChats: {},
     defaultInstruction: DEFAULT_INSTRUCTION,
+    routerModels: [],
   };
 }
 
@@ -45,6 +46,11 @@ function fillDefaults(raw) {
   }
   if (!cfg.defaultInstruction || typeof cfg.defaultInstruction !== "string") {
     cfg.defaultInstruction = DEFAULT_INSTRUCTION;
+  }
+  if (cfg.routerModels == null) {
+    cfg.routerModels = [];
+  } else if (!Array.isArray(cfg.routerModels) && typeof cfg.routerModels !== "string") {
+    cfg.routerModels = [];
   }
   return cfg;
 }

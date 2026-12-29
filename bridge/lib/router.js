@@ -5,6 +5,7 @@
 // → Magpie 轻量分类 → 代码硬门（交易双闸 + 五类话题复用策略 + 置信度门槛）→ 四态决策。
 // 任何阶段失败/超时/低置信都静默退回原有通道，不阻塞、不丢单；正文不追加任何路由提示。
 
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync, spawn } = require("node:child_process");
@@ -63,7 +64,8 @@ const TRADE_CONFIDENCE_MIN = 0.88;
 
 const MAGPIE_DEFAULT_URL = "http://127.0.0.1:3425/v1/chat/completions";
 // 2026-12-24 切到 opendesign/* 后 Magpie 把 Open Design 关掉了（off:true），每次 404 约 2ms 速败。
-// 现改为实测可用的三家模型；失败自动降级下一家。可用 A2ORCA_ROUTER_MODELS 逗号分隔显式覆盖。
+// 现改为实测可用的三家模型；失败自动降级下一家。
+// 模型链优先级：A2ORCA_ROUTER_MODELS（逗号分隔） > config.json.routerModels > 默认三家。
 const MODEL_CHAIN = [
   "volcengine/deepseek-v4.1-flash-1214",
   "omp-pass/deepseek/deepseek-v4.1-flash",
@@ -79,14 +81,45 @@ const HOME_PREDICTION_NAMES = new Set([
   "原生普通会话",
 ]);
 
-function resolveModelChain(env = process.env) {
-  const raw = env && env.A2ORCA_ROUTER_MODELS;
-  if (raw == null || !String(raw).trim()) return MODEL_CHAIN.slice();
-  const models = String(raw)
-    .split(",")
-    .map((m) => m.trim())
-    .filter((m) => m && MODEL_ID_RE.test(m));
-  return models.length ? models : MODEL_CHAIN.slice();
+function parseModelList(value) {
+  let raw = value;
+  if (typeof raw === "string") raw = raw.split(",");
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const item of raw) {
+    const model = String(item == null ? "" : item).trim();
+    if (!model || !MODEL_ID_RE.test(model)) continue;
+    if (!out.includes(model)) out.push(model);
+  }
+  return out;
+}
+
+function resolveModelChain(env = process.env, config = undefined) {
+  const envList = parseModelList(env && env.A2ORCA_ROUTER_MODELS);
+  if (envList.length) return envList;
+  let cfg = config;
+  if (cfg === undefined) {
+    // 兼容外部直接调用：只有带显式 HOME/A2ORCA_HOME 的环境才读配置，避免空对象读到真实用户配置。
+    if (env && (env.A2ORCA_HOME || env.HOME)) {
+      try {
+        cfg = readConfig({ env });
+      } catch {
+        cfg = null;
+      }
+    } else {
+      cfg = null;
+    }
+  }
+  const configList = parseModelList(cfg && cfg.routerModels);
+  if (configList.length) return configList;
+  return MODEL_CHAIN.slice();
+}
+
+// 只记录长度与不可逆哈希摘要，绝不把模型输出/用户正文写进路由日志或故障总线。
+function contentDigestSummary(text) {
+  const s = String(text == null ? "" : text);
+  const digest = crypto.createHash("sha256").update(s).digest("hex").slice(0, 16);
+  return `len=${s.length} sha256=${digest}`;
 }
 
 function isHomePredictionName(name) {
@@ -740,7 +773,7 @@ function callRouterLLM({
     if (!response) {
       lastError = "invalid response JSON";
       lastErrorCode = "llm_invalid_json";
-      lastErrorDetail = routerHealth.sanitizeErrorText(`invalid response JSON: ${stdout.slice(0, 160)}`);
+      lastErrorDetail = `invalid response JSON (${contentDigestSummary(stdout)})`;
       attempts.push({ model, ok: false, errorCode: lastErrorCode, errorDetail: lastErrorDetail });
       continue;
     }
@@ -762,7 +795,7 @@ function callRouterLLM({
       lastError = hasText ? "invalid message content JSON" : "empty message content";
       lastErrorCode = hasText ? "llm_invalid_json" : "llm_empty_content";
       lastErrorDetail = hasText
-        ? routerHealth.sanitizeErrorText(`content not valid prediction JSON: ${content.slice(0, 160)}`)
+        ? `invalid prediction JSON content (${contentDigestSummary(content)})`
         : "message content empty";
       attempts.push({ model, ok: false, errorCode: lastErrorCode, errorDetail: lastErrorDetail });
       continue;
@@ -771,7 +804,7 @@ function callRouterLLM({
     if (!normalized.ok) {
       lastError = normalized.error;
       lastErrorCode = "llm_invalid_prediction";
-      lastErrorDetail = routerHealth.sanitizeErrorText(`invalid prediction: ${normalized.error}`);
+      lastErrorDetail = `invalid prediction: ${normalized.error}`;
       attempts.push({ model, ok: false, errorCode: lastErrorCode, errorDetail: lastErrorDetail });
       continue;
     }

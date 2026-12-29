@@ -58,6 +58,7 @@ function defaultState() {
     consecutiveLlmErrors: 0,
     threshold: FAILURE_THRESHOLD,
     thresholdReportedForStreak: false,
+    thresholdReportPending: false,
     lastErrorCode: null,
     lastErrorDetail: null,
     lastErrorAt: null,
@@ -78,6 +79,7 @@ function normalizeState(raw) {
   base.consecutiveLlmErrors = Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
   base.threshold = FAILURE_THRESHOLD;
   base.thresholdReportedForStreak = Boolean(raw.thresholdReportedForStreak);
+  base.thresholdReportPending = Boolean(raw.thresholdReportPending);
   for (const key of [
     "lastErrorCode",
     "lastErrorDetail",
@@ -159,6 +161,7 @@ function recordLlmSuccess({ env = process.env, model = null, now = new Date() } 
         ...prev,
         consecutiveLlmErrors: 0,
         thresholdReportedForStreak: false,
+        thresholdReportPending: false,
         lastErrorCode: null,
         lastErrorDetail: null,
         lastErrorAt: null,
@@ -169,7 +172,7 @@ function recordLlmSuccess({ env = process.env, model = null, now = new Date() } 
       return writeState(env, next);
     });
   } catch {
-    return defaultState();
+    return readState({ env });
   }
 }
 
@@ -254,15 +257,17 @@ function recordLlmFailure({
   model = null,
   outboxId = null,
   now = new Date(),
+  lock = null,
 }) {
   const safeAttempts = normalizeAttempts(attempts);
   const cleanCode = String(errorCode || "llm_error").trim().slice(0, 60) || "llm_error";
   const cleanDetail = sanitizeErrorText(errorDetail, 240);
   const safeModelId = safeModel(model);
+  const acquireLock = typeof lock === "function" ? lock : withDirLock;
   let state = null;
   let shouldReport = false;
   try {
-    state = withDirLock(stateLockPath(env), () => {
+    state = acquireLock(stateLockPath(env), () => {
       const prev = readState({ env });
       const next = {
         ...prev,
@@ -275,16 +280,38 @@ function recordLlmFailure({
       };
       const crossed =
         prev.consecutiveLlmErrors < FAILURE_THRESHOLD &&
+        next.consecutiveLlmErrors >= FAILURE_THRESHOLD;
+      // 上一轮上报超时/非零失败后 thresholdReportedForStreak 会保持 false，
+      // 下一次失败应再次尝试（故障总线自身 6h 冷却去重）；pending 只防并发重复上报。
+      const retryDue =
         next.consecutiveLlmErrors >= FAILURE_THRESHOLD &&
-        !prev.thresholdReportedForStreak;
-      if (crossed) {
+        !prev.thresholdReportedForStreak &&
+        !prev.thresholdReportPending;
+      if ((crossed || retryDue) && !prev.thresholdReportPending) {
         shouldReport = true;
-        next.thresholdReportedForStreak = true;
+        next.thresholdReportPending = true;
+        next.thresholdReportedForStreak = false;
       }
       return writeState(env, next);
     });
   } catch {
-    state = { ...readState({ env }), consecutiveLlmErrors: 1 };
+    // 锁等待失败不能把连续失败计数清回 1：在已落盘状态上保留原计数 + 本次失败，并尽力落盘。
+    const prev = readState({ env });
+    state = {
+      ...prev,
+      consecutiveLlmErrors: prev.consecutiveLlmErrors + 1,
+      lastErrorCode: cleanCode,
+      lastErrorDetail: cleanDetail,
+      lastErrorAt: now.toISOString(),
+      lastModel: safeModelId || prev.lastModel || null,
+      lastAttempts: safeAttempts.slice(0, 12),
+    };
+    shouldReport = false;
+    try {
+      state = writeState(env, state);
+    } catch {
+      /* 落盘也失败时保留内存态；下次失败再继续累计 */
+    }
   }
   appendRouterLog(env, {
     event: "llm_failure",
@@ -306,24 +333,32 @@ function recordLlmFailure({
       attempts: safeAttempts,
       model: safeModelId,
     });
+    const reportOk = Boolean(report && report.ok);
+    const reportError = reportOk ? null : (report && report.error) || "incident_failed";
+    const applyReportState = (base) => ({
+      ...base,
+      // 只有上报成功才把本 streak 标记为已上报；超时/非零失败保持 false 以便下次失败重试。
+      thresholdReportedForStreak: reportOk,
+      thresholdReportPending: false,
+      lastIncidentAt: now.toISOString(),
+      lastIncidentOk: reportOk,
+      lastIncidentError: reportError,
+    });
     try {
-      state = withDirLock(stateLockPath(env), () => {
-        const cur = readState({ env });
-        return writeState(env, {
-          ...cur,
-          lastIncidentAt: now.toISOString(),
-          lastIncidentOk: Boolean(report.ok),
-          lastIncidentError: report.ok ? null : report.error || "incident_failed",
-        });
-      });
+      state = withDirLock(stateLockPath(env), () => writeState(env, applyReportState(readState({ env }))));
     } catch {
-      /* 状态补充失败不影响发送 */
+      // 二次落盘拿不到锁时直接原子写回报告结果，避免 pending 标记残留成幽灵阻塞。
+      try {
+        state = writeState(env, applyReportState(readState({ env })));
+      } catch {
+        state = applyReportState(state || defaultState());
+      }
     }
     appendRouterLog(env, {
       event: "incident_report",
       consecutiveLlmErrors: state.consecutiveLlmErrors,
-      ok: Boolean(report.ok),
-      error: report.ok ? null : report.error || "incident_failed",
+      ok: reportOk,
+      error: reportError,
       errorCode: cleanCode,
     });
   }

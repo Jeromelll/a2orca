@@ -156,9 +156,12 @@ AppShot 的窗口文字通过临时 JSON sidecar 传入（不在 argv 里塞 AX 
 {
   "targetBot": "助理",
   "entryChats": { "助理": "orca agent launch 返回的 outcome.sessionId" },
-  "defaultInstruction": "请按上下文处理，必要时先问我。"
+  "defaultInstruction": "请按上下文处理，必要时先问我。",
+  "routerModels": []
 }
 ```
+
+`routerModels` 可选配置自动路由分类模型链（字符串数组，也兼容逗号分隔字符串）；优先级为环境变量 `A2ORCA_ROUTER_MODELS`（逗号分隔） > `config.json` 的 `routerModels` > 内置默认链（`volcengine/deepseek-v4.1-flash-1214` → `omp-pass/deepseek/deepseek-v4.1-flash` → `fireworks-nexus/accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast`）。空数组、缺省或没有合法模型 ID 时回退默认链；按顺序逐家降级，失败诊断只记安全错误码、模型名、长度/哈希摘要与脱敏后的提供商错误，不记模型输出、用户正文或凭据原文（`logs/router-llm.log`，连续 3 次 `llm_error` 会通过跨 Bot 故障总线上报）。
 
 默认/兜底 Bot 由运行时动态解析：配置里的 `targetBot` 非空且存在于当前 Bot 列表时优先用它；否则若存在名为 `主` 的 Bot 则兼容用它；否则若存在名为 `总管` 的 Bot 则用它（无「主」时优先「总管」）；否则取当前 Bot 列表第一个；列表为空则不发明任何 Bot 名。
 

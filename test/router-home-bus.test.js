@@ -126,6 +126,41 @@ process.stdout.write(JSON.stringify({ ok: true, id: "inc-test" }) + "\\n");
   return file;
 }
 
+// 首次调用按 firstMode 模拟超时或非零失败，第二次起快速成功；记录每次调用的 argv。
+function writeFlakyIncidentStub(
+  dir,
+  { name = "bot-incident-flaky", firstMode = "sleep", sleepMs = 1500, exitCode = 2 } = {}
+) {
+  const file = path.join(dir, name);
+  const counter = path.join(dir, `${name}.count`);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(
+    file,
+    `#!${process.execPath}
+const fs = require("fs");
+const counter = ${JSON.stringify(counter)};
+let n = 0;
+try { n = Number(fs.readFileSync(counter, "utf8")) || 0; } catch {}
+fs.writeFileSync(counter, String(n + 1));
+if (process.env.A2ORCA_INCIDENT_LOG) {
+  fs.appendFileSync(process.env.A2ORCA_INCIDENT_LOG, JSON.stringify({ n, argv: process.argv.slice(2) }) + "\\n");
+}
+if (n === 0) {
+  const mode = ${JSON.stringify(firstMode)};
+  if (mode === "sleep") {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${sleepMs});
+  } else if (mode === "exit") {
+    process.stderr.write("stub incident failure\\n");
+    process.exit(${exitCode});
+  }
+}
+process.stdout.write(JSON.stringify({ ok: true, id: "inc-retry" }) + "\\n");
+`
+  );
+  fs.chmodSync(file, 0o755);
+  return { file, counter };
+}
+
 const argValue = (argv, flag) => {
   const i = argv.indexOf(flag);
   return i < 0 ? undefined : argv[i + 1];
@@ -134,7 +169,8 @@ const argValue = (argv, flag) => {
 // ---------------------------------------------------------------------------
 // 1. 模型链配置与错误分类
 // ---------------------------------------------------------------------------
-test("router 模型链：默认不再含已停用的 opendesign，支持 A2ORCA_ROUTER_MODELS 显式覆盖", () => {
+test("router 模型链：默认不再含已停用的 opendesign，env 覆盖 > config.json.routerModels > 默认", () => {
+  const ctx = setupBots();
   assert.equal(Array.isArray(router.MODEL_CHAIN), true);
   assert.ok(router.MODEL_CHAIN.length >= 2);
   assert.equal(router.MODEL_CHAIN.some((m) => /^opendesign\//.test(m)), false, "opendesign 已在 Magpie 关闭");
@@ -143,6 +179,55 @@ test("router 模型链：默认不再含已停用的 opendesign，支持 A2ORCA_
   // 非法字符过滤，避免环境变量把 prompt/参数塞进 model 字段。
   assert.deepEqual(router.resolveModelChain({ A2ORCA_ROUTER_MODELS: "bad model;rm,ok/model" }), ["ok/model"]);
   assert.deepEqual(router.resolveModelChain({}), router.MODEL_CHAIN);
+
+  // config.json 的 routerModels 入口（数组），支持字符串逗号分隔；空/无效回退默认链。
+  const configPath = path.join(ctx.a2orcaHome, "config.json");
+  const writeCfg = (routerModels) =>
+    fs.writeFileSync(
+      configPath,
+      JSON.stringify({ targetBot: "总管", entryChats: {}, routerModels }, null, 2)
+    );
+  writeCfg(["config/model-a", "config/model-b"]);
+  assert.deepEqual(router.resolveModelChain(ctx.env), ["config/model-a", "config/model-b"]);
+  // env 覆盖优先级高于 config。
+  assert.deepEqual(
+    router.resolveModelChain({ ...ctx.env, A2ORCA_ROUTER_MODELS: "env/model" }),
+    ["env/model"]
+  );
+  writeCfg("config/model-c, bad model");
+  assert.deepEqual(router.resolveModelChain(ctx.env), ["config/model-c"]);
+  writeCfg([]);
+  assert.deepEqual(router.resolveModelChain(ctx.env), router.MODEL_CHAIN);
+  writeCfg(["bad model", ""]);
+  assert.deepEqual(router.resolveModelChain(ctx.env), router.MODEL_CHAIN);
+  // loadConfig 保留 routerModels 字段。
+  writeCfg(["config/model-a"]);
+  const { loadConfig } = require("../bridge/lib/config");
+  assert.deepEqual(loadConfig({ env: ctx.env }).routerModels, ["config/model-a"]);
+
+  // callRouterLLM 真实读取 config.json.routerModels，并让 env 覆盖优先。
+  writeCfg(["config/model-config"]);
+  const seen = [];
+  const curlRunner = (args, opts) => {
+    seen.push(JSON.parse(opts.input).model);
+    return {
+      status: 0,
+      stdout: JSON.stringify({ choices: [{ message: { content: JSON.stringify(basePrediction()) } }] }),
+    };
+  };
+  const resConfig = router.callRouterLLM({ profiles: [], parsed: { instruction: "x" }, env: ctx.env, budgetMs: 1000, curlRunner });
+  assert.equal(resConfig.ok, true);
+  assert.deepEqual(seen, ["config/model-config"]);
+  seen.length = 0;
+  const resEnv = router.callRouterLLM({
+    profiles: [],
+    parsed: { instruction: "x" },
+    env: { ...ctx.env, A2ORCA_ROUTER_MODELS: "env/model-wins" },
+    budgetMs: 1000,
+    curlRunner,
+  });
+  assert.equal(resEnv.ok, true);
+  assert.deepEqual(seen, ["env/model-wins"]);
 });
 
 test("router.callRouterLLM：提供商 404 错误被识别并带脱敏详情，不吞成 empty content", () => {
@@ -657,4 +742,200 @@ test("send：resolveRoute 抛异常（route_exception）也降级 Home，不落�
   } finally {
     router.resolveRoute = original;
   }
+});
+
+// ---------------------------------------------------------------------------
+// 5. 盲审 should-fix 回归：隐私、故障总线超时重试、锁失败保计数
+// ---------------------------------------------------------------------------
+test("隐私：llm_invalid_json / llm_invalid_prediction 不把模型输出或用户正文写进 router-llm.log、routeMeta 或 incident 参数", () => {
+  const t = setupCli();
+  const binDir = path.join(t.root, "privacy-incident-bin");
+  const incident = writeIncidentStub(binDir);
+  const incidentLog = path.join(t.root, "privacy-incident.log");
+  const incidentEnv = {
+    A2ORCA_BOT_INCIDENT_CMD: incident,
+    A2ORCA_INCIDENT_LOG: incidentLog,
+  };
+  const secretBody = "机密：持仓 1200 股 NVDA 成本 88.6";
+  const secretOutputA = "机密：持仓 1200 股 TSLA 成本 410.2";
+  const secretOutputB = "机密：持仓 1200 股 AAPL 成本 201.5";
+  const sendOnce = (extra) => {
+    const r = t.run(
+      ["send", "--new-chat", "--from", "ext:orca-select", "--text", `> ${secretBody}`, "--instruction", "这题怎么做", "--title", "隐私测试"],
+      { ...incidentEnv, ...extra }
+    );
+    assert.equal(r.status, 0, r.stderr);
+  };
+  // 1) 原始响应不是 JSON：secretOutputB 写在无效 stdout 里。
+  sendOnce({ A2ORCA_FAKE_LLM_RAW: `not-json ${secretOutputB}` });
+  // 2) 响应是合法 JSON 但 message.content 不是 JSON：secretOutputA 写在模型输出里。
+  sendOnce({ A2ORCA_FAKE_LLM_CONTENT: `不是 JSON：${secretOutputA}` });
+  // 3) 模型输出是 JSON 但缺 bot（invalid prediction）：secretOutputA 写在 topic_label/reason 里。
+  sendOnce({
+    A2ORCA_FAKE_LLM_CONTENT: JSON.stringify({
+      topic_label: secretOutputA,
+      reason: secretOutputA,
+      search_keywords: [secretOutputA],
+    }),
+  });
+
+  const routerLogPath = path.join(t.a2orcaHome, "logs", "router-llm.log");
+  const routerLog = fs.readFileSync(routerLogPath, "utf8");
+  const sendLog = fs.readFileSync(path.join(t.a2orcaHome, "logs", "send.log"), "utf8");
+  const incidentText = fs.existsSync(incidentLog) ? fs.readFileSync(incidentLog, "utf8") : "";
+  const routeMetas = JSON.stringify(t.outbox().map((e) => e.routeMeta || {}));
+  assert.ok(incidentText.length > 0, "连续 3 次失败应触发 incident stub");
+  for (const [label, text] of [
+    ["router-llm.log", routerLog],
+    ["send.log", sendLog],
+    ["incident 参数", incidentText],
+    ["routeMeta", routeMetas],
+  ]) {
+    for (const secret of [secretBody, secretOutputA, secretOutputB, "机密", "1200 股"]) {
+      assert.equal(text.includes(secret), false, `${label} 不得包含模型输出/用户正文原文：${secret}`);
+    }
+  }
+  assert.ok(routerLog.includes("llm_invalid_json"), "router-llm.log 应有 llm_invalid_json 安全码");
+  assert.ok(routerLog.includes("llm_invalid_prediction"), "router-llm.log 应有 llm_invalid_prediction 安全码");
+  assert.ok(/len=\d+/.test(routerLog), "router-llm.log 应记录内容长度摘要");
+  assert.match(routerLog, /sha256=[0-9a-f]{8,}/);
+  assert.match(incidentText, /llm_invalid_/);
+});
+
+test("router-health：状态锁等待失败时保留原计数+本次失败，不清空为默认状态", () => {
+  const health = require("../bridge/lib/router-health");
+  const ctx = setupBots();
+  const attempts = [
+    {
+      model: "volcengine/deepseek-v4.1-flash-1214",
+      ok: false,
+      errorCode: "llm_http_404",
+      errorDetail: "boom",
+    },
+  ];
+  const base = Date.parse("2026-12-29T04:00:00Z");
+  for (let i = 0; i < 2; i += 1) {
+    health.recordLlmFailure({
+      env: ctx.env,
+      attempts,
+      errorCode: "llm_http_404",
+      errorDetail: "boom",
+      model: "volcengine/deepseek-v4.1-flash-1214",
+      now: new Date(base + i * 1000),
+    });
+  }
+  assert.equal(health.readState({ env: ctx.env }).consecutiveLlmErrors, 2);
+  const failingLock = () => {
+    throw new Error("等锁超时：router-llm-state.lock");
+  };
+  const third = health.recordLlmFailure({
+    env: ctx.env,
+    attempts,
+    errorCode: "llm_http_404",
+    errorDetail: "boom",
+    model: "volcengine/deepseek-v4.1-flash-1214",
+    now: new Date(base + 2000),
+    lock: failingLock,
+  });
+  assert.equal(third.state.consecutiveLlmErrors, 3, "返回值应保留原计数+本次失败");
+  assert.equal(health.readState({ env: ctx.env }).consecutiveLlmErrors, 3, "失败回退也要落盘保留计数");
+  const fourth = health.recordLlmFailure({
+    env: ctx.env,
+    attempts,
+    errorCode: "llm_http_404",
+    errorDetail: "boom",
+    model: "volcengine/deepseek-v4.1-flash-1214",
+    now: new Date(base + 3000),
+    lock: failingLock,
+  });
+  assert.equal(fourth.state.consecutiveLlmErrors, 4);
+  assert.equal(health.readState({ env: ctx.env }).consecutiveLlmErrors, 4);
+  const log = fs
+    .readFileSync(health.routerLogFile(ctx.env), "utf8")
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => JSON.parse(l));
+  assert.equal(log[log.length - 1].consecutiveLlmErrors, 4);
+  assert.equal(log.some((x) => x.event === "incident_report"), false, "锁失败时不在不可靠状态下上报");
+  assert.deepEqual(
+    fs.readdirSync(ctx.a2orcaHome).filter((f) => f.endsWith(".tmp")),
+    [],
+    "不得留下 .tmp 残留"
+  );
+});
+
+test("故障总线：bot-incident 超时/非零失败后清 pending，并允许下一次失败重试上报", () => {
+  // 场景 1：spawnSync 超时（慢 stub 被 SIGKILL）后 thresholdReportedForStreak 不得永久置 true。
+  const ctx = setupBots();
+  const binDir = path.join(ctx.root, "flaky-incident");
+  const { file } = writeFlakyIncidentStub(binDir, { firstMode: "sleep", sleepMs: 1500 });
+  const logFile = path.join(ctx.root, "flaky-incident.log");
+  const env = {
+    ...ctx.env,
+    A2ORCA_BOT_INCIDENT_CMD: file,
+    A2ORCA_INCIDENT_LOG: logFile,
+    A2ORCA_BOT_INCIDENT_TIMEOUT_MS: "250",
+  };
+  const fail = () =>
+    routeOnce(ctx, { instruction: "研究一下敏芯股份", prediction: new Error("boom"), env }).route;
+  const calls = () =>
+    fs
+      .readFileSync(logFile, "utf8")
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => JSON.parse(l));
+  fail();
+  fail();
+  assert.equal(fail().targetKind, "home");
+  let state = JSON.parse(fs.readFileSync(path.join(ctx.a2orcaHome, "router-llm-state.json"), "utf8"));
+  assert.equal(state.consecutiveLlmErrors, 3);
+  assert.equal(state.thresholdReportedForStreak, false, "超时不得把 thresholdReportedForStreak 永久置 true");
+  assert.equal(state.thresholdReportPending, false, "超时后必须清理 pending 标记");
+  assert.equal(state.lastIncidentOk, false);
+  assert.ok(String(state.lastIncidentError || "").length > 0);
+  assert.equal(calls().length, 1);
+  assert.equal(fs.existsSync(path.join(ctx.a2orcaHome, "locks", "router-llm-state.lock")), false);
+
+  // 第 4 次失败：stub 第 2 次快速成功，应重试上报并去掉 thresholdReported 允许后续恢复。
+  fail();
+  state = JSON.parse(fs.readFileSync(path.join(ctx.a2orcaHome, "router-llm-state.json"), "utf8"));
+  assert.equal(calls().length, 2, "下一次失败应重试上报");
+  assert.equal(state.consecutiveLlmErrors, 4);
+  assert.equal(state.thresholdReportedForStreak, true);
+  assert.equal(state.thresholdReportPending, false);
+  assert.equal(state.lastIncidentOk, true);
+  fail();
+  assert.equal(calls().length, 2, "上报成功后同一 streak 不再重复调用");
+
+  // 场景 2：非零退出同样不把本次 streak 永久标记为已上报。
+  const ctx2 = setupBots();
+  const binDir2 = path.join(ctx2.root, "exit-incident");
+  const { file: file2 } = writeFlakyIncidentStub(binDir2, { firstMode: "exit", exitCode: 2 });
+  const logFile2 = path.join(ctx2.root, "exit-incident.log");
+  const env2 = { ...ctx2.env, A2ORCA_BOT_INCIDENT_CMD: file2, A2ORCA_INCIDENT_LOG: logFile2 };
+  const fail2 = () => routeOnce(ctx2, { prediction: new Error("boom2"), env: env2 }).route;
+  const lineCount = () =>
+    fs
+      .readFileSync(logFile2, "utf8")
+      .trim()
+      .split("\n")
+      .filter(Boolean).length;
+  fail2();
+  fail2();
+  fail2();
+  let state2 = JSON.parse(fs.readFileSync(path.join(ctx2.a2orcaHome, "router-llm-state.json"), "utf8"));
+  assert.equal(state2.consecutiveLlmErrors, 3);
+  assert.equal(state2.thresholdReportedForStreak, false);
+  assert.equal(state2.thresholdReportPending, false);
+  assert.equal(state2.lastIncidentOk, false);
+  assert.match(state2.lastIncidentError, /exit_2/);
+  assert.equal(lineCount(), 1);
+  fail2();
+  state2 = JSON.parse(fs.readFileSync(path.join(ctx2.a2orcaHome, "router-llm-state.json"), "utf8"));
+  assert.equal(state2.consecutiveLlmErrors, 4);
+  assert.equal(state2.thresholdReportedForStreak, true);
+  assert.equal(state2.lastIncidentOk, true);
+  assert.equal(lineCount(), 2);
 });
