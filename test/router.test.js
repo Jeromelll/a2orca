@@ -1352,7 +1352,7 @@ test("router.callRouterLLM：模型降级链、强制参数、markdown 围栏容
   assert.equal(seenPayloads.length, 2);
   assert.deepEqual(
     seenPayloads.map((p) => p.payload.model),
-    ["opendesign/deepseek-v4.1-flash-1214", "opendesign/deepseek-v4.1-flash-eco-1214"]
+    router.MODEL_CHAIN.slice(0, 2)
   );
   for (const { args, payload, input } of seenPayloads) {
     assert.equal(payload.thinking.type, "disabled");
@@ -1393,7 +1393,7 @@ test("router.callRouterLLM：模型降级链、强制参数、markdown 围栏容
   assert.ok(prompt.system.includes("交易执行型"));
 });
 
-test("router：LLM 全部失败/超时/非法 JSON → 静默回退主通道（旧行为、degraded=true、无路由正文提示）", () => {
+test("router：LLM 全部失败/超时/非法 JSON → 降级 Home 普通会话（degraded=true、无路由正文提示）", () => {
   const ctx = setupBots();
   // 非法 JSON（用真实 spawnSync curl 路径 + A2ORCA_CURL fake 脚本）。
   const fakeCurl = path.join(ctx.root, "fake-curl-bad");
@@ -1414,13 +1414,14 @@ test("router：LLM 全部失败/超时/非法 JSON → 静默回退主通道（�
     now: Date.parse("2026-12-18T04:00:00Z"),
     deps: { search: () => ({ hits: [] }), ocr: () => "" },
   });
-  assert.equal(route.bot, "主");
+  assert.equal(route.bot, "Home");
   assert.equal(route.mode, "new");
   assert.equal(route.body, body);
   assert.equal(route.subject, "原样标题");
   assert.equal(route.title, null);
   assert.equal(route.chatId, null);
-  assert.equal(route.routeMeta.action, "fallback_main");
+  assert.equal(route.routeMeta.action, "home");
+  assert.equal(route.routeMeta.homeReason, "llm_error");
   assert.equal(route.routeMeta.degraded, true);
   assert.equal(route.routeMeta.llmOk, false);
   assert.equal(route.routeMeta.isTradeOrder, false);
@@ -1429,14 +1430,15 @@ test("router：LLM 全部失败/超时/非法 JSON → 静默回退主通道（�
   assert.ok(route.routeMeta.reason.includes("LLM"));
   assert.equal(/routeMeta|路由/.test(route.body), false);
 
-  // deps.predict 抛错也回退。
+  // deps.predict 抛错也降级 Home。
   const r2 = routeOnce(ctx, { prediction: new Error("timeout") });
-  assert.equal(r2.route.bot, "主");
-  assert.equal(r2.route.routeMeta.action, "fallback_main");
+  assert.equal(r2.route.bot, "Home");
+  assert.equal(r2.route.routeMeta.action, "home");
+  assert.equal(r2.route.routeMeta.homeReason, "llm_error");
   assert.equal(r2.route.routeMeta.degraded, true);
 });
 
-test("router：LLM 超时/OCR+search+LLM 全超时总耗时硬上限 ≤ 6s，且回退主", () => {
+test("router：LLM 超时/OCR+search+LLM 全超时总耗时硬上限 ≤ 6s，且降级 Home", () => {
   const ctx = setupBots();
   const now = Date.parse("2026-12-18T04:00:00Z");
   // 卡住的 fake curl：会睡 8 秒，必须被 LLM ≤4s 预算硬杀。
@@ -1458,8 +1460,9 @@ test("router：LLM 超时/OCR+search+LLM 全超时总耗时硬上限 ≤ 6s，�
     deps: { search: () => ({ hits: [] }), ocr: () => "" },
   });
   const elapsed = Date.now() - t0;
-  assert.equal(route.bot, "主");
-  assert.equal(route.routeMeta.action, "fallback_main");
+  assert.equal(route.bot, "Home");
+  assert.equal(route.routeMeta.action, "home");
+  assert.equal(route.routeMeta.homeReason, "llm_error");
   assert.equal(route.routeMeta.degraded, true);
   assert.ok(elapsed <= 6200, `LLM 超时应受 6s 总预算约束，实际 ${elapsed}ms`);
   assert.ok(route.routeMeta.llmMs >= 3000, `LLM 应吃到大部分 4s 预算，实际 ${route.routeMeta.llmMs}ms`);
@@ -1495,7 +1498,8 @@ test("router：LLM 超时/OCR+search+LLM 全超时总耗时硬上限 ≤ 6s，�
   assert.equal(route2.routeMeta.ocrUsed, true);
   assert.ok(route2.routeMeta.ocrMs <= 1400, `OCR 应 ≤1.2s，实际 ${route2.routeMeta.ocrMs}`);
   assert.ok(elapsed2 <= 6200, `三阶段总耗时必须 ≤6s，实际 ${elapsed2}ms`);
-  assert.equal(route2.bot, "主");
+  assert.equal(route2.bot, "Home");
+  assert.equal(route2.routeMeta.action, "home");
   assert.equal(route2.routeMeta.degraded, true);
 });
 
@@ -1545,9 +1549,9 @@ test("router：新会话标题规范化为 [topicLabel] 核心议题（总长 �
   assert.equal(r.route.mode, "entry");
   assert.equal(r.route.title, null);
 
-  // LLM 失败：不生成规范标题。
+  // LLM 失败：不生成规范标题，降级 Home。
   r = routeOnce(ctx, { prediction: new Error("down"), now });
-  assert.equal(r.route.bot, "主");
+  assert.equal(r.route.bot, "Home");
   assert.equal(r.route.title, null);
   assert.equal(r.route.mode, "new");
 });
@@ -1555,21 +1559,24 @@ test("router：新会话标题规范化为 [topicLabel] 核心议题（总长 �
 test("router：低置信 (<0.60) / 未知 Bot / 交易 Bot 同主题降级；显式新 Bot 直达 Eggbot", () => {
   const ctx = setupBots();
   const now = Date.parse("2026-12-18T04:00:00Z");
-  // 非交易 Bot 低置信 → 主。
+  // 非交易 Bot 低置信 → Home。
   let r = routeOnce(ctx, {
     prediction: basePrediction({ bot: "投研｜研究执行", confidence: 0.59, topic_label: "研究" }),
     now,
   });
-  assert.equal(r.route.bot, "主");
-  assert.equal(r.route.routeMeta.action, "fallback_main");
+  assert.equal(r.route.bot, "Home");
+  assert.equal(r.route.routeMeta.action, "home");
+  assert.equal(r.route.routeMeta.homeReason, "low_confidence");
   assert.match(r.route.routeMeta.gateNote, /LOW_CONF_FALLBACK/);
 
-  // 未知 Bot → 主。
+  // 未知 Bot → Home。
   r = routeOnce(ctx, {
     prediction: basePrediction({ bot: "不存在的Bot", confidence: 0.95, topic_label: "研究" }),
     now,
   });
-  assert.equal(r.route.bot, "主");
+  assert.equal(r.route.bot, "Home");
+  assert.equal(r.route.routeMeta.action, "home");
+  assert.equal(r.route.routeMeta.homeReason, "unknown_bot");
   assert.match(r.route.routeMeta.gateNote, /UNKNOWN_BOT/);
 
   // 交易 Bot 被闸降级且 instruction 含 做空/避一避/机会/空间/估值 → 研究执行。
@@ -2392,10 +2399,10 @@ test("CLI 集成：显式 @Bot/@新会话 覆盖生效并写入 routeMeta.overri
     topic_label: "新专题Gamma",
     search_keywords: ["gamma"],
   });
-  const day = (d) => new Date(2026, 11, d, 10, 0, 0).getTime();
   const store = topics.loadTopics({ env: t.env });
-  topics.recordUnassigned(store, { topicLabel: "新专题Gamma", keywords: ["gamma"], now: day(14) });
-  topics.recordUnassigned(store, { topicLabel: "新专题Gamma", keywords: ["gamma"], now: day(15) });
+  const nowMs = Date.now();
+  topics.recordUnassigned(store, { topicLabel: "新专题Gamma", keywords: ["gamma"], now: nowMs - 2 * 24 * 3600 * 1000 });
+  topics.recordUnassigned(store, { topicLabel: "新专题Gamma", keywords: ["gamma"], now: nowMs - 24 * 3600 * 1000 });
   topics.saveTopics(store, { env: t.env });
 
   const r = t.run(
@@ -2505,7 +2512,9 @@ test("router：LLM 失败时显式建 Bot 仍直达 Eggbot；缺 Eggbot 时回�
     now,
   });
   assert.notEqual(r.route.bot, "Eggbot");
-  assert.equal(r.route.routeMeta.action, "fallback_main");
+  assert.equal(r.route.bot, "Home");
+  assert.equal(r.route.routeMeta.action, "home");
+  assert.equal(r.route.routeMeta.homeReason, "llm_error");
 
   // CLI 集成：Magpie 返回非法预测也算 LLM 挂掉，仍直达 Eggbot。
   const t = setupCli();
@@ -2690,7 +2699,7 @@ test("router：normalizeSearchHits 丢弃无 Bot 映射和超过 30 天的命中
   assert.equal(out[0].lastSnippet, "负分保留片段");
 });
 
-test("router：交易闸降级到研究执行时若 profiles 缺该 Bot 回退主", () => {
+test("router：交易闸降级到研究执行时若 profiles 缺该 Bot 回退 Home", () => {
   const ctx = setupBots(["主", "投研｜交易执行", "Eggbot"]);
   const now = Date.parse("2026-12-18T04:00:00Z");
   const r = routeOnce(ctx, {
@@ -2703,7 +2712,9 @@ test("router：交易闸降级到研究执行时若 profiles 缺该 Bot 回退�
     }),
     now,
   });
-  assert.equal(r.route.bot, "主");
+  assert.equal(r.route.bot, "Home");
+  assert.equal(r.route.routeMeta.action, "home");
+  assert.equal(r.route.routeMeta.homeReason, "trade_gate_blocked");
   assert.equal(r.route.routeMeta.isTradeOrder, false);
   assert.match(r.route.routeMeta.gateNote, /TRADE_GATE_BLOCKED/);
 });
@@ -3233,10 +3244,11 @@ test("CLI 集成：路由前先落 pending outbox，成功/路由异常/发送�
       assert.equal(entries.length, 1);
       const entry = entries[0];
       assert.equal(entry.status, "sent");
-      assert.equal(entry.bot, "主");
+      assert.equal(entry.bot, "Home");
       assert.ok(entry.body.includes("> 异常正文"));
       assert.equal(entry.chatId, "chat-route-error");
-      assert.equal(entry.routeMeta, undefined);
+      assert.equal(entry.routeMeta.action, "home");
+      assert.equal(entry.routeMeta.homeReason, "route_exception");
     }
 
     // 3) 路由后发送失败：仍是同一条 outbox，失败保留正文。

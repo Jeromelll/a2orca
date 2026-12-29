@@ -215,7 +215,8 @@ function resolveFrom({ from } = {}) {
 // 新通道：直接调 orca agent launch/send，在目标 bot 的主目录里开普通结构化聊天会话。
 // 不再走 orchestration send --to bot:...，因为服务端会自动注入回信通道指令，
 // Bot 一调用就报 terminal_not_found。
-function agentLaunchArgv({ bot, agent, home, prompt }) {
+function agentLaunchArgv({ bot, agent, home, worktree, prompt }) {
+  const selector = String(worktree || (home ? `path:${home}` : "")).trim();
   return [
     "agent",
     "launch",
@@ -224,7 +225,7 @@ function agentLaunchArgv({ bot, agent, home, prompt }) {
     "--agent",
     String(agent),
     "--worktree",
-    `path:${home}`,
+    selector,
     "--surface",
     "chat",
     "--prompt",
@@ -394,8 +395,8 @@ function launchOutcomeError(outcome, result) {
   return `该 bot/agent 无法以 chat 模式启动（${detail.join("，")}），未记为已派活；请在 Orca 里确认是否开了终端会话`;
 }
 
-function launchOnce({ bin, bot, agent, home, prompt, env, timeoutMs, budget, retryLaunchId }) {
-  const baseArgv = agentLaunchArgv({ bot, agent, home, prompt });
+function launchOnce({ bin, bot, agent, home, worktree, prompt, env, timeoutMs, budget, retryLaunchId }) {
+  const baseArgv = agentLaunchArgv({ bot, agent, home, worktree, prompt });
   const argv = retryLaunchId ? [...baseArgv, "--retry-launch", String(retryLaunchId)] : baseArgv;
   const call = nextCallTimeout(budget || (timeoutMs ? createBudget({ timeoutMs }) : null));
   if (!call.ok) {
@@ -624,6 +625,29 @@ function attemptDelivery(opts) {
   const state = { attempts: 0 };
 
   const launch = (retryLaunchId) => {
+    if (opts.home && typeof opts.home === "object") {
+      const home = opts.home;
+      const selector = String(home.worktree || home.folderId || (home.path ? `path:${home.path}` : "")).trim();
+      if (!selector) {
+        return {
+          ok: false,
+          error: "Home 普通会话缺少 folder workspace 选择器，拒绝落回 Bot",
+          nonRetryable: true,
+          failureKind: "nonRetryable",
+        };
+      }
+      return launchOnce({
+        bin,
+        bot: home.label || "Home",
+        agent: home.agent || "pi",
+        home: null,
+        worktree: selector,
+        prompt,
+        env,
+        budget,
+        retryLaunchId,
+      });
+    }
     const info = resolveBot({ bot, env });
     if (!info.ok) {
       return {
@@ -850,6 +874,7 @@ function deliver({
   notify,
   routeMeta = null,
   routeTitle = null,
+  home = null,
   entry: existingEntry = null,
 }) {
   const routeFields = {};
@@ -892,6 +917,7 @@ function deliver({
       from: ctx.from,
       env: ctx.env,
       budget: ctx.budget,
+      home,
     });
   } catch (e) {
     run = { ok: false, error: compactError(e && e.message), attempts: 1 };
@@ -1030,6 +1056,8 @@ function processEntry({ entry, env, notify, opts = {} }) {
   let routeMeta = null;
   let routeTitle = null;
   let routeChatId = null;
+  let targetKind = "bot";
+  let homeTarget = null;
   let fallbackInfo = preFallback;
 
   if (ctx.env.A2ORCA_ROUTING === "off") {
@@ -1055,10 +1083,14 @@ function processEntry({ entry, env, notify, opts = {} }) {
         env: ctx.env,
         budget: ctx.budget,
         bin: ctx.bin,
+        outboxId: id,
       });
       if (route) {
         const meta = route.routeMeta && typeof route.routeMeta === "object" ? route.routeMeta : null;
         if (meta && meta.botFallback) fallbackInfo = meta.botFallback;
+        const isHomeRoute = Boolean(
+          route.targetKind === "home" || (meta && (meta.action === "home" || meta.target === "home"))
+        );
         routeOutcome = {
           action: (meta && meta.action) || route.action || null,
           skipped: Boolean(route.skipped),
@@ -1068,88 +1100,155 @@ function processEntry({ entry, env, notify, opts = {} }) {
           degraded: Boolean(meta && meta.degraded),
           totalMs: meta && meta.totalMs != null ? meta.totalMs : null,
           llmOk: meta && typeof meta.llmOk === "boolean" ? meta.llmOk : null,
+          ...(meta && meta.target ? { target: meta.target } : {}),
+          ...(meta && meta.homeReason ? { homeReason: meta.homeReason } : {}),
+          ...(meta && meta.llmErrorCode ? { llmErrorCode: meta.llmErrorCode } : {}),
+          ...(meta && Number.isInteger(meta.llmAttempts) ? { llmAttempts: meta.llmAttempts } : {}),
+          ...(meta && (meta.llmModel || meta.model) ? { llmModel: meta.llmModel || meta.model } : {}),
           ...logBotFields(fallbackInfo || preFallback, rawRequested),
         };
-        // skipped 只表示「不切换路由/复用目标」；显式标记 applyOverrides 时
-        // （entry + @<默认 Bot> 返回 skipped）仍应用去 token 后的 bot/subject/body/mode。
-        // 但 bot 始终取路由校验后的结果，绝不把不存在的 Bot 写回投递目标。
-        const applyFields = !route.skipped || route.applyOverrides === true;
-        if (route.bot) bot = String(route.bot).trim() || bot;
-        if (applyFields) {
-          if (route.mode === "new" || route.mode === "entry") mode = route.mode;
-          if (route.subject != null && String(route.subject).trim()) subject = String(route.subject).trim();
-          if (route.body != null) body = String(route.body);
-        }
-        if (!route.skipped) {
-          routeMeta = meta;
-          routeTitle = route.title || null;
-          routeChatId = route.chatId || null;
+        if (isHomeRoute) {
+          targetKind = "home";
+          homeTarget = route.home || (meta && meta.home) || null;
+          bot = String(route.bot || (meta && meta.targetLabel) || "Home").trim() || "Home";
+          mode = "new";
+          if (!route.skipped) {
+            routeMeta = meta;
+            routeTitle = route.title || null;
+            routeChatId = null;
+          }
+        } else {
+          // skipped 只表示「不切换路由/复用目标」；显式标记 applyOverrides 时
+          // （entry + @<默认 Bot> 返回 skipped）仍应用去 token 后的 bot/subject/body/mode。
+          // 但 bot 始终取路由校验后的结果，绝不把不存在的 Bot 写回投递目标。
+          const applyFields = !route.skipped || route.applyOverrides === true;
+          if (route.bot) bot = String(route.bot).trim() || bot;
+          if (applyFields) {
+            if (route.mode === "new" || route.mode === "entry") mode = route.mode;
+            if (route.subject != null && String(route.subject).trim()) subject = String(route.subject).trim();
+            if (route.body != null) body = String(route.body);
+          }
+          if (!route.skipped) {
+            routeMeta = meta;
+            routeTitle = route.title || null;
+            routeChatId = route.chatId || null;
+          }
         }
       }
     } catch (e) {
-      routeOutcome = {
-        action: "error",
-        skipped: false,
-        reason: "route_exception",
-        error: compactError((e && e.message) || e),
-        errorCode: "route_exception",
-        ...logBotFields(preFallback, rawRequested),
-      };
+      // 路由本身抛异常（route_exception）也一律降级 Home 普通会话，绝不落回总管。
+      let fallback = null;
+      try {
+        fallback = router.buildHomeFallbackRoute({
+          env: ctx.env,
+          subject: requestedSubject,
+          body: requestedBody,
+          mainBot: String(config.targetBot || requestedBot || (preFallback && preFallback.resolved) || "").trim(),
+          reason: "route_exception",
+        });
+      } catch {
+        fallback = null;
+      }
+      if (fallback) {
+        targetKind = "home";
+        homeTarget = fallback.home;
+        bot = fallback.bot;
+        mode = "new";
+        routeMeta = fallback.routeMeta;
+        routeTitle = fallback.title;
+        routeChatId = null;
+        routeOutcome = {
+          action: "home",
+          skipped: false,
+          reason: "route_exception",
+          deliveryAction: "home",
+          degraded: true,
+          llmOk: false,
+          target: "home",
+          homeReason: "route_exception",
+          ...logBotFields(fallbackInfo || preFallback, rawRequested),
+        };
+      } else {
+        routeOutcome = {
+          action: "error",
+          skipped: false,
+          reason: "route_exception",
+          error: compactError((e && e.message) || e),
+          errorCode: "route_exception",
+          ...logBotFields(preFallback, rawRequested),
+        };
+      }
     }
     appendSendLog(ctx.env, { event: "route", outboxId: id, ...routeOutcome, bot, mode });
   }
 
   // 最后再校验一次目标 Bot：防止任何路径把不存在的 Bot 交给投递层。
-  const finalCheck = resolveAvailableBot({
-    requested: bot,
-    env: ctx.env,
-    profiles,
-    configured: config.targetBot,
-  });
-  if (!finalCheck.bot) {
-    const error = "没有可用的 Bot：请先在 Orca 创建 Bot，或用 a2orca target <bot> 指定默认目标 Bot";
-    outbox.updateEntry(ctx.paths.outbox, id, { status: "failed", error, attempts: 0 });
-    if (shouldNotify) {
+  // Home 普通会话不是 Bot：跳过 Bot 校验/入口会话/话题复用，直接准备独立新会话投递。
+  let resolved;
+  let release = null;
+  if (targetKind === "home") {
+    if (!homeTarget) {
       try {
-        notifyFailure(error, { env: ctx.env });
+        homeTarget = router.buildHomeFallbackRoute({ env: ctx.env, subject, body }).home;
       } catch {
-        /* ignore */
+        homeTarget = null;
       }
     }
-    appendSendLog(ctx.env, {
-      event: "delivery",
-      outboxId: id,
-      ok: false,
-      status: "failed",
-      bot: "",
-      mode,
-      attempts: 0,
-      error,
-      errorCode: "no_bot",
-      ...logBotFields(fallbackInfo || preFallback, rawRequested),
+    bot = String(bot || "Home").trim() || "Home";
+    mode = "new";
+    resolved = { chat: null, mode: "new", reused: false };
+  } else {
+    const finalCheck = resolveAvailableBot({
+      requested: bot,
+      env: ctx.env,
+      profiles,
+      configured: config.targetBot,
     });
-    return { ok: false, queued: true, error, outboxId: id, attempts: 0 };
-  }
-  if (finalCheck.fallback) {
-    const finalFallback = fallbackRecord(finalCheck);
-    if (finalFallback) fallbackInfo = fallbackInfo || finalFallback;
-    if (routeMeta) withBotFallback(routeMeta, finalFallback);
-  }
-  bot = finalCheck.bot;
+    if (!finalCheck.bot) {
+      const error = "没有可用的 Bot：请先在 Orca 创建 Bot，或用 a2orca target <bot> 指定默认目标 Bot";
+      outbox.updateEntry(ctx.paths.outbox, id, { status: "failed", error, attempts: 0 });
+      if (shouldNotify) {
+        try {
+          notifyFailure(error, { env: ctx.env });
+        } catch {
+          /* ignore */
+        }
+      }
+      appendSendLog(ctx.env, {
+        event: "delivery",
+        outboxId: id,
+        ok: false,
+        status: "failed",
+        bot: "",
+        mode,
+        attempts: 0,
+        error,
+        errorCode: "no_bot",
+        ...logBotFields(fallbackInfo || preFallback, rawRequested),
+      });
+      return { ok: false, queued: true, error, outboxId: id, attempts: 0 };
+    }
+    if (finalCheck.fallback) {
+      const finalFallback = fallbackRecord(finalCheck);
+      if (finalFallback) fallbackInfo = fallbackInfo || finalFallback;
+      if (routeMeta) withBotFallback(routeMeta, finalFallback);
+    }
+    bot = finalCheck.bot;
 
-  // 话题复用（routeChatId）直接走 agent send --id，忽略原 entry 会话；其它情况沿用 resolveChat。
-  let resolved = routeChatId
-    ? { chat: routeChatId, mode: "new", reused: true }
-    : resolveChat({ config, bot, mode });
-  const release = resolved.chat ? null : lockEntrySession({ ctx, bot, mode });
-  if (release) {
-    // 等锁期间别的进程可能已把入口会话写进配置：先读最新，再决定建不建。
-    try {
-      resolved = routeChatId
-        ? { chat: routeChatId, mode: "new", reused: true }
-        : resolveChat({ config: loadConfig({ env: ctx.env }), bot, mode });
-    } catch {
-      /* 读不到就按当前判断走 */
+    // 话题复用（routeChatId）直接走 agent send --id，忽略原 entry 会话；其它情况沿用 resolveChat。
+    resolved = routeChatId
+      ? { chat: routeChatId, mode: "new", reused: true }
+      : resolveChat({ config, bot, mode });
+    release = resolved.chat ? null : lockEntrySession({ ctx, bot, mode });
+    if (release) {
+      // 等锁期间别的进程可能已把入口会话写进配置：先读最新，再决定建不建。
+      try {
+        resolved = routeChatId
+          ? { chat: routeChatId, mode: "new", reused: true }
+          : resolveChat({ config: loadConfig({ env: ctx.env }), bot, mode });
+      } catch {
+        /* 读不到就按当前判断走 */
+      }
     }
   }
 
@@ -1161,6 +1260,10 @@ function processEntry({ entry, env, notify, opts = {} }) {
     chatMode: mode,
     chatId: resolved.chat || null,
   };
+  if (targetKind === "home") {
+    routedFields.targetKind = "home";
+    if (homeTarget) routedFields.home = homeTarget;
+  }
   if (routeMeta) routedFields.routeMeta = routeMeta;
   if (routeTitle) {
     routedFields.routeTitle = routeTitle;
@@ -1186,6 +1289,7 @@ function processEntry({ entry, env, notify, opts = {} }) {
         notify: shouldNotify,
         routeMeta,
         routeTitle,
+        home: targetKind === "home" ? homeTarget : null,
         entry: routedEntry,
       });
     } catch (e) {
@@ -1456,20 +1560,31 @@ function processRetryEntry({ entry, env, opts = {} }) {
   const config = loadConfig({ env: ctx.env });
   const profiles = loadBotProfiles({ env: ctx.env });
   const routeMeta = entry.routeMeta && typeof entry.routeMeta === "object" ? entry.routeMeta : null;
+  const isHomeEntry = Boolean(
+    entry.targetKind === "home" ||
+      (routeMeta && (routeMeta.action === "home" || routeMeta.target === "home"))
+  );
   const rawRequested =
     String(entry.requestedBot || entry.bot || (routeMeta && routeMeta.bot) || "").trim() ||
     String(config.targetBot || "").trim();
-  const botCheck = resolveAvailableBot({
-    requested: rawRequested,
-    env: ctx.env,
-    profiles,
-    configured: config.targetBot,
-  });
-  const bot = botCheck.bot;
-  const fallbackInfo = fallbackRecord(botCheck);
+  let bot;
+  let fallbackInfo = null;
+  if (isHomeEntry) {
+    bot = String(entry.bot || "Home").trim() || "Home";
+  } else {
+    const botCheck = resolveAvailableBot({
+      requested: rawRequested,
+      env: ctx.env,
+      profiles,
+      configured: config.targetBot,
+    });
+    bot = botCheck.bot;
+    fallbackInfo = fallbackRecord(botCheck);
+  }
   const routedAction = routeMeta && ["reuse", "new", "egg_bot", "suggest_bot"].includes(routeMeta.action);
-  const intent =
-    entry.chatMode === "new"
+  const intent = isHomeEntry
+    ? "new"
+    : entry.chatMode === "new"
       ? "new"
       : entry.chatMode === "entry"
         ? "entry"
@@ -1478,6 +1593,17 @@ function processRetryEntry({ entry, env, opts = {} }) {
           : "entry";
   const routeTitle =
     entry.routeTitle || entry.title || (routeMeta && routeMeta.title) || null;
+  let homeTarget = null;
+  if (isHomeEntry) {
+    homeTarget = entry.home || (routeMeta && routeMeta.home) || null;
+    if (!homeTarget) {
+      try {
+        homeTarget = router.buildHomeFallbackRoute({ env: ctx.env, subject: entry.subject, body: entry.body }).home;
+      } catch {
+        homeTarget = null;
+      }
+    }
+  }
   if (!bot) {
     const error = "没有可用的 Bot：请先在 Orca 创建 Bot，或用 a2orca target <bot> 指定默认目标 Bot";
     outbox.updateEntry(ctx.paths.outbox, entry.id, { status: "failed", error });
@@ -1509,14 +1635,17 @@ function processRetryEntry({ entry, env, opts = {} }) {
 
   // entry 模式用配置里最新的 entryChats[bot]；
   // new 模式若 outbox 已有非空 chatId 则优先复用它，避免重发时重复建出多余的空会话。
+  // Home 普通会话永远开新会话，绝不复用旧 chatId。
   const existingNewChat =
-    intent === "new"
+    !isHomeEntry && intent === "new"
       ? String(entry.chatId || (routeMeta && routeMeta.reuseChatId) || "").trim()
       : "";
-  let resolved = existingNewChat
-    ? { chat: existingNewChat, mode: "new" }
-    : resolveChat({ config, bot, mode: intent });
-  const release = resolved.chat ? null : lockEntrySession({ ctx, bot, mode: intent });
+  let resolved = isHomeEntry
+    ? { chat: null, mode: "new", reused: false }
+    : existingNewChat
+      ? { chat: existingNewChat, mode: "new" }
+      : resolveChat({ config, bot, mode: intent });
+  const release = isHomeEntry || resolved.chat ? null : lockEntrySession({ ctx, bot, mode: intent });
   if (release) {
     try {
       resolved = resolveChat({ config: loadConfig({ env: ctx.env }), bot, mode: intent });
@@ -1538,6 +1667,7 @@ function processRetryEntry({ entry, env, opts = {} }) {
       from,
       env: ctx.env,
       budget: ctx.budget,
+      home: isHomeEntry ? homeTarget : null,
     });
   } catch (e) {
     run = { ok: false, error: compactError(e && e.message), attempts: 1 };

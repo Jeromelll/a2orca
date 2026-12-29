@@ -15,6 +15,8 @@ const { readConfig } = require("./config");
 const { findOrca, runOrcaJson } = require("./orca");
 const topics = require("./topics");
 const { shouldUseOCR, recognizeImage, DEICTIC_RE } = require("./ocr");
+const { resolveHomeTarget } = require("./home-workspace");
+const routerHealth = require("./router-health");
 
 // 专职 Bot 只按名称关键词/模式识别，不依赖固定全名；不存在对应 Bot 时角色为 null。
 // 兼容 Jerome 现有命名（投研｜交易执行 / 研究执行 / 周会 / Eggbot 等）。
@@ -60,11 +62,38 @@ const LOW_CONFIDENCE_MIN = 0.60;
 const TRADE_CONFIDENCE_MIN = 0.88;
 
 const MAGPIE_DEFAULT_URL = "http://127.0.0.1:3425/v1/chat/completions";
+// 2026-12-24 切到 opendesign/* 后 Magpie 把 Open Design 关掉了（off:true），每次 404 约 2ms 速败。
+// 现改为实测可用的三家模型；失败自动降级下一家。可用 A2ORCA_ROUTER_MODELS 逗号分隔显式覆盖。
 const MODEL_CHAIN = [
-  "opendesign/deepseek-v4.1-flash-1214",
-  "opendesign/deepseek-v4.1-flash-eco-1214",
-  "opendesign/glm-5.3-flash",
+  "volcengine/deepseek-v4.1-flash-1214",
+  "omp-pass/deepseek/deepseek-v4.1-flash",
+  "fireworks-nexus/accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast",
 ];
+const MODEL_ID_RE = /^[A-Za-z0-9._/-]{1,160}$/;
+const HOME_TARGET_NAME = "Home";
+const HOME_PREDICTION_NAMES = new Set([
+  "home",
+  "__home__",
+  "Home 普通会话",
+  "普通会话",
+  "原生普通会话",
+]);
+
+function resolveModelChain(env = process.env) {
+  const raw = env && env.A2ORCA_ROUTER_MODELS;
+  if (raw == null || !String(raw).trim()) return MODEL_CHAIN.slice();
+  const models = String(raw)
+    .split(",")
+    .map((m) => m.trim())
+    .filter((m) => m && MODEL_ID_RE.test(m));
+  return models.length ? models : MODEL_CHAIN.slice();
+}
+
+function isHomePredictionName(name) {
+  const text = String(name == null ? "" : name).trim();
+  if (!text) return false;
+  return HOME_PREDICTION_NAMES.has(text) || HOME_PREDICTION_NAMES.has(text.toLowerCase());
+}
 
 const TRADE_ACTION_WORDS =
   "买|卖|加仓|减仓|平仓|清仓|建仓|开仓|做多|做空|下单|撤单|挂单|补仓|保证金|条件单|成交|止损|止盈|开空|开多";
@@ -351,6 +380,7 @@ function buildRouterPrompt({
     profileList.length > 0
       ? profileList.map((b) => `- ${b.name}: ${b.summary || ""}`).join("\n")
       : "- （当前没有可用的 Bot）";
+  const homeLine = `- ${HOME_TARGET_NAME}: Orca 原生普通会话（不是 Bot；低置信度、探索性/无明确指向的开放提问选它，每次新开独立会话）`;
   const candLines = candidates.length
     ? candidates
         .map((c) => {
@@ -412,7 +442,7 @@ function buildRouterPrompt({
   }
   if (resolvedRoles.exam) {
     specialistRules.push(
-      `   - HKSI/专业投资者/持牌代表/小册子/卷一/审裁处/考试题 →「${resolvedRoles.exam}」；`
+      `   - HKSI/专业投资者/持牌代表/小册子/卷[一二三四五六七八九十\\d]+/审裁处/考试题/备考 →「${resolvedRoles.exam}」；`
     );
   }
   if (resolvedRoles.contest) specialistRules.push(`   - 比赛/赏金适不适合参加 →「${resolvedRoles.contest}」；`);
@@ -428,7 +458,7 @@ function buildRouterPrompt({
     );
   }
   specialistRules.push(
-    `   - 只允许输出「可用 Bot 名录」里真实存在的 Bot 名称；其余情况一律回退到「${fallbackName}」。`
+    `   - 只允许输出「可用 Bot 名录」里真实存在的 Bot 名称或 ${HOME_TARGET_NAME}；不得编造不存在的 Bot。`
   );
 
   const topicRules = [
@@ -451,9 +481,10 @@ function buildRouterPrompt({
 
 ## 可用 Bot 名录
 ${botLines}
+${homeLine}
 
 ## 关键路由规则
-1. 优先路由到职责明确匹配的专职 Bot；不确定、跨领域综合、纯个人杂务（鼠标/信用卡/退款/VPN/通用问答/网站前端改版）或低置信度时路由到「${fallbackName}」。
+1. 优先路由到职责明确匹配的专职 Bot；不确定、探索性、无明确指向的开放提问/随口问答，或没有高置信度匹配时，bot 填「${HOME_TARGET_NAME}」（Orca 原生普通会话，不是 Bot）。只有主人明确跨多 Bot 统筹/协调，或纯个人事务时，才路由到「${fallbackName}」。绝不能因为「不确定/没把握」就回退到「${fallbackName}」。
 2. 【交易执行红线】
 ${roleRules.join("\n")}
 3. 【专业域区分】
@@ -551,6 +582,53 @@ function defaultCurlArgs({ url, token, timeoutMs }) {
   ];
 }
 
+function classifyProviderError(response) {
+  const err = response && typeof response === "object" ? response.error : null;
+  if (!err) return null;
+  const message = typeof err === "string" ? err : String(err.message || err.error || "");
+  const type = typeof err === "object" ? String(err.type || err.code || "") : "";
+  const combo = `${type} ${message}`;
+  const statusMatch = /(?:HTTP\s*|\()(\d{3})\b/i.exec(combo);
+  let errorCode = "llm_provider_error";
+  if (/not[_\s-]?found|model[^\n]{0,30}(?:not found|unknown|not served)/i.test(combo) || /switched off|is not served|does not exist|unknown model/i.test(combo)) {
+    errorCode = "llm_model_unavailable";
+  } else if (statusMatch) {
+    errorCode = `llm_http_${statusMatch[1]}`;
+  } else if (/permission|unauthori[sz]ed|forbidden/i.test(type) || /insufficient|quota|exhausted|permission|unauthori[sz]ed/i.test(message)) {
+    errorCode = "llm_quota_or_permission";
+  } else if (/rate[_\s-]?limit/i.test(type) || /rate limit/i.test(message)) {
+    errorCode = "llm_rate_limit";
+  }
+  const detailRaw = [type ? `type=${type}` : "", message].filter(Boolean).join(": ");
+  const errorDetail = routerHealth.sanitizeErrorText(
+    detailRaw || (() => {
+      try {
+        return JSON.stringify(err);
+      } catch {
+        return String(err);
+      }
+    })(),
+    240
+  );
+  return { errorCode, errorDetail };
+}
+
+function classifyRunFailure(run) {
+  const err = run && run.error;
+  if (err) {
+    const code = String(err.code || "");
+    const msg = err.message || code || String(err);
+    if (code === "ETIMEDOUT" || /timed?\s*out/i.test(String(msg))) {
+      return { errorCode: "llm_timeout", errorDetail: routerHealth.sanitizeErrorText(msg) };
+    }
+    return { errorCode: "llm_network_error", errorDetail: routerHealth.sanitizeErrorText(msg) };
+  }
+  if (run && run.signal) {
+    return { errorCode: "llm_timeout", errorDetail: `curl signal ${run.signal}` };
+  }
+  return { errorCode: "llm_curl_exit", errorDetail: `curl exit ${run && run.status}` };
+}
+
 function callRouterLLM({
   profiles = [],
   parsed = {},
@@ -585,13 +663,20 @@ function callRouterLLM({
     ""
   );
   const curl = String(env.A2ORCA_CURL || "curl");
+  const models = resolveModelChain(env);
   const attempts = [];
   let lastError = "";
+  let lastErrorCode = "llm_unknown";
+  let lastErrorDetail = "";
 
-  for (const model of MODEL_CHAIN) {
+  for (const model of models) {
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
-      lastError = lastError || "LLM budget exhausted";
+      if (!lastError) {
+        lastError = "LLM budget exhausted";
+        lastErrorCode = "llm_budget_exhausted";
+        lastErrorDetail = lastError;
+      }
       break;
     }
     const attemptTimeout = Math.max(1, Math.floor(remaining));
@@ -630,9 +715,11 @@ function callRouterLLM({
     }
     if (typeof run === "string") run = { status: 0, stdout: run, stderr: "" };
     if (!run || run.error || (run.status != null && run.status !== 0)) {
-      const errMessage = run && run.error ? run.error.message || run.error.code || String(run.error) : `curl exit ${run && run.status}`;
-      lastError = errMessage;
-      attempts.push({ model, ok: false, error: errMessage });
+      const classified = classifyRunFailure(run);
+      lastError = classified.errorDetail || classified.errorCode;
+      lastErrorCode = classified.errorCode;
+      lastErrorDetail = classified.errorDetail;
+      attempts.push({ model, ok: false, errorCode: classified.errorCode, errorDetail: classified.errorDetail });
       continue;
     }
     const stdout = String(run.stdout || "").trim();
@@ -652,7 +739,17 @@ function callRouterLLM({
     }
     if (!response) {
       lastError = "invalid response JSON";
-      attempts.push({ model, ok: false, error: lastError });
+      lastErrorCode = "llm_invalid_json";
+      lastErrorDetail = routerHealth.sanitizeErrorText(`invalid response JSON: ${stdout.slice(0, 160)}`);
+      attempts.push({ model, ok: false, errorCode: lastErrorCode, errorDetail: lastErrorDetail });
+      continue;
+    }
+    const providerError = classifyProviderError(response);
+    if (providerError) {
+      lastError = providerError.errorDetail || providerError.errorCode;
+      lastErrorCode = providerError.errorCode;
+      lastErrorDetail = providerError.errorDetail;
+      attempts.push({ model, ok: false, errorCode: lastErrorCode, errorDetail: lastErrorDetail });
       continue;
     }
     const content =
@@ -661,14 +758,21 @@ function callRouterLLM({
         : null;
     const rawPrediction = typeof content === "string" ? parseModelContent(content) : content;
     if (!rawPrediction) {
-      lastError = "empty or invalid message content";
-      attempts.push({ model, ok: false, error: lastError });
+      const hasText = typeof content === "string" && content.trim().length > 0;
+      lastError = hasText ? "invalid message content JSON" : "empty message content";
+      lastErrorCode = hasText ? "llm_invalid_json" : "llm_empty_content";
+      lastErrorDetail = hasText
+        ? routerHealth.sanitizeErrorText(`content not valid prediction JSON: ${content.slice(0, 160)}`)
+        : "message content empty";
+      attempts.push({ model, ok: false, errorCode: lastErrorCode, errorDetail: lastErrorDetail });
       continue;
     }
     const normalized = normalizePrediction(rawPrediction);
     if (!normalized.ok) {
       lastError = normalized.error;
-      attempts.push({ model, ok: false, error: lastError });
+      lastErrorCode = "llm_invalid_prediction";
+      lastErrorDetail = routerHealth.sanitizeErrorText(`invalid prediction: ${normalized.error}`);
+      attempts.push({ model, ok: false, errorCode: lastErrorCode, errorDetail: lastErrorDetail });
       continue;
     }
     attempts.push({ model, ok: true });
@@ -680,7 +784,14 @@ function callRouterLLM({
       attempts,
     };
   }
-  return { ok: false, error: lastError || "LLM failed", ms: Date.now() - started, attempts };
+  return {
+    ok: false,
+    error: lastError || "LLM failed",
+    errorCode: lastErrorCode,
+    errorDetail: lastErrorDetail,
+    ms: Date.now() - started,
+    attempts,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -987,6 +1098,8 @@ function commitRouteSuccess({
 } = {}) {
   if (!routeMeta || typeof routeMeta !== "object") return { proposal: null };
   if (routeMeta.action === "off") return { proposal: null };
+  // Home 普通会话不进话题复用索引（每次都是新会话），也不参与建 Bot 提议计数。
+  if (routeMeta.action === "home" || routeMeta.target === "home") return { proposal: null };
   let recorded = null;
   try {
     recorded = topics.updateTopics(
@@ -1333,6 +1446,9 @@ function resolveRoute(opts = {}) {
   let prediction = null;
   let llmOk = false;
   let llmError = "";
+  let llmErrorCode = "";
+  let llmErrorDetail = "";
+  let llmAttempts = [];
   let llmMs = 0;
   let modelUsed = null;
   if (typeof deps.predict === "function") {
@@ -1361,11 +1477,18 @@ function resolveRoute(opts = {}) {
     } catch (e) {
       llmError = String((e && e.message) || e || "predict failed");
     }
+    if (!llmOk) {
+      llmErrorCode = "llm_predict_error";
+      llmErrorDetail = routerHealth.sanitizeErrorText(llmError);
+      llmAttempts = [{ model: null, ok: false, errorCode: llmErrorCode, errorDetail: llmErrorDetail }];
+    }
     llmMs = Date.now() - t0;
   } else {
     const llmBudget = stageTimeout(LLM_BUDGET_MS);
     if (llmBudget <= 0) {
       llmError = "route budget exhausted before LLM";
+      llmErrorCode = "llm_budget_exhausted";
+      llmErrorDetail = routerHealth.sanitizeErrorText(llmError);
     } else {
       const res = callRouterLLM({
         profiles,
@@ -1379,20 +1502,47 @@ function resolveRoute(opts = {}) {
         roles,
       });
       llmMs = res.ms;
+      llmAttempts = Array.isArray(res.attempts) ? res.attempts : [];
       if (res.ok) {
         prediction = res.prediction;
         llmOk = true;
         modelUsed = res.model;
       } else {
         llmError = res.error || "LLM failed";
+        llmErrorCode = res.errorCode || "llm_unknown";
+        llmErrorDetail = res.errorDetail || routerHealth.sanitizeErrorText(llmError);
       }
     }
+  }
+
+  // 4.5) 连续失败计数 + 诊断日志 + 跨 Bot 故障总线（只在跨过 ≥3 阈值那次触发）。
+  let incidentReported = false;
+  try {
+    if (llmOk) {
+      routerHealth.recordLlmSuccess({ env, model: modelUsed });
+    } else {
+      const lastAttemptModel =
+        [...llmAttempts].reverse().find((a) => a && a.model)?.model || null;
+      const rec = routerHealth.recordLlmFailure({
+        env,
+        attempts: llmAttempts,
+        errorCode: llmErrorCode || "llm_error",
+        errorDetail: llmErrorDetail || llmError,
+        model: lastAttemptModel,
+        outboxId: opts.outboxId || null,
+      });
+      incidentReported = Boolean(rec && rec.shouldReport);
+    }
+  } catch {
+    /* 计数/总线故障不得影响路由 */
   }
 
   // 5) 代码硬门（在 LLM 之后强制）
   let gateNote = "";
   let degraded = !llmOk;
   let tradePassed = false;
+  let goHome = false;
+  let homeReason = "";
   let gatedBot = llmOk ? prediction.bot : mainBot;
   let effectiveSignal = llmOk ? prediction.new_bot_signal : "none";
   const validNames = new Set(profiles.map((p) => p && p.name).filter(Boolean));
@@ -1405,6 +1555,7 @@ function resolveRoute(opts = {}) {
     if (effectiveSignal === "explicit" && !explicitEvidence) effectiveSignal = "none";
     if (effectiveSignal === "none" && explicitEvidence) effectiveSignal = "explicit";
     if (effectiveSignal === "recurring_candidate" && !recurringEvidence) effectiveSignal = "none";
+    const predictedHome = isHomePredictionName(prediction.bot);
     if (roles.trade && prediction.bot === roles.trade) {
       const negHit = TRADE_NEGATION_RE.test(parsed.instruction);
       const actionHit = hasPositiveTradeAction(parsed.instruction);
@@ -1419,18 +1570,40 @@ function resolveRoute(opts = {}) {
       } else {
         gateNote = `TRADE_GATE_BLOCKED(is_trade=${prediction.is_trade_order === true},conf=${prediction.confidence.toFixed(2)},neg=${negHit},action=${actionHit})`;
         const preferResearch = /做空|避一避|机会|空间|估值/.test(parsed.instruction);
-        gatedBot = preferResearch && roles.research ? roles.research : mainBot;
+        if (preferResearch && roles.research) {
+          gatedBot = roles.research;
+        } else {
+          gatedBot = HOME_TARGET_NAME;
+          goHome = true;
+          homeReason = "trade_gate_blocked";
+        }
         degraded = true;
         tradePassed = false;
       }
+    } else if (predictedHome) {
+      gatedBot = HOME_TARGET_NAME;
+      goHome = true;
+      if (prediction.confidence < LOW_CONFIDENCE_MIN) {
+        gateNote = `LOW_CONF_FALLBACK(${prediction.confidence.toFixed(2)})`;
+        homeReason = "low_confidence";
+        degraded = true;
+      } else {
+        homeReason = "exploratory";
+      }
+      tradePassed = false;
     } else if (prediction.bot !== mainBot && !validNames.has(prediction.bot)) {
       gateNote = `UNKNOWN_BOT_FALLBACK(${prediction.bot})`;
-      gatedBot = mainBot;
+      gatedBot = HOME_TARGET_NAME;
+      goHome = true;
+      homeReason = "unknown_bot";
       degraded = true;
       tradePassed = false;
-    } else if (gatedBot !== mainBot && prediction.confidence < LOW_CONFIDENCE_MIN) {
+    } else if (prediction.confidence < LOW_CONFIDENCE_MIN) {
+      // 低置信度不再回退总管：不论模型猜的是主 Bot 还是专职 Bot，一律落 Home 普通会话。
       gateNote = `LOW_CONF_FALLBACK(${prediction.confidence.toFixed(2)})`;
-      gatedBot = mainBot;
+      gatedBot = HOME_TARGET_NAME;
+      goHome = true;
+      homeReason = "low_confidence";
       degraded = true;
       tradePassed = false;
     } else if (!roles.trade || gatedBot !== roles.trade) {
@@ -1454,8 +1627,33 @@ function resolveRoute(opts = {}) {
   const explicitSignal = effectiveSignal === "explicit";
   // 只有对应助手 Bot 真实存在时才强制指向它，避免 profiles 缺失时指到不存在的 Bot。
   const explicitTarget = explicitSignal && !forcedTarget && Boolean(roles.assistant);
+  // 显式 @Bot / 手动定向优先于降级；否则 LLM 失败（llm_error）一律落 Home 普通会话，绝不落总管。
+  if (!llmOk && !explicitTarget && !forcedTarget) {
+    goHome = true;
+    homeReason = "llm_error";
+    gatedBot = HOME_TARGET_NAME;
+  }
+  if (goHome && (forcedTarget || explicitTarget)) {
+    goHome = false;
+    homeReason = "";
+  }
+  const homeTarget = goHome ? resolveHomeTarget({ env }) : null;
 
-  if (!llmOk) {
+  if (goHome) {
+    targetBot = HOME_TARGET_NAME;
+    deliveryAction = "home";
+    action = "home";
+    modeOut = "new";
+    chatIdOut = null;
+    titleOut =
+      llmOk && prediction.topic_label
+        ? buildRoutedTitle({
+            topicLabel: prediction.topic_label,
+            subject: subjectOut,
+            instruction: parsed.instruction,
+          })
+        : null;
+  } else if (!llmOk) {
     if (explicitTarget) {
       targetBot = roles.assistant;
       deliveryAction = "new";
@@ -1575,7 +1773,7 @@ function resolveRoute(opts = {}) {
 
   // 7) 建 Bot 提议（recurring_candidate 或主兜底未归属话题满足阈值，且不在 30 天冷却）
   let proposal = null;
-  if (llmOk && !explicitTarget && prediction.topic_label) {
+  if (!goHome && llmOk && !explicitTarget && prediction.topic_label) {
     const recurring = effectiveSignal === "recurring_candidate";
     const isMain = Boolean(mainBot) && targetBot === mainBot;
     if (recurring || isMain) {
@@ -1655,6 +1853,20 @@ function resolveRoute(opts = {}) {
   meta.title = titleOut || null;
   meta.llmOk = llmOk;
   meta.model = modelUsed;
+  meta.llmModel = modelUsed;
+  meta.llmAttempts = llmAttempts.length;
+  meta.llmErrorCode = llmOk ? null : llmErrorCode || "llm_unknown";
+  meta.llmErrorDetail = llmOk ? null : llmErrorDetail || routerHealth.sanitizeErrorText(llmError);
+  meta.incidentReported = incidentReported;
+  meta.target = goHome ? "home" : "bot";
+  meta.targetLabel = targetBot;
+  meta.homeReason = goHome ? homeReason : null;
+  meta.homeFolderId = homeTarget ? homeTarget.folderId : null;
+  meta.homeWorktree = homeTarget ? homeTarget.worktree : null;
+  meta.homePath = homeTarget ? homeTarget.path : null;
+  meta.homeAgent = homeTarget ? homeTarget.agent : null;
+  meta.homeResolution = homeTarget ? homeTarget.source : null;
+  meta.home = homeTarget ? { ...homeTarget } : null;
   meta.rejectedReuseReason = rejectedReuseReason;
   meta.totalMs = Date.now() - realStart;
   if (llmOk && !llmError) meta.llmError = null;
@@ -1662,8 +1874,9 @@ function resolveRoute(opts = {}) {
 
   // 滚新（旧会话达到轮次/消息上限或跨期）新建/新建 Bot/主话题滚新时，首条附前序 chatId 引用。
   const mainRollover =
+    !goHome &&
     Boolean(mainBot) && targetBot === mainBot && deliveryAction === "fallback_main" && modeOut === "new";
-  if (priorChatId && (deliveryAction === "new" || deliveryAction === "egg_bot" || mainRollover)) {
+  if (!goHome && priorChatId && (deliveryAction === "new" || deliveryAction === "egg_bot" || mainRollover)) {
     const priorLine = `前序会话：${ priorChatId }`;
     if (!String(bodyOut).includes(priorLine)) {
       bodyOut = bodyOut ? `${bodyOut}\n\n${priorLine}` : priorLine;
@@ -1672,6 +1885,7 @@ function resolveRoute(opts = {}) {
 
   return {
     skipped: false,
+    targetKind: goHome ? "home" : "bot",
     bot: targetBot,
     mode: modeOut,
     subject: subjectOut,
@@ -1679,12 +1893,64 @@ function resolveRoute(opts = {}) {
     chatId: chatIdOut,
     title: titleOut,
     routeMeta: meta,
+    home: homeTarget,
     proposal,
+  };
+}
+
+// route 抛出异常时的兜底：仍然落 Orca 原生 Home 普通会话，绝不落回总管 Bot。
+function buildHomeFallbackRoute({
+  env = process.env,
+  subject = "",
+  body = "",
+  mainBot = "",
+  reason = "route_exception",
+} = {}) {
+  const homeTarget = resolveHomeTarget({ env });
+  const meta = baseRouteMeta({
+    bot: HOME_TARGET_NAME,
+    mainBot,
+    action: "home",
+    reason: "ROUTE_EXCEPTION",
+  });
+  meta.deliveryAction = "home";
+  meta.target = "home";
+  meta.targetLabel = HOME_TARGET_NAME;
+  meta.homeReason = reason;
+  meta.homeFolderId = homeTarget.folderId;
+  meta.homeWorktree = homeTarget.worktree;
+  meta.homePath = homeTarget.path;
+  meta.homeAgent = homeTarget.agent;
+  meta.homeResolution = homeTarget.source;
+  meta.home = { ...homeTarget };
+  meta.degraded = true;
+  meta.llmOk = false;
+  meta.model = null;
+  meta.llmModel = null;
+  meta.llmAttempts = 0;
+  meta.llmErrorCode = null;
+  meta.rejectedReuseReason = null;
+  meta.totalMs = 0;
+  return {
+    skipped: false,
+    targetKind: "home",
+    bot: HOME_TARGET_NAME,
+    mode: "new",
+    subject,
+    body,
+    chatId: null,
+    title: null,
+    routeMeta: meta,
+    home: homeTarget,
+    proposal: null,
   };
 }
 
 module.exports = {
   resolveRoute,
+  buildHomeFallbackRoute,
+  resolveModelChain,
+  HOME_TARGET_NAME,
   parseComposedBody,
   parseOverrides,
   stripOverridesFromSubject,
