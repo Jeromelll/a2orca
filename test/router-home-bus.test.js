@@ -461,7 +461,7 @@ test("router 故障总线：bot-incident 超时/缺失不拖垮路由与发送",
   const binDir = path.join(ctx.root, "slow-incident-bin");
   const slow = writeIncidentStub(binDir, { sleepMs: 5000 });
   const logFile = path.join(ctx.root, "slow-incident.log");
-  const env = { ...ctx.env, A2ORCA_BOT_INCIDENT_CMD: slow, A2ORCA_INCIDENT_LOG: logFile };
+  const env = { ...ctx.env, A2ORCA_BOT_INCIDENT_CMD: slow, A2ORCA_INCIDENT_LOG: logFile, A2ORCA_BOT_INCIDENT_TIMEOUT_MS: "250" };
   const fail = () => routeOnce(ctx, {
     instruction: "研究一下敏芯股份",
     prediction: new Error("boom"),
@@ -473,7 +473,7 @@ test("router 故障总线：bot-incident 超时/缺失不拖垮路由与发送",
   const third = fail();
   const elapsed = Date.now() - t0;
   assert.equal(third.targetKind, "home");
-  assert.ok(elapsed < 3000, `bot-incident 超时必须被封顶，实际 ${elapsed}ms`);
+  assert.ok(elapsed < 1500, `bot-incident 超时必须被封顶，实际 ${elapsed}ms`);
   assert.equal(JSON.parse(fs.readFileSync(path.join(ctx.a2orcaHome, "router-llm-state.json"), "utf8")).consecutiveLlmErrors, 3);
 
   const missingCtx = setupBots();
@@ -865,7 +865,28 @@ test("router-health：状态锁等待失败时保留原计数+本次失败，不
   );
 });
 
-test("故障总线：bot-incident 超时/非零失败后清 pending，并允许下一次失败重试上报", () => {
+test("router-health：故障总线默认超时 8s、上限≥8s，测试可用 env 覆盖短超时", () => {
+  const health = require("../bridge/lib/router-health");
+  assert.equal(health.DEFAULT_INCIDENT_TIMEOUT_MS, 8000);
+  assert.ok(health.MAX_INCIDENT_TIMEOUT_MS >= 8000, "超时上限必须≥8s");
+  assert.equal(health.incidentTimeoutMs({}), 8000);
+  assert.equal(health.incidentTimeoutMs({ A2ORCA_BOT_INCIDENT_TIMEOUT_MS: "250" }), 250);
+  assert.equal(
+    health.incidentTimeoutMs({ A2ORCA_BOT_INCIDENT_TIMEOUT_MS: "999999" }),
+    health.MAX_INCIDENT_TIMEOUT_MS
+  );
+});
+
+test("故障总线：超时/非零失败后清 pending，10 分钟内不重报，冷却后才重试", () => {
+  const health = require("../bridge/lib/router-health");
+  const attempts = [
+    {
+      model: "volcengine/deepseek-v4.1-flash-1214",
+      ok: false,
+      errorCode: "llm_error",
+      errorDetail: "boom",
+    },
+  ];
   // 场景 1：spawnSync 超时（慢 stub 被 SIGKILL）后 thresholdReportedForStreak 不得永久置 true。
   const ctx = setupBots();
   const binDir = path.join(ctx.root, "flaky-incident");
@@ -893,23 +914,55 @@ test("故障总线：bot-incident 超时/非零失败后清 pending，并允许�
   assert.equal(state.consecutiveLlmErrors, 3);
   assert.equal(state.thresholdReportedForStreak, false, "超时不得把 thresholdReportedForStreak 永久置 true");
   assert.equal(state.thresholdReportPending, false, "超时后必须清理 pending 标记");
+  assert.equal(state.thresholdReportPendingAt, null);
   assert.equal(state.lastIncidentOk, false);
   assert.ok(String(state.lastIncidentError || "").length > 0);
+  assert.ok(state.lastIncidentAttemptAt, "失败尝试应记录冷却起点");
   assert.equal(calls().length, 1);
   assert.equal(fs.existsSync(path.join(ctx.a2orcaHome, "locks", "router-llm-state.lock")), false);
 
-  // 第 4 次失败：stub 第 2 次快速成功，应重试上报并去掉 thresholdReported 允许后续恢复。
+  // 10 分钟冷却内连续失败：不重复调用故障总线，也不阻塞发送。
+  const t0 = Date.now();
   fail();
+  fail();
+  fail();
+  const cooldownElapsed = Date.now() - t0;
+  assert.ok(cooldownElapsed < 1000, `冷却内失败不得再阻塞等 incident，实际 ${cooldownElapsed}ms`);
+  assert.equal(calls().length, 1, "10 分钟冷却内连续失败只应尝试一次");
   state = JSON.parse(fs.readFileSync(path.join(ctx.a2orcaHome, "router-llm-state.json"), "utf8"));
-  assert.equal(calls().length, 2, "下一次失败应重试上报");
-  assert.equal(state.consecutiveLlmErrors, 4);
+  assert.equal(state.consecutiveLlmErrors, 6);
+  assert.equal(state.thresholdReportedForStreak, false);
+  assert.equal(state.thresholdReportPending, false);
+
+  // 超过 10 分钟冷却后再失败：重试上报；stub 第 2 次快速成功。
+  const attemptAtMs = Date.parse(state.lastIncidentAttemptAt);
+  const afterCooldown = health.recordLlmFailure({
+    env,
+    attempts,
+    errorCode: "llm_error",
+    errorDetail: "boom",
+    model: "volcengine/deepseek-v4.1-flash-1214",
+    now: new Date(attemptAtMs + 11 * 60 * 1000),
+  });
+  assert.equal(afterCooldown.shouldReport, true);
+  state = JSON.parse(fs.readFileSync(path.join(ctx.a2orcaHome, "router-llm-state.json"), "utf8"));
+  assert.equal(calls().length, 2, "超过冷却后应重试上报");
+  assert.equal(state.consecutiveLlmErrors, 7);
   assert.equal(state.thresholdReportedForStreak, true);
   assert.equal(state.thresholdReportPending, false);
   assert.equal(state.lastIncidentOk, true);
-  fail();
+  // 上报成功后同一 streak 即使超过冷却也不重复。
+  health.recordLlmFailure({
+    env,
+    attempts,
+    errorCode: "llm_error",
+    errorDetail: "boom",
+    model: "volcengine/deepseek-v4.1-flash-1214",
+    now: new Date(attemptAtMs + 30 * 60 * 1000),
+  });
   assert.equal(calls().length, 2, "上报成功后同一 streak 不再重复调用");
 
-  // 场景 2：非零退出同样不把本次 streak 永久标记为已上报。
+  // 场景 2：非零退出同样不把本次 streak 永久标记为已上报，且受 10 分钟冷却约束。
   const ctx2 = setupBots();
   const binDir2 = path.join(ctx2.root, "exit-incident");
   const { file: file2 } = writeFlakyIncidentStub(binDir2, { firstMode: "exit", exitCode: 2 });
@@ -929,13 +982,78 @@ test("故障总线：bot-incident 超时/非零失败后清 pending，并允许�
   assert.equal(state2.consecutiveLlmErrors, 3);
   assert.equal(state2.thresholdReportedForStreak, false);
   assert.equal(state2.thresholdReportPending, false);
+  assert.equal(state2.thresholdReportPendingAt, null);
   assert.equal(state2.lastIncidentOk, false);
   assert.match(state2.lastIncidentError, /exit_2/);
+  assert.ok(state2.lastIncidentAttemptAt);
   assert.equal(lineCount(), 1);
+  // 冷却内再次失败：不重报。
   fail2();
   state2 = JSON.parse(fs.readFileSync(path.join(ctx2.a2orcaHome, "router-llm-state.json"), "utf8"));
   assert.equal(state2.consecutiveLlmErrors, 4);
+  assert.equal(state2.thresholdReportedForStreak, false);
+  assert.equal(lineCount(), 1);
+  // 超过冷却后重试成功。
+  const attempt2Ms = Date.parse(state2.lastIncidentAttemptAt);
+  const retry2 = health.recordLlmFailure({
+    env: env2,
+    attempts,
+    errorCode: "llm_error",
+    errorDetail: "boom2",
+    model: "volcengine/deepseek-v4.1-flash-1214",
+    now: new Date(attempt2Ms + 11 * 60 * 1000),
+  });
+  assert.equal(retry2.shouldReport, true);
+  state2 = JSON.parse(fs.readFileSync(path.join(ctx2.a2orcaHome, "router-llm-state.json"), "utf8"));
+  assert.equal(state2.consecutiveLlmErrors, 5);
   assert.equal(state2.thresholdReportedForStreak, true);
   assert.equal(state2.lastIncidentOk, true);
   assert.equal(lineCount(), 2);
+});
+
+test("故障总线：陈旧 thresholdReportPending 超过 5 分钟自动清除，后续失败仍能上报一次", () => {
+  const health = require("../bridge/lib/router-health");
+  const ctx = setupBots();
+  const binDir = path.join(ctx.root, "stale-pending-incident");
+  const stub = writeIncidentStub(binDir);
+  const logFile = path.join(ctx.root, "stale-pending-incident.log");
+  const env = { ...ctx.env, A2ORCA_BOT_INCIDENT_CMD: stub, A2ORCA_INCIDENT_LOG: logFile };
+  const statePath = health.stateFile(ctx.env);
+  const baseState = {
+    version: 1,
+    service: "a2orca_router",
+    consecutiveLlmErrors: 3,
+    threshold: 3,
+    thresholdReportedForStreak: false,
+    thresholdReportPending: true,
+    thresholdReportPendingAt: new Date().toISOString(),
+    lastIncidentAt: null,
+    lastIncidentAttemptAt: null,
+  };
+  fs.writeFileSync(statePath, JSON.stringify(baseState, null, 2));
+  assert.equal(health.readState({ env: ctx.env }).thresholdReportPending, true, "新鲜 pending 仍有效");
+
+  // 6 分钟前的陈旧 pending（模拟发送进程在 spawn 窗口被杀）：normalize 应视为未上报并清除。
+  baseState.thresholdReportPendingAt = new Date(Date.now() - 6 * 60 * 1000).toISOString();
+  fs.writeFileSync(statePath, JSON.stringify(baseState, null, 2));
+  const normalized = health.readState({ env: ctx.env });
+  assert.equal(normalized.thresholdReportPending, false);
+  assert.equal(normalized.thresholdReportPendingAt, null);
+
+  const fail = () => routeOnce(ctx, { prediction: new Error("boom"), env }).route;
+  assert.equal(fail().targetKind, "home");
+  let state = JSON.parse(fs.readFileSync(statePath, "utf8"));
+  assert.equal(state.consecutiveLlmErrors, 4);
+  assert.equal(state.thresholdReportedForStreak, true, "陈旧 pending 清除后应能上报一次");
+  assert.equal(state.thresholdReportPending, false);
+  assert.equal(state.thresholdReportPendingAt, null);
+  const lineCount = () =>
+    fs
+      .readFileSync(logFile, "utf8")
+      .trim()
+      .split("\n")
+      .filter(Boolean).length;
+  assert.equal(lineCount(), 1);
+  fail();
+  assert.equal(lineCount(), 1, "上报成功后同一 streak 不重复上报");
 });
