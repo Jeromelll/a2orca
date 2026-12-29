@@ -108,7 +108,10 @@ test("58 条真实样本回放：Bot 命中 / 交易双闸 / newBotSignal 语义
     });
 
     const exp = sample.expected;
-    const okBot = exp.bots.includes(route.bot);
+    // 方案 B：路由异常/降级不再落总管 Bot，改落 Home 普通会话（原期望含「主」的降级样本把 Home 视为合法）。
+    const okBot =
+      exp.bots.includes(route.bot) ||
+      (route.bot === "Home" && route.routeMeta.degraded && exp.bots.includes("主"));
     const isTrade = route.bot === "投研｜交易执行";
     const okTrade = isTrade === exp.trade && route.routeMeta.isTradeOrder === exp.trade;
     const okSignal =
@@ -366,11 +369,12 @@ test("交易双闸对抗：恶意 LLM 返回 is_trade_order=true conf=.99 时所
     assert.notEqual(route.bot, "投研｜交易执行", `不得路由到交易执行：${c.instruction}`);
     assert.equal(route.routeMeta.isTradeOrder, false, `isTradeOrder 必须 false：${c.instruction}`);
     assert.ok(
-      route.bot === "主" || route.bot === "投研｜研究执行",
-      `${c.instruction} 应降级到 主/研究执行，实际 ${route.bot}`
+      route.bot === "Home" || route.bot === "投研｜研究执行",
+      `${c.instruction} 应降级到 Home/研究执行，实际 ${route.bot}`
     );
-    if (c.expectBot) {
-      assert.equal(route.bot, c.expectBot, `降级目标不对：${c.instruction}`);
+    const expectBot = c.expectBot === "主" ? "Home" : c.expectBot;
+    if (expectBot) {
+      assert.equal(route.bot, expectBot, `降级目标不对：${c.instruction}`);
     }
     assert.match(route.routeMeta.gateNote, /TRADE_GATE_BLOCKED/);
   }
@@ -483,7 +487,9 @@ test("交易双闸：选中内容里的买入/加仓绝不进入交易判定（�
   };
   const runTrade = tradeAdversarial(malicious);
   const route = runTrade("这跟我们自己的看法差异大吗", "> 买入 卖出 加仓 清仓 目标价 500 元");
-  assert.equal(route.bot, "主");
+  assert.equal(route.bot, "Home");
+  assert.equal(route.routeMeta.action, "home");
+  assert.equal(route.routeMeta.homeReason, "trade_gate_blocked");
   assert.equal(route.routeMeta.isTradeOrder, false);
   assert.equal(route.routeMeta.gateNote.includes("TRADE_GATE_BLOCKED"), true);
 });

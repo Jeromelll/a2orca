@@ -131,8 +131,10 @@ test("router：App 传入按统一规则解析出的默认 Bot 时，与 mainBot
     },
   });
   assert.equal(fallback.routeMeta.manualBot, false);
-  assert.equal(fallback.bot, "助理");
-  assert.equal(fallback.routeMeta.action, "fallback_main");
+  assert.equal(fallback.routeMeta.mainBot, "助理");
+  assert.equal(fallback.bot, "Home");
+  assert.equal(fallback.routeMeta.action, "home");
+  assert.equal(fallback.routeMeta.homeReason, "unknown_bot");
 });
 
 
@@ -271,12 +273,13 @@ test("bridge 默认 Bot：唯一 Bot 为 NFD 名、config.targetBot 为 NFC 等�
     env,
     now: Date.parse("2026-12-18T04:00:00Z"),
     deps: {
-      predict: () => ({ bot: "不存在的Bot", confidence: 0.9, topic_label: "杂务" }),
+      predict: () => ({ bot: nfd, confidence: 0.9, topic_label: "杂务" }),
       search: () => ({ hits: [] }),
       ocr: () => "",
     },
   });
   assert.equal(route.routeMeta.manualBot, false);
+  assert.equal(route.routeMeta.mainBot, nfd);
   assert.equal(route.bot, nfd);
   assert.notEqual(route.bot, nfc);
 

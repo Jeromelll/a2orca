@@ -121,14 +121,16 @@ const argValue = (argv, flag) => {
   return i < 0 ? undefined : argv[i + 1];
 };
 
-test("非「主」用户：LLM 失败/未知 Bot 时自动路由回退到解析出的默认 Bot「助理」", () => {
+test("非「主」用户：LLM 失败/未知 Bot 时降级到 Home 普通会话，mainBot 仍按解析出的默认 Bot", () => {
   const ctx = setupBots();
   const { route } = routeOnce(ctx, {
     instruction: "随便聊聊",
     prediction: { bot: "不存在的Bot", confidence: 0.9, topic_label: "杂务" },
   });
-  assert.equal(route.bot, "助理");
-  assert.equal(route.routeMeta.action, "fallback_main");
+  assert.equal(route.bot, "Home");
+  assert.equal(route.routeMeta.action, "home");
+  assert.equal(route.routeMeta.homeReason, "unknown_bot");
+  assert.equal(route.routeMeta.mainBot, "助理");
   assert.match(route.routeMeta.gateNote, /UNKNOWN_BOT_FALLBACK/);
 });
 
@@ -150,18 +152,20 @@ test("非「主」用户：配置的 targetBot 有效时优先；失效时兼容
   const route = routeOnce(configured, {
     prediction: { bot: "不存在的Bot", confidence: 0.9, topic_label: "杂务" },
   }).route;
-  assert.equal(route.bot, "翻译");
+  assert.equal(route.routeMeta.mainBot, "翻译");
+  assert.equal(route.bot, "Home");
 
   const stale = setupBots(["助理", "翻译"], { config: { targetBot: "主", entryChats: {} } });
   assert.equal(
-    routeOnce(stale, { prediction: { bot: "不存在的Bot", confidence: 0.9, topic_label: "杂务" } }).route.bot,
+    routeOnce(stale, { prediction: { bot: "不存在的Bot", confidence: 0.9, topic_label: "杂务" } }).route
+      .routeMeta.mainBot,
     "助理"
   );
 
   const withMain = setupBots(["助理", "主", "翻译"]);
   assert.equal(
     routeOnce(withMain, { prediction: { bot: "不存在的Bot", confidence: 0.9, topic_label: "杂务" } }).route
-      .bot,
+      .routeMeta.mainBot,
     "主"
   );
 });
@@ -178,12 +182,13 @@ test("非「主」用户：@助理 覆盖与 @新会话 生效，@主 不误命�
   assert.equal(route.routeMeta.override.bot, "助理");
   assert.equal(route.body.includes("@助理"), false);
 
-  // @主 在没有名为「主」的 Bot 时不是任何其他 Bot 的别名，也不覆盖自动路由。
+  // @主 在没有名为「主」的 Bot 时不是任何其他 Bot 的别名，也不覆盖自动路由；未知预测落 Home。
   ({ route } = routeOnce(ctx, {
     instruction: "@主 帮我看一下",
     prediction: { bot: "不存在的Bot", confidence: 0.9, topic_label: "杂务" },
   }));
-  assert.equal(route.bot, "助理");
+  assert.equal(route.bot, "Home");
+  assert.equal(route.routeMeta.action, "home");
   assert.equal(route.routeMeta.override, null);
   assert.ok(route.body.includes("@主 帮我看一下"));
 

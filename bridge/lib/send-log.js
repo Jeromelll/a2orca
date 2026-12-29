@@ -15,6 +15,7 @@ const SEND_LOG_MAX_BYTES = 5 * 1024 * 1024;
 const SAFE_ACTIONS = new Set([
   "off",
   "new",
+  "home",
   "reuse",
   "egg_bot",
   "suggest_bot",
@@ -24,6 +25,17 @@ const SAFE_ACTIONS = new Set([
   "other",
   "unknown",
 ]);
+const SAFE_HOME_REASONS = new Set([
+  "llm_error",
+  "low_confidence",
+  "exploratory",
+  "unknown_bot",
+  "trade_gate_blocked",
+  "route_exception",
+  "other",
+]);
+const SAFE_MODEL_RE = /^[A-Za-z0-9._/-]{1,160}$/;
+const SAFE_LLM_ERROR_CODE_RE = /^[a-z][a-z0-9_]{0,59}$/;
 const SAFE_MODES = new Set(["entry", "new", "off", "auto"]);
 const SAFE_STATUSES = new Set(["pending", "sent", "failed", "skipped", "missing"]);
 const SAFE_REASONS = new Set([
@@ -154,6 +166,20 @@ function sanitizeFields(fields) {
   }
   if (has("action")) out.action = safeEnum(src.action, SAFE_ACTIONS);
   if (has("deliveryAction")) out.deliveryAction = safeEnum(src.deliveryAction, SAFE_ACTIONS);
+  if (has("target")) out.target = safeEnum(src.target, new Set(["home", "bot", "other"]));
+  if (has("homeReason")) out.homeReason = safeEnum(src.homeReason, SAFE_HOME_REASONS);
+  if (has("llmErrorCode")) {
+    const code = String(src.llmErrorCode == null ? "" : src.llmErrorCode).trim();
+    out.llmErrorCode = SAFE_LLM_ERROR_CODE_RE.test(code) ? code : "other";
+  }
+  if (has("llmModel") || has("model")) {
+    const rawModel = src.llmModel != null ? src.llmModel : src.model;
+    const model = String(rawModel == null ? "" : rawModel).trim();
+    if (SAFE_MODEL_RE.test(model)) out.llmModel = model;
+  }
+  if (has("llmAttempts") && Number.isInteger(src.llmAttempts) && src.llmAttempts >= 0) {
+    out.llmAttempts = src.llmAttempts;
+  }
   if (has("mode")) out.mode = safeEnum(src.mode, SAFE_MODES);
   if (has("status")) out.status = safeEnum(src.status, SAFE_STATUSES);
   if (has("bot")) {
@@ -244,4 +270,5 @@ module.exports = {
   hashText,
   SEND_LOG_MAX_BYTES,
   SAFE_ERROR_CODES,
+  SAFE_HOME_REASONS,
 };
